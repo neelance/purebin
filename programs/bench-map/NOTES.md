@@ -46,15 +46,19 @@ them off the lock partly moves its wait to the others (a thread's
 `exit` waited 0.36 s before it ran under its domain's lock alone, and
 the map was no faster), so what counts most is how long the lock is
 held. Most of the rest is the host: past 6 at once, runs share its
-slower cores. The idle duty holds the lock about 0.28 s for the graph's
+slower cores. The idle duty holds the lock about 0.18 s for the graph's
 steps, in calls of up to 0.5 ms before it lets a waiting core go first:
 
-- starting runs from the snapshot: mostly taking on its read sets
-  (0.25 ms a run). Its page tables are shared, not copied
+- walking the graph before each step: 0.12 ms a walk over its 215
+  nodes (48 ms);
+- a run's end: its read set as text for its record, 724 lines
+  (0.2 ms a run, 39 ms), most of them the snapshot's, whose text is
+  made once (`ReadSet`);
+- deciding to start a run (the engine: 0.17 ms a run, 34 ms) and
+  starting it from the snapshot (0.06 ms). The snapshot's read set is
+  shared, not copied (`Reads::import`), and so are its page tables
   (`mmu::share_space`): each run copies the 40 or so it writes under
-  later, under its own domain's lock;
-- walking the graph before each step: 0.1 ms a walk over its 206
-  nodes.
+  later, under its own domain's lock.
 
 Checking the snapshot's reads against a run's inputs is done once for
 the map, since every run has the same input trees. The runs'

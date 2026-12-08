@@ -57,7 +57,7 @@ use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::cell::{Cell, RefCell};
+use core::cell::{Cell, OnceCell, RefCell};
 use core::{ptr, str};
 
 use purebin_machine::hash;
@@ -90,7 +90,12 @@ pub struct Reads {
     latest: &'static dyn FileSystem,
     /// Where the file system is mounted (normalized), for reports.
     at: Vec<u8>,
+    /// What this run observed itself. A path here holds all that was seen
+    /// of it: `base`'s entry is copied in when the run adds to it.
     seen: RefCell<BTreeMap<Vec<u8>, Seen>>,
+    /// What a snapshot the run continues observed ([`import`](Reads::import)),
+    /// shared with the other runs continuing it, not copied.
+    base: RefCell<Option<ReadSet>>,
     /// A path observed differently twice in this run.
     inconsistent: RefCell<Option<Vec<u8>>>,
     /// What shows the variable to the run: the tree whose paths are
@@ -124,6 +129,7 @@ impl Reads {
             latest,
             at: at.to_vec(),
             seen: RefCell::default(),
+            base: RefCell::default(),
             inconsistent: RefCell::default(),
             shows,
             rechecks: Cell::new(0),
@@ -156,6 +162,25 @@ impl Reads {
         field: impl Fn(&mut Seen) -> &mut Option<T>,
     ) {
         let mut seen = self.seen.borrow_mut();
+        if !seen.contains_key(path)
+            && let Some(was) = self.base.borrow().as_ref().and_then(|b| b.0.seen.get(path))
+        {
+            let mut copy = was.clone();
+            let slot = field(&mut copy);
+            match slot {
+                Some(old) if *old != value => {
+                    self.inconsistent
+                        .borrow_mut()
+                        .get_or_insert_with(|| path.to_vec());
+                }
+                Some(_) => {}
+                None => {
+                    *slot = Some(value);
+                    seen.insert(path.to_vec(), copy);
+                }
+            }
+            return;
+        }
         let entry = seen.entry(path.to_vec()).or_default();
         let slot = field(entry);
         match slot {
@@ -252,7 +277,7 @@ impl Reads {
             return None;
         }
         self.rechecks.set(self.rechecks.get() + 1);
-        let seen = self.seen.borrow().clone();
+        let seen = self.merged();
         let base = self.verified.borrow().clone();
         // What's under a part of a path that is the same in both trees
         // holds. The last such part, for the sorted paths after it.
@@ -295,6 +320,7 @@ impl Reads {
     /// Forgets everything, for a new run of the program.
     pub fn clear(&self) {
         self.seen.borrow_mut().clear();
+        *self.base.borrow_mut() = None;
         *self.inconsistent.borrow_mut() = None;
         // What it reads holds in the tree the run was given (bound before
         // this).
@@ -306,14 +332,32 @@ impl Reads {
     /// a snapshot depends on what was read before it.
     #[doc(hidden)]
     pub fn import(&self, set: &ReadSet) {
-        let mut mine = self.seen.borrow_mut();
-        if mine.is_empty() {
-            mine.clone_from(&set.0);
+        // What the run observed itself stays over it (a named tree's
+        // identity, noted at the start).
+        if self.base.borrow().is_none() {
+            *self.base.borrow_mut() = Some(set.clone());
             return;
         }
-        for (path, was) in &set.0 {
+        let merged = self.merged();
+        let mut mine = self.seen.borrow_mut();
+        *mine = merged;
+        *self.base.borrow_mut() = None;
+        for (path, was) in &set.0.seen {
             mine.entry(path.clone()).or_insert_with(|| was.clone());
         }
+    }
+
+    /// Everything observed: `base` with this run's own entries over it.
+    fn merged(&self) -> BTreeMap<Vec<u8>, Seen> {
+        let seen = self.seen.borrow();
+        let Some(base) = &*self.base.borrow() else {
+            return seen.clone();
+        };
+        let mut all = base.0.seen.clone();
+        for (path, s) in seen.iter() {
+            all.insert(path.clone(), s.clone());
+        }
+        all
     }
 
     /// One line per path seen, sorted: the path as the program saw it,
@@ -321,7 +365,7 @@ impl Reads {
     /// `mode 100755 size 12`, `sha256 0123abcd` (the first 4 bytes),
     /// `-> target`, `is <identity>`, `whole 0123abcd`.
     pub fn lines(&self) -> Vec<String> {
-        lines(&self.at, &self.seen.borrow())
+        lines(&self.at, &self.merged())
     }
 
     /// As [`lines`](Self::lines), for what a stored result read:
@@ -341,13 +385,35 @@ impl Reads {
     /// [`hold_in`](Self::hold_in) checks it against an input again.
     #[doc(hidden)]
     pub fn export(&self) -> Vec<u8> {
-        export(&self.seen.borrow())
+        let seen = self.seen.borrow();
+        let Some(base) = &*self.base.borrow() else {
+            return export(&seen);
+        };
+        // The base's lines as text already (one export for every run
+        // continuing it), this run's own merged in by path.
+        let text = base.text();
+        let mut out = Vec::with_capacity(text.len());
+        let mut own = seen.iter().peekable();
+        for line in text.split_inclusive(|&b| b == b'\n') {
+            let path = &line[..line.iter().position(|&b| b == b'\t').unwrap_or(line.len())];
+            while let Some((p, s)) = own.next_if(|(p, _)| p.as_slice() < path) {
+                export_one(&mut out, p, s);
+            }
+            match own.next_if(|(p, _)| p.as_slice() == path) {
+                Some((p, s)) => export_one(&mut out, p, s),
+                None => out.extend_from_slice(line),
+            }
+        }
+        for (p, s) in own {
+            export_one(&mut out, p, s);
+        }
+        out
     }
 
     /// The observations so far, as a set to take on or check later.
     #[doc(hidden)]
     pub fn read_set(&self) -> ReadSet {
-        ReadSet(self.seen.borrow().clone())
+        ReadSet::new(self.merged())
     }
 
     /// The shape of `exported`, one read set: which ways each path was
@@ -408,14 +474,33 @@ impl Reads {
 
 /// One read set, kept for the runs that take it on ([`Reads::import`]) or
 /// check it ([`holds_in`](Self::holds_in)): a snapshot's. From
-/// [`Reads::read_set`], or [`Reads::export`]'s text read back.
+/// [`Reads::read_set`], or [`Reads::export`]'s text read back. Clones
+/// share it.
 #[doc(hidden)]
-pub struct ReadSet(BTreeMap<Vec<u8>, Seen>);
+#[derive(Clone)]
+pub struct ReadSet(Rc<Set>);
+
+struct Set {
+    seen: BTreeMap<Vec<u8>, Seen>,
+    /// [`export`]'s text of it, made the first time it's asked for.
+    text: OnceCell<Vec<u8>>,
+}
 
 impl ReadSet {
+    fn new(seen: BTreeMap<Vec<u8>, Seen>) -> ReadSet {
+        ReadSet(Rc::new(Set {
+            seen,
+            text: OnceCell::new(),
+        }))
+    }
+
     /// `exported` read back; `None` if it's malformed.
     pub fn parse(exported: &[u8]) -> Option<ReadSet> {
-        parse(exported).map(ReadSet)
+        parse(exported).map(ReadSet::new)
+    }
+
+    fn text(&self) -> &[u8] {
+        self.0.text.get_or_init(|| export(&self.0.seen))
     }
 
     /// As [`Reads::hold_in`].
@@ -423,6 +508,7 @@ impl ReadSet {
         let tree = var.tree();
         let view = tree.view();
         self.0
+            .seen
             .iter()
             .all(|(path, was)| observe(&view, None, Some(&tree), path, was) == *was)
     }
@@ -534,6 +620,14 @@ fn listing_hash(fs: &dyn FileSystem, node: usize) -> [u8; 32] {
 fn export(seen: &BTreeMap<Vec<u8>, Seen>) -> Vec<u8> {
     let mut out = Vec::new();
     for (path, s) in seen.iter() {
+        export_one(&mut out, path, s);
+    }
+    out
+}
+
+/// The line of [`export`]'s text for `path`, seen as `s`.
+fn export_one(out: &mut Vec<u8>, path: &[u8], s: &Seen) {
+    {
         out.extend_from_slice(path);
         out.push(b'\t');
         match s.kind {
@@ -569,7 +663,6 @@ fn export(seen: &BTreeMap<Vec<u8>, Seen>) -> Vec<u8> {
         }
         out.push(b'\n');
     }
-    out
 }
 
 /// Reads [`Reads::export`]'s text back; `None` if it's malformed.
