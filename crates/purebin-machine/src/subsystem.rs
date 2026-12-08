@@ -5,21 +5,25 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use core::{fmt, slice};
 
 use crate::kernel::get;
-use crate::process::{Process, processes};
+use crate::process::{Process, ProcessState, processes};
 use crate::{Bytes, clock, cores};
 
 /// The subsystems whose hooks a process's start and end reach: the ones
 /// made for it ([`Program::spawn`]), then the registered ones.
 pub(crate) fn hooks(p: &Process) -> impl Iterator<Item = &'static dyn Subsystem> {
-    let own: &[&'static dyn Subsystem] = match p.state_unless_borrowed() {
-        // SAFETY: an image's table changes only while it's set up, never
-        // while its hooks run.
-        Some(s) if !s.image.is_null() => unsafe {
-            slice::from_raw_parts((*s.image).own.as_slice().as_ptr(), (*s.image).own.len())
-        },
-        _ => &[],
-    };
+    let own = p.state_unless_borrowed().map_or(&[][..], |s| own(&s));
     own.iter().copied().chain(subsystems())
+}
+
+/// The subsystem instances made for a process's image (none without one).
+fn own(s: &ProcessState) -> &'static [&'static dyn Subsystem] {
+    if s.image.is_null() {
+        return &[];
+    }
+    // SAFETY: a process's image, once set, lives as long as the process
+    // (images are kept in the program's pool, never freed), and its table
+    // changes only while it's set up, never while its hooks run.
+    unsafe { slice::from_raw_parts((*s.image).own.as_slice().as_ptr(), (*s.image).own.len()) }
 }
 
 /// How a subsystem instance (e.g. `purebin_posix::fs::Files`) takes part in work
@@ -158,18 +162,12 @@ pub fn register_subsystem_for(p: &'static Process, s: &'static dyn Subsystem) {
 }
 
 /// Every subsystem instance: the registered ones, then each process's own
-/// (for the summary and the exit).
+/// (for the summary and the exit). A process whose state another core
+/// holds is left out: the exit doesn't wait for a core stuck behind a
+/// panic.
 pub(crate) fn all_subsystems() -> impl Iterator<Item = &'static dyn Subsystem> {
-    subsystems().chain(processes().flat_map(|p| {
-        hooks(p).take(
-            p.try_state()
-                .filter(|s| !s.image.is_null())
-                // SAFETY: a process's image, once set (not null), lives as
-                // long as the process (images are kept in the program's
-                // pool, never freed).
-                .map_or(0, |s| unsafe { (*s.image).own.len() }),
-        )
-    }))
+    subsystems()
+        .chain(processes().flat_map(|p| p.try_state().map_or(&[][..], |s| own(&s)).iter().copied()))
 }
 
 /// Lets the machine call `s`'s hooks. Subsystems do this when they are
