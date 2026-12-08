@@ -158,6 +158,22 @@ pub fn alloc_frame() -> usize {
 /// [`alloc_frame`] without the zeroing, for a caller that writes the whole
 /// frame at once (a page copied on write): it holds what it held before.
 fn alloc_frame_unzeroed() -> usize {
+    if MMU_ON.load(Ordering::Relaxed) {
+        let c = cache();
+        if c.len == 0 {
+            let _mem = mem_lock();
+            while c.len < CACHE / 2
+                && let Some(f) = take_frames(1).or_else(|| bump(PAGE_SIZE))
+            {
+                c.frames[c.len] = f;
+                c.len += 1;
+            }
+        }
+        if c.len > 0 {
+            c.len -= 1;
+            return c.frames[c.len];
+        }
+    }
     let _mem = mem_lock();
     take_frames(1)
         .or_else(|| bump(PAGE_SIZE))
@@ -207,13 +223,63 @@ pub fn free_frame(frame: usize) {
     debug_assert!(
         frame.is_multiple_of(PAGE_SIZE) && (RAM_START..RAM_START + RAM_SIZE).contains(&frame)
     );
+    if MMU_ON.load(Ordering::Relaxed) {
+        let c = cache();
+        if c.len == CACHE {
+            let _mem = mem_lock();
+            while c.len > CACHE / 2 {
+                c.len -= 1;
+                give_back(c.frames[c.len]);
+            }
+        }
+        c.frames[c.len] = frame;
+        c.len += 1;
+        return;
+    }
     let _mem = mem_lock();
+    give_back(frame);
+}
+
+/// Puts `frame` back among the freed ones. Under [`MEM`].
+fn give_back(frame: usize) {
     let fresh = freed().dealloc(frame_index(frame));
     debug_assert!(fresh, "a frame freed twice");
     FREED_BYTES.store(
         FREED_BYTES.load(Ordering::Relaxed) + PAGE_SIZE,
         Ordering::Relaxed,
     );
+}
+
+/// Most frames a core keeps ([`cache`]).
+const CACHE: usize = 64;
+
+/// Frames a core keeps for itself: page faults on all cores at once
+/// allocate and free frames one by one, and taking [`MEM`] for each kept
+/// the cores waiting for each other. A core takes frames from the
+/// allocator, and gives them back, `CACHE / 2` at a time. They count as
+/// free ([`free_memory`]), but can't be part of a contiguous block until
+/// given back.
+struct Cache {
+    frames: [usize; CACHE],
+    len: usize,
+}
+
+static mut CACHES: [Cache; MAX_CORES] = [const {
+    Cache {
+        frames: [0; CACHE],
+        len: 0,
+    }
+}; MAX_CORES];
+
+/// The calling core's [`Cache`].
+fn cache() -> &'static mut Cache {
+    #[allow(clippy::deref_addrof)] // `&mut CACHES` is what the 2024 edition forbids
+    // SAFETY: each core changes only its own entry (`free_memory` reads
+    // the lengths), and kernel code is never interrupted or preempted; no
+    // caller keeps the reference across another `cache()`.
+    unsafe {
+        &mut (*(&raw mut CACHES))[cores::index()]
+    }
 }
 
 /// Physical memory always left for page tables and program pages when
@@ -356,7 +422,16 @@ pub fn free_memory() -> usize {
         } else {
             next
         };
-    never_used + FREED_BYTES.load(Ordering::Relaxed)
+    // Read while their cores change them: a count for reports and limits,
+    // not a promise.
+    let cached: usize = (0..cores::count())
+        .map(|c| {
+            // SAFETY: a volatile read of a word another core may write; no
+            // reference to its entry is made.
+            unsafe { ptr::read_volatile(&raw const CACHES[c].len) }
+        })
+        .sum();
+    never_used + FREED_BYTES.load(Ordering::Relaxed) + cached * PAGE_SIZE
 }
 
 fn table(addr: usize) -> &'static mut [u64; 512] {
