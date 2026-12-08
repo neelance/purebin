@@ -257,7 +257,7 @@ fn build(program: &Program, trace: bool, opts: &Options) -> Result<PathBuf, Stri
     let name = &program.name;
     let mut cmd = Command::new(env::var("CARGO").unwrap_or("cargo".into()));
     // From purebin's root, whatever the workspace, for its
-    // `.cargo/config.toml` (the linker script, the software SHA-256) and
+    // `.cargo/config.toml` (the software SHA-256) and
     // toolchain.
     cmd.current_dir(root())
         .args(["build", "--quiet", "--package", name, "--target", TARGET]);
