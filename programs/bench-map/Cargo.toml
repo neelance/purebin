@@ -1,0 +1,17 @@
+[package]
+name = "bench-map"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+purebin-machine = { path = "../../crates/purebin-machine" }
+purebin-fetch = { path = "../../crates/purebin-fetch" }
+purebin-cache = { path = "../../crates/purebin-cache" }
+purebin-map = { path = "../../crates/purebin-map" }
+purebin-net = { path = "../../crates/purebin-net" }
+purebin-node = { path = "../../crates/purebin-node" }
+purebin-posix = { path = "../../crates/purebin-posix" }
+purebin-run = { path = "../../crates/purebin-run" }
+
+[lints]
+workspace = true

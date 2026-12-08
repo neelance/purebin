@@ -57,6 +57,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "bench-map"
+version = "0.1.0"
+dependencies = [
+ "purebin-cache",
+ "purebin-fetch",
+ "purebin-machine",
+ "purebin-map",
+ "purebin-net",
+ "purebin-node",
+ "purebin-posix",
+ "purebin-run",
+]
+
+[[package]]
 name = "bench-node"
 version = "0.1.0"
 dependencies = [
