@@ -4,8 +4,8 @@ Kernel for a tool's limit on executions at once (`Tool::max_executions`).
 `bin/nap` (`user/nap.c`) sleeps 20 ms, then writes `/out/<argv[1]>`.
 While its thread sleeps no thread can run, so the graph's evaluator
 starts the next run that must execute. Without a limit, every run waiting
-to execute starts like this: four Node processes at once would need more
-threads than the kernel has (`MAX_THREADS`).
+to execute starts like this: a map of Node runs would have all of them
+in memory at once.
 
 Two tools of the same binary, each with four runs (`a` to `d`), none of
 them cached (the plain engine: every run executes). The first tool is

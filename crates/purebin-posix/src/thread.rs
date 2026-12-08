@@ -122,10 +122,7 @@ pub(crate) fn spawn_thread(
         0
     };
     let Some(tid) = thread::spawn(frame, tls, ctid) else {
-        return Err(ctx.unsupported(
-            Errno::EAGAIN,
-            format_args!("too many threads (MAX_THREADS = {})", thread::MAX_THREADS),
-        ));
+        return Err(ctx.unsupported(Errno::EAGAIN, format_args!("no memory for another thread")));
     };
     if flags & CLONE_PARENT_SETTID != 0 {
         parent_tid.write(ctx, tid as u32)?;

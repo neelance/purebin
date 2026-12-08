@@ -43,9 +43,10 @@
 
 use alloc::vec::Vec;
 use core::arch::asm;
+use core::ops::{Deref, DerefMut};
 use core::sync::atomic::Ordering::{Acquire, Relaxed, Release};
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64};
-use core::{hint, mem};
+use core::{hint, mem, ptr, slice};
 
 use crate::cores::{self, MAX_CORES};
 use crate::domain::{self, Domain, Tid};
@@ -55,8 +56,9 @@ use crate::syscall::Errno;
 use crate::trap::TrapFrame;
 use crate::{clock, goals, irq, klog, mmu, nr, process, signal, simd, subsystem, syscall};
 
-/// Most threads alive at once.
-pub const MAX_THREADS: usize = 256;
+/// Thread slots the table starts with, in the kernel image; it grows
+/// beyond in memory from the page allocator ([`Slots::grow`]).
+const FIRST_SLOTS: usize = 256;
 /// Exit code when every thread is blocked and nothing can wake any of them.
 pub const EXIT_DEADLOCK: u32 = 103;
 /// Exit code when nothing can run and the exit code isn't known because
@@ -190,13 +192,68 @@ struct Core {
 }
 
 struct Threads {
-    slots: [Thread; MAX_THREADS],
+    slots: Slots,
     cores: [Core; MAX_CORES],
     seq: u64,
 }
 
+/// The thread table's slots: [`FIRST_SLOTS`] in the kernel image, then a
+/// block twice as big each time they're all taken. Indices stay; a
+/// reference into the slots doesn't outlive a hold of [`SCHED`], under
+/// which they grow.
+struct Slots {
+    ptr: *mut Thread,
+    len: usize,
+}
+
+static mut FIRST: [Thread; FIRST_SLOTS] = [EMPTY; FIRST_SLOTS];
+
+impl Slots {
+    /// Doubles the slots, the new ones free. False if there's no memory
+    /// for them.
+    fn grow(&mut self) -> bool {
+        let len = self.len * 2;
+        let Some(new) = mmu::alloc_contiguous(len * size_of::<Thread>()) else {
+            return false;
+        };
+        let new = new as *mut Thread;
+        // SAFETY: a fresh block for `len` slots; the old one has
+        // `self.len`, and they don't overlap.
+        unsafe {
+            ptr::copy_nonoverlapping(self.ptr, new, self.len);
+            for i in self.len..len {
+                new.add(i).write(EMPTY);
+            }
+        }
+        if self.ptr != (&raw mut FIRST).cast() {
+            mmu::free_contiguous(self.ptr as usize, self.len * size_of::<Thread>());
+        }
+        self.ptr = new;
+        self.len = len;
+        true
+    }
+}
+
+impl Deref for Slots {
+    type Target = [Thread];
+    fn deref(&self) -> &[Thread] {
+        // SAFETY: `len` initialized slots; read under `SCHED` (`threads`).
+        unsafe { slice::from_raw_parts(self.ptr, self.len) }
+    }
+}
+
+impl DerefMut for Slots {
+    fn deref_mut(&mut self) -> &mut [Thread] {
+        // SAFETY: as `deref`, changed under `SCHED`.
+        unsafe { slice::from_raw_parts_mut(self.ptr, self.len) }
+    }
+}
+
 static mut THREADS: Threads = Threads {
-    slots: [EMPTY; MAX_THREADS],
+    slots: Slots {
+        ptr: (&raw mut FIRST).cast(),
+        len: FIRST_SLOTS,
+    },
     cores: [Core {
         current: 0,
         reschedule: false,
@@ -352,12 +409,19 @@ pub fn count() -> usize {
 /// thread just ended (its process `execve`d, or was ended from another
 /// core), its core still has to switch away from it, and must not mistake a
 /// new thread in the same slot for it.
-fn free_slot(t: &Threads) -> Option<usize> {
-    (0..MAX_THREADS).find(|&i| t.slots[i].state == State::Free && t.slots[i].on == NOT_ON)
+/// The table grows if they're all taken; `None` if there's no memory for
+/// more.
+fn free_slot(t: &mut Threads) -> Option<usize> {
+    let free = |s: &Thread| s.state == State::Free && s.on == NOT_ON;
+    if let Some(i) = t.slots.iter().position(free) {
+        return Some(i);
+    }
+    let len = t.slots.len();
+    t.slots.grow().then_some(len)
 }
 
 /// A new runnable thread `tid` of process `process` (index) starting with
-/// registers `frame`, in a free slot. `None` if there's none.
+/// registers `frame`, in a free slot. `None` if there's no memory for one.
 fn new_thread(process: usize, tid: u64, frame: TrapFrame) -> Option<&'static mut Thread> {
     let t = threads();
     let slot = free_slot(t)?;
@@ -407,7 +471,7 @@ pub(crate) fn first_runnable() -> TrapFrame {
 /// runs once the running thread blocks, yields or exits.
 pub(crate) fn spawn_main(frame: TrapFrame, process: usize, tid: u64) {
     let _sched = SCHED.guard();
-    new_thread(process, tid, frame).expect("too many threads (MAX_THREADS)");
+    new_thread(process, tid, frame).expect("out of memory for a thread");
     offer_unclaimed(threads());
 }
 
@@ -415,7 +479,7 @@ pub(crate) fn spawn_main(frame: TrapFrame, process: usize, tid: u64) {
 /// the caller's, with x0 = 0 and a new sp), the caller's FP/SIMD
 /// registers, and `TPIDR_EL0` = `tls` (or the caller's). It belongs to the
 /// caller's process and runs once the current thread blocks or yields.
-/// Returns its id, or `None` if the table is full.
+/// Returns its id, or `None` if there's no memory for it.
 pub fn spawn(frame: TrapFrame, tls: Option<u64>, clear_child_tid: u64) -> Option<u64> {
     let _sched = SCHED.guard();
     let t = threads();
@@ -434,7 +498,7 @@ pub fn spawn(frame: TrapFrame, tls: Option<u64>, clear_child_tid: u64) -> Option
 /// caller's FP/SIMD registers and TLS.
 pub(crate) fn spawn_into(process: usize, tid: u64, frame: TrapFrame) {
     let _sched = SCHED.guard();
-    let s = new_thread(process, tid, frame).expect("too many threads (MAX_THREADS)");
+    let s = new_thread(process, tid, frame).expect("out of memory for a thread");
     simd::save_program(&mut s.fp);
     s.tpidr = read_tpidr();
 }
@@ -486,7 +550,7 @@ pub(crate) fn take_out(process: usize) -> Option<Vec<Saved>> {
 pub(crate) fn adopt(process: usize, saved: &[Saved]) {
     let _sched = SCHED.guard();
     for s in saved {
-        let slot = new_thread(process, s.0.tid, s.0.frame).expect("too many threads (MAX_THREADS)");
+        let slot = new_thread(process, s.0.tid, s.0.frame).expect("out of memory for a thread");
         *slot = Thread { process, ..s.0 };
     }
     offer_unclaimed(threads());
@@ -604,7 +668,7 @@ pub fn wake_all_in(keys: core::ops::Range<u64>) -> usize {
     let _sched = SCHED.guard();
     let t = threads();
     let mut woken = 0;
-    for i in 0..MAX_THREADS {
+    for i in 0..t.slots.len() {
         let s = &t.slots[i];
         let hit = s.state == State::Blocked
             && s.wait.is_some_and(|w| keys.contains(&w.key))
@@ -635,7 +699,7 @@ pub fn requeue(from: u64, to: u64, max: usize) -> usize {
     }
     let mut moved = 0;
     while moved < max {
-        let next = (0..MAX_THREADS)
+        let next = (0..t.slots.len())
             .filter(|&i| waits_on(t, &t.slots[i], from))
             .min_by_key(|&i| t.slots[i].wait.unwrap().seq);
         let Some(i) = next else { break };
@@ -832,9 +896,9 @@ pub(crate) fn interrupt(process: usize, pid: u64, bits: u64) {
     let _sched = SCHED.guard();
     let t = threads();
     let mine = |s: &Thread| s.process == process && s.state != State::Free;
-    let Some(i) = (0..MAX_THREADS)
+    let Some(i) = (0..t.slots.len())
         .find(|&i| mine(&t.slots[i]) && t.slots[i].tid == pid)
-        .or_else(|| (0..MAX_THREADS).find(|&i| mine(&t.slots[i])))
+        .or_else(|| (0..t.slots.len()).find(|&i| mine(&t.slots[i])))
     else {
         return;
     };
@@ -912,7 +976,7 @@ fn switch_if_needed(frame: &mut TrapFrame) {
             // Its slice is up and another thread could run: round-robin.
             let now = clock::uptime_ns();
             if now >= t.core().running_since + SLICE_NS {
-                if (0..MAX_THREADS).any(|i| i != cur && takeable(t, me, i)) {
+                if (0..t.slots.len()).any(|i| i != cur && takeable(t, me, i)) {
                     t.core().reschedule = true;
                 } else {
                     t.core().running_since = now; // alone: a new slice
@@ -1008,8 +1072,9 @@ fn pick(cur: usize) -> usize {
             let _sched = SCHED.guard();
             let t = threads();
             wake_expired(t, now);
-            if let Some(idx) = (1..=MAX_THREADS)
-                .map(|i| (cur + i) % MAX_THREADS)
+            let len = t.slots.len();
+            if let Some(idx) = (1..=len)
+                .map(|i| (cur + i) % len)
                 .find(|&i| takeable(t, me, i))
             {
                 t.slots[idx].last = me as u8;
@@ -1053,7 +1118,7 @@ fn pick(cur: usize) -> usize {
 fn any_takeable(me: usize) -> bool {
     let _sched = SCHED.guard();
     let t = threads();
-    (0..MAX_THREADS).any(|i| takeable(t, me, i))
+    (0..t.slots.len()).any(|i| takeable(t, me, i))
 }
 
 /// What the core with the idle duty does while it has no thread, under the
@@ -1212,11 +1277,13 @@ fn finish() -> ! {
 
 fn deadlock() -> ! {
     klog!("DEADLOCK: every thread is blocked and none has a timeout");
-    for i in 0..MAX_THREADS {
+    for i in 0.. {
         // A copy: reporting it reads its process, not under `SCHED`.
-        let s = {
+        let Some(s) = ({
             let _sched = SCHED.guard();
-            threads().slots[i]
+            threads().slots.get(i).copied()
+        }) else {
+            break;
         };
         if s.state != State::Blocked {
             continue;

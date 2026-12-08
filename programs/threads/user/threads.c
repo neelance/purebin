@@ -7,6 +7,8 @@
 
 #define THREADS 4
 #define ROUNDS 200
+// More than the kernel's thread table starts with (256), all alive at once.
+#define MANY 600
 
 static __thread unsigned long tls_tag;
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
@@ -62,6 +64,42 @@ static void *worker(void *arg) {
     return (void *)(long)(id * 10);
 }
 
+static pthread_mutex_t many_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t many_cv = PTHREAD_COND_INITIALIZER;
+static int many_started, many_go;
+
+// Waits until all MANY threads exist, so they're alive at once.
+static void *waiter(void *arg) {
+    pthread_mutex_lock(&many_mu);
+    many_started++;
+    pthread_cond_broadcast(&many_cv);
+    while (!many_go) pthread_cond_wait(&many_cv, &many_mu);
+    pthread_mutex_unlock(&many_mu);
+    return arg;
+}
+
+static void many_at_once(void) {
+    static pthread_t t[MANY];
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, 16384);
+    int created = 0;
+    for (long i = 0; i < MANY; i++) created += pthread_create(&t[i], &attr, waiter, (void *)i) == 0;
+    pthread_mutex_lock(&many_mu);
+    while (many_started < created) pthread_cond_wait(&many_cv, &many_mu);
+    int alive = many_started;
+    many_go = 1;
+    pthread_cond_broadcast(&many_cv);
+    pthread_mutex_unlock(&many_mu);
+    long sum = 0;
+    for (int i = 0; i < created; i++) {
+        void *ret;
+        pthread_join(t[i], &ret);
+        sum += (long)ret;
+    }
+    printf("threads alive at once: %d, sum of ids: %ld\n", alive, sum);
+}
+
 int main(void) {
     pthread_t t[THREADS];
     for (long i = 0; i < THREADS; i++) pthread_create(&t[i], 0, worker, (void *)i);
@@ -84,5 +122,6 @@ int main(void) {
     printf("counter: %d\n", counter);
     printf("FP/SIMD registers lost: %d\n", fp);
     printf("TLS mix-ups: %d\n", tls);
+    many_at_once();
     return 0;
 }

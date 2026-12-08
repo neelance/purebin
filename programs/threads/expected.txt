@@ -2,3 +2,4 @@ threads joined: 4, sum of results: 60
 counter: 800
 FP/SIMD registers lost: 0
 TLS mix-ups: 0
+threads alive at once: 600, sum of ids: 179700

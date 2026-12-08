@@ -28,8 +28,7 @@ purebin_machine::entry!(setup);
 
 /// The map's runs.
 const ITEMS: usize = 200;
-/// Executions at once: Node starts about a dozen threads each, within
-/// `MAX_THREADS`. More than 8 still help on 18 cores (NOTES.md).
+/// Executions at once. More than 8 still help on 18 cores (NOTES.md).
 const AT_ONCE: usize = 16;
 /// Rows per item: the work a run does after the snapshot.
 const ROWS: usize = 3000;

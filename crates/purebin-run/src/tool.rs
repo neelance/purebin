@@ -238,10 +238,9 @@ impl Tool {
     }
 
     /// At most `n` executions at once (default: no limit); a run that must
-    /// execute waits for room. For heavy programs: Node starts a dozen
-    /// threads per execution, the kernel has
-    /// [`MAX_THREADS`](purebin_machine::thread::MAX_THREADS), and the
-    /// cores gain nothing from more than there are. At setup.
+    /// execute waits for room. For heavy programs: each execution takes
+    /// its memory (Node's, a dozen threads), and the cores gain nothing
+    /// from more than keep them busy. At setup.
     pub fn max_executions(&'static self, n: usize) -> &'static Tool {
         assert!(n > 0, "tool {}: at least one execution at once", self.name);
         self.max_executions.set(Some(n));
