@@ -898,7 +898,7 @@ pub(crate) fn arm_timer() {
 }
 
 fn switch_if_needed(frame: &mut TrapFrame) {
-    let cur = {
+    let (cur, ended) = {
         let _sched = SCHED.guard();
         let t = threads();
         let me = cores::index();
@@ -927,8 +927,23 @@ fn switch_if_needed(frame: &mut TrapFrame) {
             s.tpidr = read_tpidr();
         }
         t.slots[cur].on = NOT_ON;
-        cur
+        // Its process ended: no thread of it is left.
+        let process = t.slots[cur].process;
+        let ended = gone
+            && !t
+                .slots
+                .iter()
+                .any(|s| s.state != State::Free && s.process == process);
+        (cur, ended)
     };
+    // Its process ended: this core leaves its tables before letting go of
+    // the lock, so the release at the next idle point frees its space at
+    // once (`Process::release_when_idle`). Still loaded here, the space
+    // would wait for this core's next switch (`mmu::free_space`), and its
+    // pages count as used meanwhile, after the kernel was idle.
+    if ended {
+        mmu::park();
+    }
     // Another core may take the thread once it lets go of its lock.
     domain::leave();
     let next = loop {

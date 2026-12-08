@@ -328,7 +328,7 @@ pub fn extend_contiguous(addr: usize, old_size: usize, new_size: usize) -> bool 
     if addr + old != NEXT_FRAME.load(Ordering::Relaxed) || new < old {
         return false;
     }
-    if (new - old).saturating_add(BULK_HEADROOM) > free_memory() {
+    if (new - old).saturating_add(BULK_HEADROOM) > free_bytes() {
         return false;
     }
     NEXT_FRAME.store(addr + new, Ordering::Relaxed);
@@ -413,8 +413,18 @@ fn drop_page(entry: u64) {
     }
 }
 
-/// Bytes of physical memory still available: never used, plus freed.
+/// Bytes of physical memory still available: never used, plus freed
+/// (also those the cores keep, [`Cache`]). Read under [`MEM`], which a
+/// core holds while it moves frames between its cache and the allocator,
+/// so none is counted twice or missed; another core may still take or give
+/// one from its cache meanwhile, as it uses or frees it.
 pub fn free_memory() -> usize {
+    let _mem = mem_lock();
+    free_bytes()
+}
+
+/// [`free_memory`], under [`MEM`].
+fn free_bytes() -> usize {
     let next = NEXT_FRAME.load(Ordering::Relaxed);
     let never_used = RAM_START + RAM_SIZE
         - if next == 0 {
@@ -422,8 +432,6 @@ pub fn free_memory() -> usize {
         } else {
             next
         };
-    // Read while their cores change them: a count for reports and limits,
-    // not a promise.
     let cached: usize = (0..cores::count())
         .map(|c| {
             // SAFETY: a volatile read of a word another core may write; no
