@@ -369,7 +369,7 @@ fn a_change_between_slices_asks_every_node_again() {
     }
     let always = || true;
     assert_eq!(e.step_for(0, &always), None); // a
-    // A thread ran: a, asked before, may move now.
+    // A process ended: a, asked before, may move now.
     nodes[0].answer.set(Step::Moved);
     assert_eq!(e.step_for(1, &always), None); // b
     assert_eq!(e.step_for(1, &always), None); // c

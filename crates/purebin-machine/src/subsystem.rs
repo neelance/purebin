@@ -109,26 +109,20 @@ pub(crate) fn poll_devices() -> bool {
     LAST_DEVICE_POLL.store(clock::uptime_ns(), Ordering::Relaxed);
     let woke = subsystems().fold(false, |woke, s| s.poll() | woke);
     if woke {
-        changed();
         cores::event();
     }
     woke
 }
 
-/// How many times something may have changed what a subsystem waits for,
-/// from outside the subsystems' idle work: a device poll did something, or
-/// a program's thread took the kernel lock in a trap (on any core; what a
-/// subsystem sees changes only under it, `domain`). A subsystem whose idle
-/// work is cut in slices (the graph's evaluator) knows from it whether
-/// what it saw before the cut still holds.
+/// How many times something happened that the subsystems' idle work may
+/// act on ([`cores::event`]): a process ended, a device poll did
+/// something. A subsystem whose idle work is cut in slices (the graph's
+/// evaluator) knows from it whether what it saw before the cut still
+/// holds. What programs do in their syscalls meanwhile isn't counted:
+/// what the idle work waits for changes through these (a run's
+/// execution ends with its process).
 pub fn changes() -> u64 {
-    CHANGES.load(Ordering::Relaxed)
-}
-
-static CHANGES: AtomicU64 = AtomicU64::new(0);
-
-pub(crate) fn changed() {
-    CHANGES.fetch_add(1, Ordering::Relaxed);
+    cores::events()
 }
 
 /// When devices were last polled (ns since boot).

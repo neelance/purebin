@@ -32,7 +32,7 @@ use core::{fmt, hint};
 
 use crate::cores::{self, MAX_CORES};
 use crate::lock::Lock;
-use crate::{clock, subsystem, thread};
+use crate::{clock, thread};
 
 /// A domain ([module docs](self)).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -186,8 +186,6 @@ static THREAD: [AtomicU32; MAX_CORES] = [const { AtomicU32::new(0) }; MAX_CORES]
 pub(crate) fn enter(d: Domain) {
     if d == Domain::DEFAULT {
         cores::lock();
-        // What a subsystem waits for may change (`subsystem::changes`).
-        subsystem::changed();
     } else {
         debug_assert!(!cores::held() && !holds_domain_lock());
         slot(d).lock.lock();
@@ -232,9 +230,6 @@ pub(crate) fn upgrade() -> bool {
         return true;
     }
     let d = entered().expect("upgrade outside a trap");
-    // What a subsystem waits for may change (`subsystem::changes`): it
-    // changes only under the kernel lock.
-    subsystem::changed();
     let l = &slot(d).lock;
     l.unlock();
     assert!(

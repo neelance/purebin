@@ -979,8 +979,8 @@ const BATCH_NS: u64 = 20_000_000;
 /// subsystems: a program sleeping briefly isn't idle.
 const IDLE_SOON_NS: u64 = 10_000_000;
 
-/// The longest (ns) the idle duty waits between the subsystems' work while
-/// threads run on other cores.
+/// The longest (ns) the idle duty waits between device polls while threads
+/// run on other cores.
 const IDLE_PAUSE_NS: u64 = 2_000_000;
 
 /// The earliest deadline of the threads core `me` ran last: it sees to
@@ -1070,29 +1070,31 @@ fn idle_duty(
     mine: Option<u64>,
     elsewhere: bool,
 ) -> Option<(u64, bool)> {
-    // While threads run on other cores, the subsystems' work may never
-    // settle (those threads keep changing what it sees), and it holds the
-    // kernel lock those threads' syscalls may need. So it's done when
-    // something it may act on happened (`cores::event`), once more while
-    // it starts something, and at least every IDLE_PAUSE_NS.
+    // While threads run on other cores, the subsystems' work holds the
+    // kernel lock those threads' syscalls may need. So the devices are
+    // polled every IDLE_PAUSE_NS, and the subsystems act when something
+    // they may act on happened (`cores::event`: a process ended, a poll did
+    // something), after each pause while they still do something (a step
+    // cut short goes on), at once after they started a thread, and at
+    // least every IDLE_POLL_NS. Once they settle, the threads' syscalls
+    // don't wake them: what they wait for comes as an event.
     if elsewhere {
         static SEEN: AtomicU64 = AtomicU64::new(u64::MAX);
         static LAST: AtomicU64 = AtomicU64::new(0);
-        // It started something: the next look comes at once.
-        static AGAIN: AtomicBool = AtomicBool::new(false);
+        // They did something: they look again after the pause.
+        static MORE: AtomicBool = AtomicBool::new(false);
+        subsystem::poll_devices();
         let events = cores::events();
         if events != SEEN.load(Relaxed)
-            || AGAIN.swap(false, Relaxed)
-            || now >= LAST.load(Relaxed) + IDLE_PAUSE_NS
+            || MORE.swap(false, Relaxed)
+            || now >= LAST.load(Relaxed) + goals::IDLE_POLL_NS
         {
             SEEN.store(events, Relaxed);
             LAST.store(now, Relaxed);
             let work = cores::work();
-            subsystem::poll_devices();
-            goals::idle();
+            MORE.store(goals::idle(), Relaxed);
             if cores::work() != work {
-                AGAIN.store(true, Relaxed);
-                return None; // it started something: maybe more
+                return None; // it started something: maybe more at once
             }
         }
         let pause = now + IDLE_PAUSE_NS;

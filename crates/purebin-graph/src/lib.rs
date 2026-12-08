@@ -456,7 +456,7 @@ impl Evaluator {
     /// asked every node. A round cut short goes on over the list its walk
     /// made (as one step's would), unless goals were added meanwhile, so
     /// the walk isn't repeated at each call. `changes` counts what may have
-    /// changed readiness from outside the graph (a thread ran, a device
+    /// changed readiness from outside the graph (a process ended, a device
     /// answered). When it isn't what it was at the cut, the round goes on
     /// from there to ask every node again, so a step says that nothing
     /// moved only if no node could move after it was asked.

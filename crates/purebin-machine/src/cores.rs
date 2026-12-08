@@ -28,8 +28,7 @@
 //! well before it runs, letting go of the domain's while it waits for it
 //! (`domain::upgrade`), and so does a trap that delivers a signal (it may
 //! end the process, whose hooks are the subsystems'). Something that
-//! changes what a subsystem sees happens under the kernel lock; a trap
-//! that takes it counts as a change (`subsystem::changes`).
+//! changes what a subsystem sees happens under the kernel lock.
 //!
 //! An address space runs on one core at a time (`thread`'s `pick`), so a
 //! process's threads take turns on one core, as before, while other
