@@ -6,12 +6,11 @@ use core::sync::atomic::Ordering::{Acquire, Relaxed, Release};
 use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize};
 use core::{ptr, slice};
 
-use crate::domain::{self, Domain};
 use crate::exit_code::Job;
-use crate::mmu;
 use crate::process::{Life, Process};
 use crate::program::{Binary, Image, Program, ProgramState};
 use crate::subsystem::Subsystem;
+use crate::{domain, mmu};
 
 /// The kernel being configured by the harness's setup function
 /// ([`entry!`](crate::entry)): the programs and processes it runs, the
@@ -193,24 +192,20 @@ impl Kernel {
     }
 
     fn new_process(&mut self, binary: Binary, argv: &'static [&'static str]) -> &'static Process {
-        let index = self.processes.len();
         let program = self.new_program(
             argv.first()
                 .map_or("?", |a0| a0.rsplit('/').next().unwrap_or(a0)),
         );
-        // SAFETY: setup runs alone (before the other cores start).
-        let p = unsafe { Process::alloc(program) };
-        p.state().image = Image::alloc(false); // its own, for its instances (setup's)
         program.state().binary = binary;
-
-        domain::join(Domain::DEFAULT);
-        let pid = domain::new_id(Domain::DEFAULT); // `PID` for the first
-        p.set_ids(index, pid, Domain::DEFAULT);
+        // Made as a process kernel code starts, in a domain of its own, but
+        // waiting for its job, with an image of its own: its instances
+        // (setup's) are its program's.
+        let p = program.made(domain::new(), None).0;
         let mut s = p.state();
         s.argv = argv;
         s.life = Life::Waiting; // until its job begins it
+        s.image = Image::alloc(false);
         drop(s);
-        self.processes.push(p, "processes");
         p
     }
 

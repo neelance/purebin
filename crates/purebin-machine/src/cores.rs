@@ -10,7 +10,7 @@
 //!
 //! 1. The kernel lock ([`lock`]): everything shared that has no lock of
 //!    its own: subsystems and devices, the graph, files and trees, the
-//!    programs, and the processes of the default domain. The idle duty
+//!    programs. The idle duty
 //!    does its work under it.
 //! 2. A domain's lock (`domain`): its processes' state and descriptor
 //!    tables, taken by each trap of their threads
@@ -21,8 +21,7 @@
 //! 4. The heap's, then memory's (`mmu::MEM`): frames, address spaces.
 //!    The console's output is a leaf too.
 //!
-//! So a trap takes its thread's domain lock, which for the default domain
-//! is the kernel lock. Page faults and the handlers on `local_list.rs`
+//! So a trap takes its thread's domain lock. Page faults and the handlers on `local_list.rs`
 //! touch only the calling process (its state, its memory, its futex
 //! waits) and its domain's own open files, and run under that lock alone, while other domains' threads do
 //! the same on other cores. Any other handler takes the kernel lock as
@@ -30,9 +29,7 @@
 //! (`domain::upgrade`), and so does a trap that delivers a signal (it may
 //! end the process, whose hooks are the subsystems'). Something that
 //! changes what a subsystem sees happens under the kernel lock; a trap
-//! that takes it counts as a change (`subsystem::changes`). The default
-//! domain's threads (a harness's processes) run under the kernel lock
-//! throughout, as all kernel code did before domains had locks.
+//! that takes it counts as a change (`subsystem::changes`).
 //!
 //! An address space runs on one core at a time (`thread`'s `pick`), so a
 //! process's threads take turns on one core, as before, while other

@@ -210,13 +210,32 @@ impl Program {
         p
     }
 
-    /// A process of this program in `domain`, fresh or a released one
-    /// reused, not started: the process, its index and pid. The pid is
-    /// `pid` if given (a clone's, which keeps it), else the domain's next
-    /// id.
+    /// A process of this program in `domain`, made at run time, fresh or a
+    /// released one reused, not started: the process, its index and pid.
+    /// The pid is `pid` if given (a clone's, which keeps it), else the
+    /// domain's next id. `argv` is copied.
     pub(crate) fn new_process(
         &'static self,
         argv: &[&str],
+        domain: Domain,
+        pid: Option<u64>,
+    ) -> (&'static Process, usize, u64) {
+        let (p, index, pid) = self.made(domain, pid);
+        let mut s = p.state();
+        let (strings, list) = Strings::of(argv);
+        s.argv = list;
+        s.owned.argv = strings;
+        s.spawned = true;
+        drop(s);
+        (p, index, pid)
+    }
+
+    /// A process of this program in `domain`, with its ids and no address
+    /// space, nothing else set: what every process is made with, a
+    /// harness's in setup too (`Kernel::process`). Allocates nothing from
+    /// the heap.
+    pub(crate) fn made(
+        &'static self,
         domain: Domain,
         pid: Option<u64>,
     ) -> (&'static Process, usize, u64) {
@@ -239,13 +258,6 @@ impl Program {
         let pid = pid.unwrap_or_else(|| domain::new_id(domain));
         p.set_ids(index, pid, domain);
         p.set_space(usize::MAX);
-        {
-            let mut s = p.state();
-            let (strings, list) = Strings::of(argv);
-            s.argv = list;
-            s.owned.argv = strings;
-            s.spawned = true;
-        }
         (p, index, pid)
     }
 }

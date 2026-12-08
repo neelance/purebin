@@ -1,12 +1,13 @@
 //! Domains: groups of processes, each with process and thread ids of its
-//! own and a lock of its own. A process that kernel code starts
-//! ([`Program::spawn`], e.g. a tool's execution in `purebin_run`) begins a
-//! domain; the processes it starts (`fork`, `vfork`, `posix_spawn`) join
-//! it. The processes `setup` makes share the default domain.
+//! own and a lock of its own. Each process `setup` makes, and each that
+//! kernel code starts ([`Program::spawn`], e.g. a tool's execution in
+//! `purebin_run`), begins a domain; the processes it starts (`fork`,
+//! `vfork`, `posix_spawn`) join it. The default domain has no processes:
+//! it stands for kernel code outside a trap, under the kernel lock.
 //!
-//! A domain's ids count from 1, so a process started by kernel code is
-//! pid 1 and its children follow, whatever else the kernel runs: what an
-//! execution sees doesn't depend on how many ran before it or beside it.
+//! A domain's ids count from 1, so such a process is pid 1 and its
+//! children follow, whatever else the kernel runs: what an execution sees
+//! doesn't depend on how many ran before it or beside it.
 //!
 //! A domain may be stopped for good ([`Process::stop`]): its threads leave
 //! the scheduler, and its process stays as it was. Each clone of it
@@ -38,7 +39,7 @@ use crate::{clock, subsystem, thread};
 pub struct Domain(pub(crate) u32);
 
 impl Domain {
-    /// The processes `setup` makes.
+    /// Kernel code outside a trap ([module docs](self)).
     pub const DEFAULT: Domain = Domain(0);
 
     /// Its slot, below [`MAX_DOMAINS`]: no other domain has it at the same
