@@ -837,7 +837,7 @@ impl Process {
             (s.argv, s.process, s.envp, s.cwd)
         };
         // Its own copies: the parent may exec or go while it runs.
-        let (child, index, pid) = self.program().new_process(argv, domain);
+        let (child, index, pid) = self.program().new_process(argv, domain, None);
         child.set_space(if copy { mmu::copy_space(space) } else { space });
         {
             let mut s = child.state();
@@ -862,30 +862,26 @@ impl Process {
         child
     }
 
-    /// A snapshot of it as it is now: a copy of its memory and its threads
-    /// (registers, TLS, waits), to start processes that continue from there
-    /// ([`Snapshot::resume`]). `None` if a thread of it runs (in a handler
-    /// that didn't block).
+    /// Stops it for good, as it is now, to start clones that go on from
+    /// there ([`Stopped::clone_running`]): its threads leave the scheduler
+    /// (registers, TLS, waits kept), its memory and image stay. `None`, and
+    /// nothing changes, unless it is alone in a domain of its own (one
+    /// [`Program::spawn`] began, none of its children left) and none of its
+    /// threads runs (in a handler that didn't block).
     ///
     /// Its threads must have their registers saved, so call it from kernel
     /// code that isn't one of its handlers, or after one
     /// ([`after_this_syscall`](crate::syscall::after_this_syscall)). What
-    /// its subsystem instances hold (descriptors) isn't in it: the caller
-    /// copies that into each resumed process's image.
-    pub fn snapshot(&'static self) -> Option<Snapshot> {
-        let (index, space) = (self.index(), self.space());
-        let threads = thread::save_process(index)?;
-        let s = self.state();
-        Some(Snapshot {
-            pid: self.pid(),
-            next_id: domain::next_id(self.domain()),
-            program: self.program(),
-            argv: s.argv.iter().map(|a| String::from(*a)).collect(),
-            envp: s.envp.map(|e| e.iter().map(|a| String::from(*a)).collect()),
-            cwd: s.cwd.into(),
-            info: s.process,
-            modules: s.modules.clone(),
-            space: mmu::copy_space(space),
+    /// its subsystem instances hold (descriptors) stays with it: each
+    /// clone's `start` copies what it needs.
+    pub fn stop(&'static self) -> Option<Stopped> {
+        let d = self.domain();
+        if d == Domain::DEFAULT || domain::processes(d) != 1 || !self.is_running() {
+            return None;
+        }
+        let threads = thread::take_out(self.index())?;
+        Some(Stopped {
+            process: self,
             threads,
         })
     }
@@ -978,65 +974,74 @@ impl Process {
     }
 }
 
-/// A process as it was at some point ([`Process::snapshot`]): its
-/// program, arguments, environment, working directory, memory and
-/// threads. Each [`resume`](Snapshot::resume) starts a process from there.
-pub struct Snapshot {
-    /// Its pid, and the next id of its domain.
-    pid: u64,
-    next_id: u64,
-    program: &'static Program,
-    argv: Vec<String>,
-    envp: Option<Vec<String>>,
-    cwd: Box<[u8]>,
-    info: ProcessInfo,
-    modules: Modules,
-    /// A copy of its memory, which no process runs in.
-    space: usize,
+/// A process stopped for good ([`Process::stop`]), and its domain: a
+/// template that each [`clone_running`](Stopped::clone_running) goes on
+/// from. Dropping it ends the process (its subsystems let go of what it
+/// held) and releases it once the kernel is idle.
+pub struct Stopped {
+    process: &'static Process,
     threads: Vec<Saved>,
 }
 
-impl Snapshot {
-    /// A new process of the snapshot's program continuing from it, in a
-    /// domain of its own. Its memory is shared, each page copied on its
-    /// first write. Its threads are copies, and it keeps the snapshot's pid
-    /// and thread ids. Its image comes as in [`Program::spawn`]; `start` gives it,
-    /// e.g., copies of the snapshot's descriptors. Release it once it
-    /// exited.
-    pub fn resume(
+impl Stopped {
+    /// The stopped process, e.g. to read its descriptors.
+    pub fn process(&self) -> &'static Process {
+        self.process
+    }
+
+    /// A new process of the stopped one's program going on from where it
+    /// stopped, in a clone of its domain: its memory is shared, each page
+    /// copied on its first write; its threads are copies; it keeps the pid
+    /// and thread ids, and its domain's ids count on from the stopped
+    /// one's. Its image comes as in [`Program::spawn`]; `start` gives it,
+    /// e.g., copies of the stopped process's descriptors. Release it once
+    /// it exited.
+    pub fn clone_running(
         &self,
         set_up_image: impl FnOnce(&'static Process),
         start: impl FnOnce(&'static Process),
     ) -> &'static Process {
-        let argv: Vec<&str> = self.argv.iter().map(|a| a.as_str()).collect();
-        let domain = domain::new(self.pid);
-        let (p, index, _pid) = self.program.new_process(&argv, domain);
-        domain::set_next_id(domain, self.next_id);
-        p.set_space(mmu::share_space(self.space)); // copied on write
+        let from = self.process;
+        let program = from.program();
+        let argv: Vec<String> = from.state().argv.iter().map(|a| String::from(*a)).collect();
+        let argv: Vec<&str> = argv.iter().map(|a| a.as_str()).collect();
+        let domain = domain::clone(from.domain());
+        let (p, index, _pid) = program.new_process(&argv, domain, Some(from.pid()));
+        p.set_space(mmu::share_space(from.space())); // copied on write
         {
+            let f = from.state();
+            let envp: Option<Vec<String>> =
+                f.envp.map(|e| e.iter().map(|a| String::from(*a)).collect());
+            let (info, cwd, modules) = (f.process, Box::<[u8]>::from(f.cwd), f.modules.clone());
+            drop(f);
             let mut s = p.state();
-            s.process = self.info;
-            if let Some(envp) = &self.envp {
+            s.process = info;
+            if let Some(envp) = &envp {
                 let envp: Vec<&str> = envp.iter().map(|a| a.as_str()).collect();
                 let (strings, list) = Strings::of(&envp);
                 s.envp = Some(list);
                 s.owned.envp = strings;
             }
-            s.owned.cwd = self.cwd.clone();
+            s.owned.cwd = cwd;
             // SAFETY: owned by its state, as `Strings::of`.
             s.cwd = unsafe { &*(&*s.owned.cwd as *const [u8]) };
-            s.modules = self.modules.clone();
+            s.modules = modules;
         }
-        p.take_image(self.program, set_up_image);
+        p.take_image(program, set_up_image);
         start(p);
         thread::adopt(index, &self.threads);
         p
     }
 }
 
-impl Drop for Snapshot {
+impl Drop for Stopped {
     fn drop(&mut self) {
-        mmu::free_space(self.space);
+        let p = self.process;
+        if p.is_running() {
+            p.state().life = Life::Ended(Ended::Aborted("stopped"));
+            end_process(p);
+        }
+        p.release_when_idle();
     }
 }
 

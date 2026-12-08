@@ -10,7 +10,7 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 use core::{iter, ptr};
 
 use purebin_graph::{Node, Step};
-use purebin_machine::process::{EXIT_ABORTED, Snapshot};
+use purebin_machine::process::{EXIT_ABORTED, Stopped};
 use purebin_machine::subsystem::Subsystem;
 use purebin_machine::syscall::Errno;
 use purebin_machine::{Ended, Kernel, Process, Program, subsystem, syscall};
@@ -326,11 +326,13 @@ impl Tool {
     /// each time. Its processes get `args` instead of their runs'
     /// arguments; descriptor 3 reads the run's arguments joined by
     /// newlines, then end of file. The first read of descriptor 3 is where
-    /// a snapshot is taken (memory, threads, descriptors and what was read
-    /// so far: [`Process::snapshot`]). A later execution whose inputs still
-    /// show what the snapshot read continues a copy of it from there, its
-    /// descriptor 3 reading its own run's arguments; otherwise it starts
-    /// fresh and takes the next snapshot.
+    /// a snapshot is taken: the process stops there for good
+    /// ([`Process::stop`]), with its memory, threads, descriptors and what
+    /// it read so far. Each execution whose inputs still show what the
+    /// snapshot read, the one that took it included, is a clone of it
+    /// going on from there ([`Stopped::clone_running`]), its descriptor 3
+    /// reading its own run's arguments; otherwise it starts fresh and takes
+    /// the next snapshot, which releases the last.
     ///
     /// The result is the same as starting fresh, only faster: for programs
     /// whose long startup is the same for every run (Node loading a build
@@ -377,43 +379,52 @@ impl Tool {
     }
 
     /// `w`'s execution reached the snapshot point (blocked on its first
-    /// read of descriptor 3; every thread's registers saved): takes the
-    /// snapshot, then lets the read go on.
+    /// read of descriptor 3; every thread's registers saved): stops its
+    /// process there, the snapshot, and goes on with the run in a clone of
+    /// it. If it can't be stopped, the read goes on.
     fn take_snapshot(&'static self, w: &'static Worker) {
         self.taking.set(None);
         if let Some(entry) = w.entry.borrow().as_ref() {
             entry.held.set(false);
         }
         fd::readiness_changed(); // the read goes on
-        let Some((process, _)) = *w.execution.borrow() else {
+        let Some((process, run)) = *w.execution.borrow() else {
             return;
         };
-        let taken = (|| {
+        let stopped = (|| {
             if w.files.wrote_anything() {
                 return Err(String::from("it wrote files before"));
             }
-            let fds = w.fds.copies(4)?;
-            let process = process.snapshot().ok_or_else(|| {
-                String::from("descriptor 3 was read without blocking (O_NONBLOCK)")
-            })?;
-            Ok(Taken {
-                process,
-                fds,
-                reads: w.reads.iter().map(|r| r.read_set()).collect(),
-                held: RefCell::new(None),
+            w.fds.copies(4)?; // each clone's
+            process.stop().ok_or_else(|| {
+                String::from(
+                    "descriptor 3 was read without blocking (O_NONBLOCK), or by a process with children",
+                )
             })
         })();
-        match taken {
-            Ok(t) => {
-                *self.snapshot.borrow_mut() = Some(t);
-                self.snapshots
-                    .set((self.snapshots.get().0 + 1, self.snapshots.get().1));
-            }
+        let stopped = match stopped {
+            Ok(stopped) => stopped,
             Err(why) => {
                 purebin_machine::klog!("tool {}: no snapshot: {why}", self.name);
                 *self.refused.borrow_mut() = Some(why);
+                return;
             }
-        }
+        };
+        // `w` keeps the stopped process's image; the run goes on in a clone.
+        *w.execution.borrow_mut() = None;
+        set_executing(process, None);
+        *self.snapshot.borrow_mut() = Some(Taken {
+            reads: w.reads.iter().map(|r| r.read_set()).collect(),
+            stopped,
+            worker: w,
+            held: RefCell::new(None),
+        });
+        self.snapshots
+            .set((self.snapshots.get().0 + 1, self.snapshots.get().1));
+        let last = run.last.borrow().clone(); // its start and output so far
+        let clone = self.spawn(run, &run.inputs);
+        *run.last.borrow_mut() = last;
+        run.continued_in(w, clone);
     }
 
     /// Its program: what its processes are (e.g. to decide their
@@ -487,7 +498,7 @@ impl Tool {
         run
     }
 
-    /// Starts an execution of `run` on `inputs`: a fresh process, or a copy
+    /// Starts an execution of `run` on `inputs`: a fresh process, or a clone
     /// of the snapshot if it holds.
     pub(super) fn spawn(&'static self, run: &'static Run, inputs: &[In]) -> &'static Worker {
         let program = self.program;
@@ -571,7 +582,14 @@ impl Tool {
             w.files.bind_inputs(); // this run's inputs, not the last one's
             if snapshot_args.is_some() {
                 if let Some(t) = resume {
-                    w.fds.place_copies(&t.fds);
+                    let fds = t
+                        .worker
+                        .fds
+                        .copies(4)
+                        .expect("a stopped process's descriptors can be copied");
+                    for (n, file, cloexec) in fds {
+                        w.fds.place(n, file, cloexec);
+                    }
                     for (r, set) in w.reads.iter().zip(&t.reads) {
                         r.import(set); // what was read before the snapshot
                     }
@@ -596,7 +614,7 @@ impl Tool {
             (_, Some(t)) => {
                 self.snapshots
                     .set((self.snapshots.get().0, self.snapshots.get().1 + 1));
-                t.process.resume(set_up, start)
+                t.stopped.clone_running(set_up, start)
             }
             (Some(args), None) => {
                 let argv: Vec<&str> = iter::once(self.name)
@@ -673,12 +691,13 @@ pub(super) struct Worker {
     entry: RefCell<Option<Rc<Entry>>>,
 }
 
-/// A snapshot of an execution ([`Tool::snapshot`]): its process, copies of
-/// its descriptors from 4 up, and what it had read (one set per input,
-/// then the root's and own files', as a worker's reads).
+/// A snapshot of an execution ([`Tool::snapshot`]): its process, stopped,
+/// the worker whose image it keeps (its descriptors from 4 up are each
+/// clone's), and what it had read (one set per input, then the root's and
+/// own files', as a worker's reads).
 struct Taken {
-    process: Snapshot,
-    fds: Vec<(usize, Rc<Open>, bool)>,
+    stopped: Stopped,
+    worker: &'static Worker,
     reads: Vec<ReadSet>,
     /// The trees its reads were last checked in, all here, and whether
     /// they held ([`Tool::holds`]).

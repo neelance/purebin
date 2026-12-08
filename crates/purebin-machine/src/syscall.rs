@@ -382,7 +382,7 @@ static mut AFTER_SYSCALL: [Option<(fn(usize), usize)>; MAX_CORES] = [None; MAX_C
 /// before devices are polled or another thread runs. By then the result is
 /// in the thread's registers, saved in its slot if it blocked, so every
 /// thread of the process has its registers there. That's what
-/// [`Process::snapshot`](crate::process::Process::snapshot) needs.
+/// [`Process::stop`](crate::process::Process::stop) needs.
 pub fn after_this_syscall(f: fn(usize), arg: usize) {
     // SAFETY: the calling core's entry; its trap reads it after the
     // handler.

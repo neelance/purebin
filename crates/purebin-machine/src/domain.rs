@@ -1,15 +1,18 @@
 //! Domains: groups of processes, each with process and thread ids of its
 //! own and a lock of its own. A process that kernel code starts
-//! ([`Program::spawn`], e.g. a tool's execution in `purebin_run`, or
-//! [`Snapshot::resume`]) begins a domain; the processes it starts (`fork`,
-//! `vfork`, `posix_spawn`) join it. The processes `setup` makes share the
-//! default domain.
+//! ([`Program::spawn`], e.g. a tool's execution in `purebin_run`) begins a
+//! domain; the processes it starts (`fork`, `vfork`, `posix_spawn`) join
+//! it. The processes `setup` makes share the default domain.
 //!
 //! A domain's ids count from 1, so a process started by kernel code is
 //! pid 1 and its children follow, whatever else the kernel runs: what an
 //! execution sees doesn't depend on how many ran before it or beside it.
-//! A resumed snapshot keeps its pid and thread ids, and its domain goes on
-//! counting where the snapshot's left off.
+//!
+//! A domain may be stopped for good ([`Process::stop`]): its threads leave
+//! the scheduler, and its process stays as it was. Each clone of it
+//! ([`Stopped::clone_running`]) is a domain that goes on from there: its
+//! process keeps the pid, its threads their ids, and its ids count on
+//! from the stopped domain's.
 //!
 //! Processes of different domains share nothing the harness didn't give
 //! them both (files, a `purebin_net::Net`, the graph). So a domain's
@@ -20,7 +23,8 @@
 //! released.
 //!
 //! [`Program::spawn`]: crate::Program::spawn
-//! [`Snapshot::resume`]: crate::process::Snapshot::resume
+//! [`Process::stop`]: crate::Process::stop
+//! [`Stopped::clone_running`]: crate::process::Stopped::clone_running
 use core::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed, Release};
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64};
 use core::{fmt, hint};
@@ -85,8 +89,18 @@ fn slot(d: Domain) -> &'static Slot {
 }
 
 /// A new domain, empty until a process joins it ([`join`]), with ids from
-/// `first_id`. Under the kernel lock.
-pub(crate) fn new(first_id: u64) -> Domain {
+/// 1. Under the kernel lock.
+pub(crate) fn new() -> Domain {
+    with_ids_from(1)
+}
+
+/// A new domain whose ids go on from `d`'s: for a clone of a stopped
+/// domain, whose processes keep their ids. Under the kernel lock.
+pub(crate) fn clone(d: Domain) -> Domain {
+    with_ids_from(slot(d).next_id.load(Relaxed))
+}
+
+fn with_ids_from(first_id: u64) -> Domain {
     let i = (1..MAX_DOMAINS)
         .find(|&i| !SLOTS[i].taken.load(Acquire))
         .expect("too many domains at once (MAX_DOMAINS)");
@@ -103,14 +117,9 @@ pub(crate) fn new_id(d: Domain) -> u64 {
     slot(d).next_id.fetch_add(1, Relaxed)
 }
 
-/// The id `d` gives next.
-pub(crate) fn next_id(d: Domain) -> u64 {
-    slot(d).next_id.load(Relaxed)
-}
-
-/// `d` gives `id` next (a resumed snapshot's domain).
-pub(crate) fn set_next_id(d: Domain, id: u64) {
-    slot(d).next_id.store(id, Relaxed);
+/// How many processes of `d` aren't released.
+pub(crate) fn processes(d: Domain) -> u32 {
+    slot(d).processes.load(Relaxed)
 }
 
 /// A process joins `d`.

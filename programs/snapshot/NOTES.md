@@ -11,11 +11,12 @@ wrote to a pipe (read after the snapshot: its copy has it).
 
 Three runs (`a`, `b`, `c`) over one input, one at a time
 (`max_executions(1)`), with the plain engine (every run executes). The
-first is a fresh process and takes the snapshot; the other two continue
-copies of it (memory, both threads, the eventfd, the epoll instance,
-the pipe, what it read). Then the input's `/config` changes: the snapshot read it,
-so it doesn't hold; the first run of the new version is a fresh process
-again and takes the next snapshot, which the other two continue. The
+first is a fresh process, which stops there as the snapshot; each of
+the three, the first included, continues a clone of it (memory, both
+threads, the eventfd, the epoll instance, the pipe, what it read). Then
+the input's `/config` changes: the snapshot read it, so it doesn't hold;
+the first run of the new version is a fresh process again and takes the
+next snapshot, which the three continue. The
 output is each run's file and the tool's counts. The syscall summary
 shows `clone` and `nanosleep` twice: only the fresh processes started.
 

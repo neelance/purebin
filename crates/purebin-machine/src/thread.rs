@@ -439,34 +439,35 @@ pub(crate) fn spawn_into(process: usize, tid: u64, frame: TrapFrame) {
     s.tpidr = read_tpidr();
 }
 
-/// A thread of a process as it was when the process's snapshot was taken
-/// ([`Snapshot`](crate::process::Snapshot)): its registers, TLS and wait.
+/// A thread of a stopped process as it was when it stopped
+/// ([`Stopped`](crate::process::Stopped)): its registers, TLS and wait.
 #[derive(Clone, Copy)]
 pub(crate) struct Saved(Thread);
 
-/// The threads of process `process` (index) as they are now, to start
-/// copies of them later ([`adopt`]). `None` if one of them runs (a handler
-/// that didn't block).
+/// Takes the threads of process `process` (index) out of the scheduler, as
+/// they are now, to start copies of them later ([`adopt`]). `None`, and
+/// nothing changes, if one of them runs (a handler that didn't block).
 ///
 /// Each must have its registers in its slot: none is the running thread,
-/// unless that one blocked and was saved after its syscall's handler. A
-/// thread waiting to run its syscall again on a wake ([`OnWake::Restart`])
-/// is saved as woken. A copy runs the syscall again, so it sees the copy's
+/// unless that one blocked and was saved after its syscall's handler (the
+/// calling core then runs another thread after the trap). A thread waiting
+/// to run its syscall again on a wake ([`OnWake::Restart`]) is saved as
+/// woken. A copy runs the syscall again, so it sees the copy's
 /// descriptors; that's a spurious wake, which such a syscall allows. A
 /// wait for a futex (an address in the process) stays, with its deadline.
-pub(crate) fn save_process(process: usize) -> Option<Vec<Saved>> {
+pub(crate) fn take_out(process: usize) -> Option<Vec<Saved>> {
     let _sched = SCHED.guard();
     let t = threads();
     let mut saved = Vec::new();
     let me = cores::index() as u8;
-    for s in t
-        .slots
+    let of_process = |s: &Thread| s.process == process && s.state != State::Free;
+    if t.slots
         .iter()
-        .filter(|s| s.process == process && s.state != State::Free)
+        .any(|s| of_process(s) && s.on != NOT_ON && (s.on != me || !s.frame_saved))
     {
-        if s.on != NOT_ON && (s.on != me || !s.frame_saved) {
-            return None;
-        }
+        return None;
+    }
+    for s in t.slots.iter_mut().filter(|s| of_process(s)) {
         let mut copy = *s;
         copy.frame_saved = false;
         copy.on = NOT_ON;
@@ -474,7 +475,9 @@ pub(crate) fn save_process(process: usize) -> Option<Vec<Saved>> {
             resume(&mut copy, false);
         }
         saved.push(Saved(copy));
+        ended(s);
     }
+    t.core().reschedule = true;
     Some(saved)
 }
 

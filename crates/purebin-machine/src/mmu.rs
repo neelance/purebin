@@ -839,10 +839,10 @@ fn release_space(idx: usize) {
 }
 
 /// A new address space sharing space `src`'s program pages, each copied on
-/// its first write in either ([`copy_on_write`]). It's for a space no
-/// program runs in, a process's snapshot
-/// ([`Process::snapshot`](crate::process::Process::snapshot)), since its
-/// tables change without TLB maintenance. The demand-zero regions are the
+/// its first write in either ([`copy_on_write`]). It's for the space of a
+/// stopped process ([`Stopped`](crate::process::Stopped)), which no
+/// program runs in again: a core that still has it loaded forgets its
+/// translations, made read-only here. The demand-zero regions are the
 /// same. Returns its number.
 ///
 /// The spaces share `src`'s level-3 tables too, so this takes time per
@@ -855,7 +855,6 @@ fn release_space(idx: usize) {
 pub fn share_space(src: usize) -> usize {
     let idx = new_space();
     let (from, to) = (spaces()[src].root, spaces()[idx].root);
-    assert!(!loaded_anywhere(src), "share_space: a space in use");
     user_l3_entries(from, |base, l2, i2| {
         let entry = table(l2)[i2];
         let l3 = (entry & ADDR_MASK) as usize;
@@ -873,6 +872,19 @@ pub fn share_space(src: usize) -> usize {
         let to_l2 = next_table(next_table(to, index(base, 0)), index(base, 1));
         table(to_l2)[index(base, 2)] = table(l2)[i2];
     });
+    if loaded_anywhere(src) {
+        // SAFETY: TLB maintenance only, on every core: `src`'s pages are
+        // read-only now.
+        unsafe {
+            asm!(
+                "dsb ishst",
+                "tlbi vmalle1is",
+                "dsb ish",
+                "isb",
+                options(nostack)
+            )
+        };
+    }
     spaces()[idx].lazy = spaces()[src].lazy;
     idx
 }

@@ -203,7 +203,7 @@ impl Program {
         set_up_image: impl FnOnce(&'static Process),
         start: impl FnOnce(&'static Process),
     ) -> &'static Process {
-        let p = self.new_process(argv, domain::new(1)).0;
+        let p = self.new_process(argv, domain::new(), None).0;
         p.take_image(self, set_up_image);
         start(p);
         p.launch();
@@ -211,11 +211,14 @@ impl Program {
     }
 
     /// A process of this program in `domain`, fresh or a released one
-    /// reused, not started: the process, its index and pid.
+    /// reused, not started: the process, its index and pid. The pid is
+    /// `pid` if given (a clone's, which keeps it), else the domain's next
+    /// id.
     pub(crate) fn new_process(
         &'static self,
         argv: &[&str],
         domain: Domain,
+        pid: Option<u64>,
     ) -> (&'static Process, usize, u64) {
         let k = get();
         let (p, index) = match k.free.pop() {
@@ -233,7 +236,7 @@ impl Program {
             }
         };
         domain::join(domain);
-        let pid = domain::new_id(domain);
+        let pid = pid.unwrap_or_else(|| domain::new_id(domain));
         p.set_ids(index, pid, domain);
         p.set_space(usize::MAX);
         {

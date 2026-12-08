@@ -240,6 +240,15 @@ impl Run {
         }
     }
 
+    /// `from`'s execution goes on in `to`'s, a clone of its process
+    /// stopped as a snapshot (`Tool::snapshot`).
+    fn continued_in(&self, from: &'static Worker, to: &'static Worker) {
+        let mut state = self.state.borrow_mut();
+        if matches!(*state, State::Running(w) if ptr::eq(w, from)) {
+            *state = State::Running(to);
+        }
+    }
+
     /// `worker`'s execution ended without a result, because an input lost
     /// a file that its producer makes again: decide again.
     fn again(&self, worker: &'static Worker) {
