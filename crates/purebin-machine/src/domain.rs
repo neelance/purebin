@@ -36,10 +36,22 @@ pub struct Domain(pub(crate) u32);
 impl Domain {
     /// The processes `setup` makes.
     pub const DEFAULT: Domain = Domain(0);
+
+    /// Its slot, below [`MAX_DOMAINS`]: no other domain has it at the same
+    /// time (a slot is reused once its domain's processes are released).
+    pub fn index(self) -> usize {
+        self.0 as usize
+    }
 }
 
 /// Most domains at once, the default one included.
-const MAX_DOMAINS: usize = 256;
+pub const MAX_DOMAINS: usize = 256;
+
+/// The domain whose thread's trap the calling core runs, if any (not the
+/// idle duty, not boot).
+pub fn current() -> Option<Domain> {
+    entered()
+}
 
 struct Slot {
     /// The next process or thread id.

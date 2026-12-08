@@ -50,6 +50,9 @@ pub struct Chan {
     pub writing: Cell<bool>,
     /// The reading end may still read.
     pub reading: Cell<bool>,
+    /// A pipe's: only its domain reaches it, so changes wake only that
+    /// domain ([`fd::domain_readiness_changed`]). A connection's wake all.
+    domain_only: bool,
 }
 
 impl Chan {
@@ -60,13 +63,18 @@ impl Chan {
             capacity,
             writing: Cell::new(true),
             reading: Cell::new(true),
+            domain_only: false,
         })
     }
 
     /// Wakes whoever waits, after data, room or an end changed.
     #[doc(hidden)]
     pub fn changed(&self) {
-        fd::readiness_changed();
+        if self.domain_only {
+            fd::domain_readiness_changed();
+        } else {
+            fd::readiness_changed();
+        }
     }
 
     /// Takes up to `out.len()` bytes. Returns 0 at end of file (no writer,
@@ -136,6 +144,7 @@ impl Chan {
             capacity: self.capacity,
             writing: self.writing.clone(),
             reading: self.reading.clone(),
+            domain_only: self.domain_only,
         })
     }
 
@@ -168,7 +177,13 @@ impl Chan {
 /// A new pipe's ends, with `flags` (`O_NONBLOCK`) on both.
 fn ends(flags: u32) -> (Rc<Open>, Rc<Open>) {
     let stat = fd::new_anon_inode(S_IFIFO | 0o600);
-    let chan = Chan::new(CAPACITY);
+    let chan = Rc::new(Chan {
+        buf: RefCell::new(VecDeque::new()),
+        capacity: CAPACITY,
+        writing: Cell::new(true),
+        reading: Cell::new(true),
+        domain_only: true,
+    });
     (
         Open::new(Rc::new(ReadEnd(chan.clone(), stat)), O_RDONLY | flags),
         Open::new(Rc::new(WriteEnd(chan, stat)), O_WRONLY | flags),

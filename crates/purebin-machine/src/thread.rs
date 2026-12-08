@@ -567,6 +567,9 @@ fn waits_on(t: &Threads, s: &Thread, key: u64) -> bool {
 /// Wakes up to `max` threads blocked on `key`, longest waiter first. Returns
 /// how many woke.
 pub fn wake(key: u64, max: usize) -> usize {
+    if max == usize::MAX {
+        return wake_all_in(key..key + 1);
+    }
     let _sched = SCHED.guard();
     let t = threads();
     let mut woken = 0;
@@ -581,6 +584,32 @@ pub fn wake(key: u64, max: usize) -> usize {
         let Some(i) = next else { break };
         resume(&mut t.slots[i], false);
         woken += 1;
+    }
+    if woken > 0 {
+        offer_unclaimed(t);
+    }
+    woken
+}
+
+/// Wakes every thread blocked on a key in `keys`, kernel addresses (a
+/// range of keys of the same kind, e.g. one per domain), in one pass.
+/// Returns how many woke.
+pub fn wake_all_in(keys: core::ops::Range<u64>) -> usize {
+    debug_assert!(
+        mmu::KERNEL_REGION.contains(&(keys.start as usize)) || keys.end - keys.start == 1
+    );
+    let _sched = SCHED.guard();
+    let t = threads();
+    let mut woken = 0;
+    for i in 0..MAX_THREADS {
+        let s = &t.slots[i];
+        let hit = s.state == State::Blocked
+            && s.wait.is_some_and(|w| keys.contains(&w.key))
+            && (keys.end - keys.start > 1 || waits_on(t, s, keys.start));
+        if hit {
+            resume(&mut t.slots[i], false);
+            woken += 1;
+        }
     }
     if woken > 0 {
         offer_unclaimed(t);

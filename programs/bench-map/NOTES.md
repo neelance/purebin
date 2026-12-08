@@ -36,17 +36,20 @@ rarely memory's (each core keeps frames of its own). So up to 8 at
 once, a run takes about 31 ms, as alone: 200 runs of 31 ms, 8 at a
 time, is 0.78 s.
 
-At 16 at once the map isn't twice as fast: a run takes about 45 ms.
-About 7 ms of that is waiting for the one kernel lock, held about
-0.42 s of the map's 0.64 s. The runs' syscalls that take it wait about
-1.4 s in all: `read` of descriptor 3 (0.28 s), `openat` (0.23 s),
-`exit_group`, `mkdirat`, `statx`, the page's `write` and `close`; the
-harness's own processes (the cache proxy) wait 0.33 s. Taking one of
-them off the lock partly moves its wait to the others (a thread's
-`exit` waited 0.36 s before it ran under its domain's lock alone, and
-the map was no faster), so what counts most is how long the lock is
-held. Most of the rest is the host: past 6 at once, runs share its
-slower cores. The idle duty holds the lock about 0.18 s for the graph's
+At 16 at once the map isn't twice as fast: a run takes about 44 ms.
+About 3 ms of that is waiting for the one kernel lock, held about
+0.32 s of the map's 0.6 s: the runs' `read` of descriptor 3, `openat`,
+`exit_group`, `mkdirat`, `statx`, the page's `write` and `close` wait
+about 0.6 s in all. Most of the rest is the host: past 6 at once, runs
+share its slower cores. So taking more off the lock barely shows (a
+thread's `exit` waited 0.36 s before it ran under its domain's lock
+alone, and the map was no faster). A release build is only about 4%
+faster: the runs' time is Node's.
+
+Each domain has a readiness key of its own (`fd::ready_key`): a run's
+eventfd write wakes only its own epoll wait, not every run's and the
+harness's cache proxy's, which took the kernel lock 1,450 times during
+the map for nothing. The idle duty holds the lock about 0.18 s for the graph's
 steps, in calls of up to 0.5 ms before it lets a waiting core go first:
 
 - walking the graph before each step: 0.12 ms a walk over its 215

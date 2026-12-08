@@ -343,7 +343,7 @@ impl OpenFile for EventFd {
         // Shortcut: a counter that would overflow saturates instead of blocking.
         self.count
             .set(self.count.get().saturating_add(add).min(u64::MAX - 1));
-        fd::readiness_changed();
+        fd::domain_readiness_changed();
         Ok(8)
     }
 

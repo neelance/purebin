@@ -39,6 +39,7 @@ use core::ptr;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use purebin_machine::args::{FdNum, UserPtr};
+use purebin_machine::domain::{self, Domain};
 use purebin_machine::subsystem::Subsystem;
 use purebin_machine::syscall::{self, Ctx, Errno};
 use purebin_machine::thread::OnWake;
@@ -1261,23 +1262,47 @@ pub fn copy_at(data: &[u8], pos: usize, buf: &mut [u8]) -> usize {
     n
 }
 
-/// The wait key for "some descriptor may have become ready". Blocked reads,
-/// writes and epoll waits block on it. Whatever changes a file's readiness
-/// (an eventfd write) calls [`readiness_changed`], which wakes it.
+/// One wait key per domain ([`ready_key`]): its byte's address.
+static READY: [u8; domain::MAX_DOMAINS] = [0; domain::MAX_DOMAINS];
+
+fn key_of(d: Domain) -> u64 {
+    &raw const READY[d.index()] as u64
+}
+
+/// The wait key for "some descriptor may have become ready", the calling
+/// thread's domain's. Blocked reads, writes and epoll waits block on it.
+/// Whatever changes a file's readiness calls [`readiness_changed`], which
+/// wakes every domain's, or [`domain_readiness_changed`] for a file only
+/// its domain reaches.
 pub fn ready_key() -> u64 {
-    static READY: u8 = 0;
-    &raw const READY as u64
+    key_of(domain::current().unwrap_or(Domain::DEFAULT))
 }
 
 static READINESS_CHANGES: AtomicU64 = AtomicU64::new(0);
 
 /// Says a descriptor may have become ready: data arrived, a buffer drained,
-/// an eventfd was written. Wakes threads waiting on [`ready_key`] and
-/// counts the change, so edge-triggered epoll ([`readiness_generation`])
-/// reports again.
+/// a connection came. Wakes threads waiting on [`ready_key`] in every
+/// domain and counts the change, so edge-triggered epoll
+/// ([`readiness_generation`]) reports again.
 pub fn readiness_changed() {
     READINESS_CHANGES.fetch_add(1, Ordering::Relaxed);
-    thread::wake(ready_key(), usize::MAX);
+    let all = &raw const READY as u64;
+    thread::wake_all_in(all..all + domain::MAX_DOMAINS as u64);
+}
+
+/// As [`readiness_changed`], for a file only its domain reaches
+/// ([`OpenFile::local`]: an eventfd, a pipe): wakes only the domain whose
+/// trap changed it, so other programs' waits aren't woken for nothing.
+/// Kernel code outside a trap (a process released at idle) wakes them
+/// all.
+pub fn domain_readiness_changed() {
+    match domain::current() {
+        Some(d) => {
+            READINESS_CHANGES.fetch_add(1, Ordering::Relaxed);
+            thread::wake(key_of(d), usize::MAX);
+        }
+        None => readiness_changed(),
+    }
 }
 
 /// The number of readiness changes so far. While it is unchanged, no
