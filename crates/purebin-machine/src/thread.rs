@@ -56,7 +56,7 @@ use crate::trap::TrapFrame;
 use crate::{clock, goals, irq, klog, mmu, nr, process, signal, simd, subsystem, syscall};
 
 /// Most threads alive at once.
-pub const MAX_THREADS: usize = 128;
+pub const MAX_THREADS: usize = 256;
 /// Exit code when every thread is blocked and nothing can wake any of them.
 pub const EXIT_DEADLOCK: u32 = 103;
 /// Exit code when nothing can run and the exit code isn't known because

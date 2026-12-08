@@ -6,7 +6,7 @@ rows of JSON) to an HTML page through 300 compiled templates, then
 checksums the page. Every run continues one snapshot
 (`Tool::snapshot`) taken after Node's start and the script's setup, at
 the read of descriptor 3, so a run is mostly its own work: about 30 ms
-on one core. At most 8 execute at once (`max_executions`: Node starts
+on one core. At most 16 execute at once (`max_executions`: Node starts
 about a dozen threads, within `MAX_THREADS`). A warm-up run (item
 `warmup`, not in the map) fetches Node and takes the snapshot; the
 map's runs are timed from its end to the map's result. The runs aren't
@@ -20,21 +20,23 @@ temporary change to xtask's `-smp`; kernels use every core QEMU gives
 
 | cores | time for 200 runs | at most at once |
 |---|---|---|
-| 1 | 5.49–5.61 s | 1 |
-| 2 | 2.93–3.08 s | 2 |
-| 4 | 1.50–1.57 s | 4 |
-| 8 | 0.85–0.90 s | 8 |
-| 18 | 0.88–0.90 s | 8 |
+| 1 | 5.49–5.58 s | 1 |
+| 2 | 2.88–2.91 s | 2–3 |
+| 4 | 1.48–1.50 s | 4 |
+| 8 | 0.83–0.85 s | 8 |
+| 18 | 0.68–0.75 s | 16 |
 
 A run's page faults and memory, thread and clock syscalls run under its
 domain's lock, beside the other runs'; a fault takes no other lock but
-rarely memory's (each core keeps frames of its own). So a run takes
-about 31 ms with 8 at once, as alone, and more cores stop helping at 8,
-where `max_executions` caps it: 200 runs of 31 ms, 8 at a time, is
-0.78 s.
+rarely memory's (each core keeps frames of its own). So up to 8 at
+once, a run takes about 31 ms, as alone: 200 runs of 31 ms, 8 at a
+time, is 0.78 s.
 
-The rest is the one kernel lock. The idle duty holds it about 0.3 s of
-the map's 0.9 s for the graph's steps, in calls of up to 0.5 ms before
+At 16 at once a run takes about 48 ms, and the map isn't twice as fast:
+the one kernel lock is held about 0.46 s of the map's 0.68 s, and the
+runs' syscalls that take it (`close`, `epoll_pwait`, `read`, `write`,
+`openat`, `fstat`) wait for it about 2.5 s in all. The idle duty holds
+it about 0.27 s for the graph's steps, in calls of up to 0.5 ms before
 it lets a waiting core go first:
 
 - starting runs from the snapshot: mostly taking on its read sets
@@ -46,8 +48,7 @@ it lets a waiting core go first:
 
 Checking the snapshot's reads against a run's inputs is done once for
 the map, since every run has the same input trees. The runs'
-`exit_group` holds it about 75 ms, and their other syscalls (files,
-epoll, writes) wait behind these.
+`exit_group` holds the kernel lock about 80 ms.
 
 No `expected.txt`: the output is timings, so this isn't part of
 `xtask test`.
