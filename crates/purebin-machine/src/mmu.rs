@@ -68,6 +68,11 @@ const PXN: u64 = 1 << 53;
 /// Software bit (ignored by the MMU): this read-only page shares a frame
 /// with embedded data; the first write copies it ([`make_writable`]).
 const SHARED: u64 = 1 << 55;
+/// APTable[1] of a table descriptor: no writes to anything under it, at
+/// any level. With [`SHARED`] (ignored by the hardware in a table
+/// descriptor too), a level-3 table that several spaces point to
+/// ([`share_space`]).
+const AP_TABLE_RO: u64 = 1 << 62;
 const UXN: u64 = 1 << 54;
 const ADDR_MASK: u64 = 0x0000_ffff_ffff_f000;
 
@@ -358,8 +363,10 @@ fn table(addr: usize) -> &'static mut [u64; 512] {
     // SAFETY: `addr` is a page-table frame (from `alloc_frame`, page-
     // aligned, identity-mapped) of a space that one core changes at a time:
     // the core running it, under its process's lock, or the kernel's code
-    // copying a space no program runs in; and callers don't keep the
-    // reference across another `table` of the same frame.
+    // copying a space no program runs in. A level-3 table that spaces share
+    // (`share_space`) is only read until one of them owns it (`own_l3`).
+    // Callers don't keep the reference across another `table` of the same
+    // frame.
     unsafe { &mut *(addr as *mut [u64; 512]) }
 }
 
@@ -612,26 +619,92 @@ fn user_l2_tables(root: usize, mut f: impl FnMut(usize, usize)) {
     }
 }
 
-/// Calls `f` with each L3 table of program pages under `root`, and the
-/// address its range starts at.
-fn user_l3_tables(root: usize, mut f: impl FnMut(usize, usize)) {
+/// Calls `f` with each L2 table of program pages under `root` and the
+/// index in it of each entry that points to an L3 table, and the address
+/// that table's range starts at.
+fn user_l3_entries(root: usize, mut f: impl FnMut(usize, usize, usize)) {
     user_l2_tables(root, |base, l2| {
         for i2 in 0..512 {
             // Nothing, or a device block (copied by new_space).
-            if let Some(l3) = next(table(l2)[i2]) {
-                f(base | (i2 << 21), l3);
+            if next(table(l2)[i2]).is_some() {
+                f(base | (i2 << 21), l2, i2);
             }
         }
     });
 }
 
+/// Calls `f` with each L3 table of program pages under `root`, and the
+/// address its range starts at.
+fn user_l3_tables(root: usize, mut f: impl FnMut(usize, usize)) {
+    user_l3_entries(root, |base, l2, i2| {
+        f(base, (table(l2)[i2] & ADDR_MASK) as usize);
+    });
+}
+
 /// The level-3 table for `va` under root table `root`, made with the
-/// tables above it if missing.
+/// tables above it if missing, and the space's own ([`own_l3`]).
 fn l3_made_in(root: usize, va: usize) -> usize {
-    next_table(
-        next_table(next_table(root, index(va, 0)), index(va, 1)),
-        index(va, 2),
-    )
+    let l2 = next_table(next_table(root, index(va, 0)), index(va, 1));
+    let i2 = index(va, 2);
+    if table(l2)[i2] & (VALID | SHARED) == VALID | SHARED {
+        return own_l3(l2, i2);
+    }
+    next_table(l2, i2)
+}
+
+/// Before a change under entry `i2` of L2 table `l2`, of the calling
+/// core's loaded space: if the L3 table there is shared ([`share_space`]),
+/// the space gets its own. That's a copy, holding every page again, or the
+/// table itself if no other space has it: then no other can get it, since
+/// only a space no program runs in is shared. Its pages stay shared, each
+/// copied on its first write ([`copy_on_write`]). Returns the table.
+fn own_l3(l2: usize, i2: usize) -> usize {
+    let entry = table(l2)[i2];
+    let shared = (entry & ADDR_MASK) as usize;
+    if entry & SHARED == 0 {
+        return shared;
+    }
+    let own = if holders(shared) == 1 {
+        unhold_frame(shared);
+        shared
+    } else {
+        let copy = alloc_frame_unzeroed();
+        *table(copy) = *table(shared);
+        for e3 in table(copy).iter().filter(|e| **e & VALID != 0) {
+            debug_assert!(e3 & SHARED != 0, "a private page in a shared table");
+            hold_frame((e3 & ADDR_MASK) as usize);
+        }
+        // After the copy: another space that finds itself the last one
+        // takes the table and changes it.
+        if unhold_frame(shared) == 0 {
+            release_l3(shared);
+        }
+        copy
+    };
+    table(l2)[i2] = own as u64 | VALID | TABLE_OR_PAGE;
+    // SAFETY: TLB maintenance only: the space is loaded here alone, and
+    // its translations under the entry are the same, now writable.
+    unsafe {
+        asm!(
+            "dsb ishst",
+            "tlbi vmalle1",
+            "dsb ish",
+            "isb",
+            options(nostack)
+        )
+    };
+    own
+}
+
+/// Frees L3 table `l3`, which no space has any more, and lets go of its
+/// pages.
+fn release_l3(l3: usize) {
+    for e3 in table(l3).iter() {
+        if e3 & VALID != 0 {
+            drop_page(*e3);
+        }
+    }
+    free_frame(l3);
 }
 
 /// Frees address space `idx` (from [`new_space`]): its page tables, the
@@ -661,13 +734,13 @@ pub fn free_space(idx: usize) {
 /// Frees address space `idx`'s tables and pages; no core has it loaded.
 fn release_space(idx: usize) {
     let root = spaces()[idx].root;
-    user_l3_tables(root, |_, l3| {
-        for e3 in table(l3).iter() {
-            if e3 & VALID != 0 {
-                drop_page(*e3);
-            }
+    user_l3_entries(root, |_, l2, i2| {
+        let entry = table(l2)[i2];
+        let l3 = (entry & ADDR_MASK) as usize;
+        // A shared table goes with the last space that has it.
+        if entry & SHARED == 0 || unhold_frame(l3) == 0 {
+            release_l3(l3);
         }
-        free_frame(l3);
     });
     user_l2_tables(root, |_, l2| free_frame(l2)); // this space's own, also the first GiB's copy
     for e0 in table(root).iter() {
@@ -683,31 +756,39 @@ fn release_space(idx: usize) {
 }
 
 /// A new address space sharing space `src`'s program pages, each copied on
-/// its first write in either ([`copy_on_write`]). `src`'s private pages
-/// become shared (read-only) there too. It's for a space no program runs
-/// in, a process's snapshot
+/// its first write in either ([`copy_on_write`]). It's for a space no
+/// program runs in, a process's snapshot
 /// ([`Process::snapshot`](crate::process::Process::snapshot)), since its
-/// table changes without TLB maintenance. The demand-zero regions are the
+/// tables change without TLB maintenance. The demand-zero regions are the
 /// same. Returns its number.
+///
+/// The spaces share `src`'s level-3 tables too, so this takes time per
+/// 2 MiB of the program, not per page. A shared table's entry above it
+/// lets nothing under it be written, so the first write there (or a page
+/// mapped or unmapped) gives that space its own copy of the table
+/// ([`own_l3`]). Its frame's count is how many spaces have it. `src`'s
+/// tables are shared from the first time on, and its private pages too
+/// (read-only).
 pub fn share_space(src: usize) -> usize {
     let idx = new_space();
     let (from, to) = (spaces()[src].root, spaces()[idx].root);
     assert!(!loaded_anywhere(src), "share_space: a space in use");
-    user_l3_tables(from, |base, l3| {
-        let new_l3 = l3_made_in(to, base);
-        for k in 0..512 {
-            let e3 = table(l3)[k];
-            if e3 & VALID == 0 {
-                continue;
+    user_l3_entries(from, |base, l2, i2| {
+        let entry = table(l2)[i2];
+        let l3 = (entry & ADDR_MASK) as usize;
+        if entry & SHARED == 0 {
+            for e3 in table(l3).iter_mut() {
+                if *e3 & (VALID | SHARED) == VALID {
+                    hold_frame((*e3 & ADDR_MASK) as usize); // `src`'s, now shared
+                    *e3 |= AP_RO | SHARED;
+                }
             }
-            let frame = (e3 & ADDR_MASK) as usize;
-            if e3 & SHARED == 0 {
-                hold_frame(frame); // `src`'s, now shared
-                table(l3)[k] = e3 | AP_RO | SHARED;
-            }
-            hold_frame(frame);
-            table(new_l3)[k] = table(l3)[k];
+            hold_frame(l3); // `src`'s
+            table(l2)[i2] = entry | SHARED | AP_TABLE_RO;
         }
+        hold_frame(l3);
+        let to_l2 = next_table(next_table(to, index(base, 0)), index(base, 1));
+        table(to_l2)[index(base, 2)] = table(l2)[i2];
     });
     spaces()[idx].lazy = spaces()[src].lazy;
     idx
@@ -830,16 +911,20 @@ fn l3_table_made(va: usize) -> usize {
     l3_made_in(loaded_root(), va)
 }
 
+/// The level-3 table for `va`, if there is one, to read.
 fn l3_table(va: usize) -> Option<usize> {
+    let (l2, i2) = l2_entry(va)?;
+    next(table(l2)[i2])
+}
+
+/// The L2 table above `va`'s level-3 table and the entry's index in it, if
+/// it points to a table.
+fn l2_entry(va: usize) -> Option<(usize, usize)> {
     let mut t = loaded_root();
-    for level in 0..=2 {
-        let e = table(t)[index(va, level)];
-        if e & VALID == 0 || e & TABLE_OR_PAGE == 0 {
-            return None;
-        }
-        t = (e & ADDR_MASK) as usize;
+    for level in 0..2 {
+        t = next(table(t)[index(va, level)])?;
     }
-    Some(t)
+    next(table(t)[index(va, 2)]).map(|_| (t, index(va, 2)))
 }
 
 fn is_user_va(va: usize) -> bool {
@@ -922,10 +1007,11 @@ pub fn unmap_range(start: usize, end: usize) -> usize {
             va += PAGE_SIZE;
             continue;
         }
-        let Some(l3) = l3_table(va) else {
+        let Some((l2, i2)) = l2_entry(va) else {
             va = align_down(va, BLOCK) + BLOCK;
             continue;
         };
+        let l3 = own_l3(l2, i2);
         let slot = &mut table(l3)[index(va, 3)];
         let old = mem::replace(slot, 0);
         if old & VALID != 0 {

@@ -20,20 +20,22 @@ temporary change to xtask's `-smp`; kernels use every core QEMU gives
 
 | cores | time for 200 runs | at most at once |
 |---|---|---|
-| 1 | 5.75–5.83 s | 1 |
-| 2 | 2.91–2.94 s | 2 |
-| 4 | 1.59–1.62 s | 4 |
-| 8 | 1.23 s | 8 |
-| 18 | 1.21–1.25 s | 8 |
+| 1 | 5.71–5.77 s | 1 |
+| 2 | 2.81–2.85 s | 2 |
+| 4 | 1.62–1.72 s | 4 |
+| 8 | 1.14–1.19 s | 8 |
+| 18 | 1.18–1.21 s | 8 |
 
 A run's page faults and memory, thread and clock syscalls run under its
 domain's lock, beside the other runs'. More cores stop helping at about
 8, where `max_executions` caps it, and what is left under the one
 kernel lock is serial. Of the map's 1.2 s, the idle duty holds that
-lock about 0.27 s for the graph's steps:
+lock about 0.2 s for the graph's steps:
 
-- starting runs from the snapshot: about 0.16 s, mostly copying its page
-  tables (0.5 ms a run) and taking on its read sets (0.25 ms);
+- starting runs from the snapshot: about 70 ms, mostly taking on its
+  read sets (0.25 ms a run). Its page tables are shared, not copied
+  (`mmu::share_space`): each run copies the 40 or so it writes under
+  later, under its own domain's lock;
 - walking the graph before each step: about 50 ms (0.1 ms a walk over
   its 206 nodes).
 
