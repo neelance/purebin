@@ -218,12 +218,18 @@ pub(crate) fn drain() {
 /// the timer, lets the scheduler preempt the program `frame` belongs to.
 /// A wake-up SGI that came late (the core was no longer asleep) does
 /// nothing.
+///
+/// None pending (spurious) is the timer's too: the trap waited for the
+/// kernel lock first, and that wait took the interrupt ([`drain`]). Not
+/// preempting then, the program's slice would never be renewed: the timer,
+/// armed again for its end, would go off at once, every time.
 pub(crate) fn handle(frame: &mut TrapFrame) {
     let intid: u64;
     // SAFETY: reading ICC_IAR1_EL1 acknowledges the highest pending interrupt.
     unsafe { asm!("mrs {}, S3_0_C12_C12_0", out(reg) intid, options(nomem, nostack)) };
     let intid = intid as u32 & 0xff_ffff;
     if intid == SPURIOUS {
+        thread::preempt(frame);
         return;
     }
     if intid == TIMER_INTID {
