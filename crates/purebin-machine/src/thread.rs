@@ -43,8 +43,8 @@
 
 use alloc::vec::Vec;
 use core::arch::asm;
-use core::sync::atomic::AtomicU64;
-use core::sync::atomic::Ordering::Relaxed;
+use core::sync::atomic::Ordering::{Acquire, Relaxed, Release};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64};
 use core::{hint, mem};
 
 use crate::cores::{self, MAX_CORES};
@@ -205,6 +205,33 @@ static mut THREADS: Threads = Threads {
 /// work).
 static SCHED: Lock = Lock::new();
 
+/// Per core, what each trap asks of its thread, so a trap that touches
+/// only its process (a page fault) needs no [`SCHED`]: its domain (plus
+/// one; 0 before the first thread), set when the core takes a thread.
+static DOMAIN: [AtomicU32; MAX_CORES] = [const { AtomicU32::new(0) }; MAX_CORES];
+/// Per core: its thread ended while it ran (by its process's end, on any
+/// core). Set under the thread's domain's lock, as `end_process` and
+/// `exit_current` run, and cleared when the core takes another thread.
+static GONE: [AtomicBool; MAX_CORES] = [const { AtomicBool::new(false) }; MAX_CORES];
+
+/// The calling core runs thread `next` from now on (under `SCHED`).
+fn now_runs(t: &mut Threads, next: usize) {
+    let me = cores::index();
+    t.cores[me].current = next;
+    DOMAIN[me].store(process::domain_of(t.slots[next].process).0 + 1, Relaxed);
+    GONE[me].store(false, Relaxed);
+}
+
+/// Thread `s` ended (under `SCHED`); the core running it sees so at its
+/// next trap ([`current_gone`]).
+fn ended(s: &mut Thread) {
+    s.state = State::Free;
+    s.wait = None;
+    if s.on != NOT_ON {
+        GONE[s.on as usize].store(true, Release);
+    }
+}
+
 #[allow(static_mut_refs)]
 fn threads() -> &'static mut Threads {
     debug_assert!(SCHED.held());
@@ -246,9 +273,7 @@ pub(crate) fn current_label() -> Tid {
 /// ended from another core): its trap is not handled, another thread
 /// runs.
 pub(crate) fn current_gone() -> bool {
-    let _sched = SCHED.guard();
-    let t = threads();
-    t.slots[t.current()].state == State::Free
+    GONE[cores::index()].load(Acquire)
 }
 
 /// True if core `c` runs no thread.
@@ -359,9 +384,8 @@ pub(crate) fn first_runnable() -> TrapFrame {
     };
     let _sched = SCHED.guard();
     let t = threads();
-    let c = t.core();
-    c.current = next;
-    c.running_since = clock::uptime_ns();
+    now_runs(t, next);
+    t.core().running_since = clock::uptime_ns();
     process::switch_process(t.slots[next].process);
     let s = &t.slots[next];
     simd::load_program(&s.fp);
@@ -646,8 +670,7 @@ pub fn exit_current(status: u32) {
             unsafe { (ctid as *mut u32).write_volatile(0) };
             wake(ctid, usize::MAX);
         }
-        t.slots[cur].state = State::Free;
-        t.slots[cur].wait = None;
+        ended(&mut t.slots[cur]);
         t.core().reschedule = true;
         !t.slots
             .iter()
@@ -669,8 +692,7 @@ pub(crate) fn end_process(process: usize) {
         .iter_mut()
         .filter(|s| s.process == process && s.state != State::Free)
     {
-        s.state = State::Free;
-        s.wait = None;
+        ended(s);
     }
     t.core().reschedule = true;
 }
@@ -812,6 +834,7 @@ pub(crate) fn arm_timer() {
     let slice_end = t.core().running_since + SLICE_NS;
     let mine = earliest_of(t, cores::index());
     irq::timer_at(mine.map_or(slice_end, |d| d.min(slice_end)));
+    irq::timer_armed();
 }
 
 fn switch_if_needed(frame: &mut TrapFrame) {
@@ -859,9 +882,8 @@ fn switch_if_needed(frame: &mut TrapFrame) {
     // have changed them, another core may have run it).
     let _sched = SCHED.guard();
     let t = threads();
-    let c = t.core();
-    c.running_since = clock::uptime_ns();
-    c.current = next;
+    t.core().running_since = clock::uptime_ns();
+    now_runs(t, next);
     process::switch_process(t.slots[next].process);
     let s = &t.slots[next];
     *frame = s.frame;
@@ -1135,9 +1157,10 @@ pub(crate) fn sched_held() -> bool {
 
 /// The domain of the calling core's thread, whose lock its trap takes.
 pub(crate) fn current_domain() -> Domain {
-    let _sched = SCHED.guard();
-    let t = threads();
-    process::domain_of(t.slots[t.current()].process)
+    match DOMAIN[cores::index()].load(Relaxed) {
+        0 => panic!("a trap on a core that never ran a thread"),
+        d => Domain(d - 1),
+    }
 }
 
 /// The calling core runs thread `next`, which `pick` chose: it takes its

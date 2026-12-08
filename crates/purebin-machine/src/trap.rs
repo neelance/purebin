@@ -330,15 +330,16 @@ extern "C" fn __purebin_trap(kind: u64, frame: &mut TrapFrame) {
         // (`syscall::dispatch`).
         domain::enter(thread::current_domain());
     }
+    let mut fault = false;
     match kind {
         // Its process ended meanwhile, by another core: on to another
         // thread.
         8 if thread::current_gone() => thread::schedule_if_needed(frame),
         8 if (esr >> 26) & 0x3f == EC_SVC64 => syscall::dispatch(frame),
         // First touch of a demand-zero page (anonymous mmap): map it and retry.
-        8 if is_translation_fault(esr) && mmu::fault_in(far as usize) => {}
+        8 if is_translation_fault(esr) && mmu::fault_in(far as usize) => fault = true,
         // First write to a shared page (embedded code or data): copy it and retry.
-        8 if is_permission_fault(esr) && mmu::copy_on_write(far as usize) => {}
+        8 if is_permission_fault(esr) && mmu::copy_on_write(far as usize) => fault = true,
         8 => {
             let code = report_fault("program crashed", esr, far, frame);
             exit(code)
@@ -363,8 +364,11 @@ extern "C" fn __purebin_trap(kind: u64, frame: &mut TrapFrame) {
         }
     }
     // Waiting for the kernel lock may have taken the timer's interrupt
-    // (`irq::drain`): armed again for every way back to the program.
-    thread::arm_timer();
+    // (`irq::drain`): armed again for every way back to the program, but
+    // a page fault's while it is as armed (it changed no deadline).
+    if !(fault && irq::timer_kept()) {
+        thread::arm_timer();
+    }
     domain::leave();
 }
 

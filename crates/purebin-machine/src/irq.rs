@@ -13,6 +13,8 @@
 
 use core::arch::asm;
 use core::ptr;
+use core::sync::atomic::AtomicBool;
+use core::sync::atomic::Ordering::Relaxed;
 
 use crate::cores::{self, MAX_CORES};
 use crate::thread;
@@ -142,6 +144,7 @@ pub fn init_core() {
 
 /// Fires the timer's interrupt at `ns` since boot (now, if that's past).
 pub fn timer_at(ns: u64) {
+    KEPT[cores::index()].store(false, Relaxed);
     let freq: u64;
     // SAFETY: reading the counter frequency.
     unsafe { asm!("mrs {}, cntfrq_el0", out(reg) freq, options(nomem, nostack)) };
@@ -152,8 +155,25 @@ pub fn timer_at(ns: u64) {
     };
 }
 
+/// Per core: the timer is as the scheduler armed it last
+/// ([`timer_kept`]).
+static KEPT: [AtomicBool; MAX_CORES] = [const { AtomicBool::new(false) }; MAX_CORES];
+
+/// The scheduler armed the calling core's timer (`thread::arm_timer`).
+pub(crate) fn timer_armed() {
+    KEPT[cores::index()].store(true, Relaxed);
+}
+
+/// True if nothing set or stopped the calling core's timer since the
+/// scheduler armed it: a trap that changed no thread's deadline or slice
+/// (a page fault) needn't arm it again.
+pub(crate) fn timer_kept() -> bool {
+    KEPT[cores::index()].load(Relaxed)
+}
+
 /// Turns the timer off (its interrupt stops being pending).
 pub fn stop_timer() {
+    KEPT[cores::index()].store(false, Relaxed);
     // SAFETY: as above.
     unsafe { asm!("msr cntv_ctl_el0, xzr", "isb", options(nomem, nostack)) };
 }
