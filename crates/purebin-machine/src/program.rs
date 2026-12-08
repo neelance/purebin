@@ -1,13 +1,15 @@
 //! [`Program`], and the images its processes let go of for the next ones.
 
+use core::cell::Cell;
 use core::ptr::addr_of_mut;
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64};
 
 use crate::domain::{self, Domain};
 use crate::kernel::{Table, alloc_frames, get};
 use crate::process::{Guarded, Process, ProcessState, StateRef, Strings};
 use crate::subsystem::{Subsystem, hooks};
 use crate::syscall::Registered;
-use crate::{Bytes, nr};
+use crate::{Bytes, cores, nr};
 
 /// What processes are made from: a binary, an environment and a name,
 /// with the counters behind the syscall summary, which is per program.
@@ -24,12 +26,32 @@ use crate::{Bytes, nr};
 /// [`Kernel::program`](crate::Kernel::program) for processes made later)
 /// and fixed after. Spawn and exec are in `purebin_posix::spawn`.
 pub struct Program {
+    /// Under the kernel lock.
     pub(crate) state: Guarded<ProgramState>,
+    /// Counted by its processes' syscalls, on any core.
+    pub(crate) counts: Counts,
+    /// The file name in its first process's `argv[0]`, or set by
+    /// [`Process::named`]. Set in setup.
+    pub(crate) name: Cell<&'static str>,
 }
 
-// SAFETY: the kernel lock: the kernel never runs concurrently with itself; the
-// state's guard (`state()`) catches two uses at once.
+// SAFETY: its state is used under the kernel lock (the guard catches two
+// uses at once), its counts are atomics, and its name is set while only
+// setup runs.
 unsafe impl Sync for Program {}
+
+/// Calls handled per syscall number, and how many of them were
+/// UNSUPPORTED; calls that returned an error, and which errnos: bit `e`
+/// for errno `e` < 63, bit 63 for any larger one. All zero to start
+/// (zeroed memory).
+pub(crate) struct Counts {
+    pub(crate) calls: [AtomicU32; nr::MAX + 1],
+    pub(crate) unsupported: [AtomicU32; nr::MAX + 1],
+    pub(crate) failed: [AtomicU32; nr::MAX + 1],
+    pub(crate) failed_errnos: [AtomicU64; nr::MAX + 1],
+    /// Unknown syscalls return `-ENOSYS` ([`Process::permissive`]).
+    pub(crate) permissive: AtomicBool,
+}
 
 /// Embedded in the kernel image, or at a path in its processes' files.
 #[derive(Clone, Copy)]
@@ -40,22 +62,10 @@ pub(crate) enum Binary {
 
 pub(crate) struct ProgramState {
     pub(crate) binary: Binary,
-    /// The file name in its first process's `argv[0]`, or set by
-    /// [`Process::named`].
-    pub(crate) name: &'static str,
     pub(crate) envp: &'static [&'static str],
     /// The name of the handler registered per syscall number, by any of its
     /// processes.
     pub(crate) handlers: [Option<&'static str>; nr::MAX + 1],
-    /// Calls handled per syscall number, and how many of them were
-    /// UNSUPPORTED.
-    pub(crate) calls: [u32; nr::MAX + 1],
-    pub(crate) unsupported: [u32; nr::MAX + 1],
-    /// Calls that returned an error, and which errnos: bit `e` for errno
-    /// `e` < 63, bit 63 for any larger one.
-    pub(crate) failed: [u32; nr::MAX + 1],
-    pub(crate) failed_errnos: [u64; nr::MAX + 1],
-    pub(crate) permissive: bool,
     pub(crate) stack_size: usize,
     /// Its processes get the vDSO ([`Process::no_vdso`](crate::Process::no_vdso)).
     pub(crate) vdso: bool,
@@ -76,16 +86,10 @@ impl ProgramState {
         // uninitialized rest.
         unsafe {
             addr_of_mut!((*s).binary).write(Binary::Elf(&[]));
-            addr_of_mut!((*s).name).write("?");
             addr_of_mut!((*s).envp).write(&[]);
             for nr in 0..=nr::MAX {
                 addr_of_mut!((*s).handlers[nr]).write(None);
-                addr_of_mut!((*s).calls[nr]).write(0);
-                addr_of_mut!((*s).unsupported[nr]).write(0);
-                addr_of_mut!((*s).failed[nr]).write(0);
-                addr_of_mut!((*s).failed_errnos[nr]).write(0);
             }
-            addr_of_mut!((*s).permissive).write(false);
             addr_of_mut!((*s).stack_size).write(8 << 20);
             addr_of_mut!((*s).vdso).write(true);
             addr_of_mut!((*s).pool).write(Table::new());
@@ -160,18 +164,25 @@ impl Program {
     /// short).
     #[track_caller]
     pub(crate) fn state(&self) -> StateRef<'_, ProgramState> {
-        self.state.borrow("a program's state")
+        debug_assert!(
+            cores::held(),
+            "a program's state used without the kernel lock (kernel bug)"
+        );
+        self.state.borrow("a program's state", None)
     }
 
     /// Like [`state`](Self::state), but `None` if it's in use (for
     /// reports).
     pub(crate) fn try_state(&self) -> Option<StateRef<'_, ProgramState>> {
-        self.state.try_borrow()
+        if !cores::held() {
+            return None;
+        }
+        self.state.try_borrow(None)
     }
 
     /// Its name in reports and the syscall summary.
     pub fn name(&self) -> &'static str {
-        self.try_state().map_or("?", |s| s.name)
+        self.name.get()
     }
 }
 
@@ -209,7 +220,7 @@ impl Program {
         let k = get();
         let (p, index) = match k.free.pop() {
             Some(p) => {
-                let index = p.state().index;
+                let index = p.index();
                 // SAFETY: a released process: nothing uses its state now.
                 unsafe { ProcessState::init(p.state.value.get()) };
                 p.program.set(self);
@@ -223,16 +234,14 @@ impl Program {
         };
         domain::join(domain);
         let pid = domain::new_id(domain);
+        p.set_ids(index, pid, domain);
+        p.set_space(usize::MAX);
         {
             let mut s = p.state();
-            s.domain = domain;
             let (strings, list) = Strings::of(argv);
             s.argv = list;
             s.owned.argv = strings;
-            s.index = index;
-            s.pid = pid;
             s.spawned = true;
-            s.space = usize::MAX;
         }
         (p, index, pid)
     }

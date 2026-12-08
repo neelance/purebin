@@ -1036,6 +1036,9 @@ pub mod handlers {
             if flags & MAP_ANONYMOUS != 0 {
                 return Ok(map_anonymous(ctx, addr, len, prot, flags)? as u64);
             }
+            // The file and the descriptor table are shared with other
+            // domains' code (the file's tree, the kernel's hooks).
+            ctx.kernel_lock()?;
             let f = this.get(fd.raw())?;
             if f.flags() & O_ACCMODE == O_WRONLY {
                 return Err(Errno::EACCES); // write-only

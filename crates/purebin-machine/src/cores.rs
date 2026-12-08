@@ -3,24 +3,47 @@
 //! the GIC's redistributors (`irq::probe`) and starts them with PSCI
 //! (`boot`).
 //!
-//! The kernel runs on one core at a time: every trap takes the kernel
-//! lock ([`lock`]) before it does anything and lets go of it just before
-//! returning to the program. So kernel code still never runs concurrently
-//! with itself, and its state needs no other locking. Programs run on all
-//! the cores at once. Each core has its own stack, trap frame, running
-//! thread (`thread`), current process and loaded address space (`mmu`).
+//! Programs run on all the cores at once, and so does kernel code, under
+//! locks. Each core has its own stack, trap frame, running thread
+//! (`thread`), current process and loaded address space (`mmu`). The
+//! locks, in the order a core takes them (never one after a later one):
+//!
+//! 1. The kernel lock ([`lock`]): everything shared that has no lock of
+//!    its own: subsystems and devices, the graph, files and trees, the
+//!    programs, and the processes of the default domain. The idle duty
+//!    does its work under it.
+//! 2. A domain's lock (`domain`): its processes' state, taken by each
+//!    trap of their threads ([`domain::enter`](crate::domain)). Under the
+//!    kernel lock, code may take any domain's (a process's `state()` does);
+//!    without it, only its own thread's.
+//! 3. The thread table's (`thread`): threads, waits and wakes.
+//! 4. The heap's, then memory's (`mmu::MEM`): frames, address spaces.
+//!    The console's output is a leaf too.
+//!
+//! So a trap takes its thread's domain lock, which for the default domain
+//! is the kernel lock. Page faults and the handlers on `local_list.rs`
+//! touch only the calling process (its state, its memory, its futex
+//! waits) and run under that lock alone, while other domains' threads do
+//! the same on other cores. Any other handler takes the kernel lock as
+//! well before it runs, letting go of the domain's while it waits for it
+//! (`domain::upgrade`), and so does a trap that delivers a signal (it may
+//! end the process, whose hooks are the subsystems'). Something that
+//! changes what a subsystem sees happens under the kernel lock; a trap
+//! that takes it counts as a change (`subsystem::changes`). The default
+//! domain's threads (a harness's processes) run under the kernel lock
+//! throughout, as all kernel code did before domains had locks.
 //!
 //! An address space runs on one core at a time (`thread`'s `pick`), so a
 //! process's threads take turns on one core, as before, while other
 //! processes run on the others. Its page tables then only matter to the
 //! core running it, and changing them needs no other core's TLB.
 //!
-//! A core with nothing to run sleeps ([`sleep_until`]) until a deadline or
-//! until another core [`offer`]s it work, with an interrupt (an SGI). One
-//! idle core at a time has the idle duty ([`take_duty`]): it does what the
-//! one core did while nothing ran (`thread`'s `pick`): it polls the
-//! devices, lets the subsystems act and decides whether the kernel goes
-//! on.
+//! A core with nothing to run sleeps ([`sleep_until`]), holding no lock,
+//! until a deadline or until another core [`offer`]s it work, with an
+//! interrupt (an SGI). One idle core at a time has the idle duty
+//! ([`take_duty`]): it does what the one core did while nothing ran
+//! (`thread`'s `pick`), under the kernel lock: it polls the devices, lets
+//! the subsystems act and decides whether the kernel goes on.
 
 use core::arch::asm;
 use core::hint;
@@ -70,9 +93,22 @@ const SPIN_NS: u64 = 50_000;
 /// again, in case the wake-up didn't come (`irq::wake`).
 const LOCK_SLEEP_NS: u64 = 1_000_000;
 
+/// The core holding the kernel lock, plus one (0: none).
+static HOLDER: AtomicUsize = AtomicUsize::new(0);
+
+/// True if the calling core holds the kernel lock.
+pub(crate) fn held() -> bool {
+    HOLDER.load(Relaxed) == index() + 1
+}
+
 /// Waits for the kernel lock and takes it. Long work under the lock stops
-/// for the caller ([`contended`]).
+/// for the caller ([`contended`]). The caller holds no other lock (it
+/// comes first: [module docs](self)).
 pub(crate) fn lock() {
+    debug_assert!(
+        !held() && !crate::domain::holds_domain_lock() && !crate::thread::sched_held(),
+        "the kernel lock taken after another (kernel bug)"
+    );
     WANTING.fetch_add(1, Relaxed);
     take_ticket();
     WANTING.fetch_sub(1, Relaxed);
@@ -98,33 +134,31 @@ fn take_ticket() {
         }
         slot.store(0, SeqCst);
     }
+    HOLDER.store(index() + 1, Relaxed);
 }
 
-/// Cores waiting for the kernel lock, but those starting ([`lock_at_start`]).
+/// Cores waiting for the kernel lock.
 static WANTING: AtomicUsize = AtomicUsize::new(0);
-
-/// [`lock`] for a core that just started: it has nothing to run yet, so
-/// the holder's long work doesn't stop for it ([`contended`]).
-pub(crate) fn lock_at_start() {
-    take_ticket();
-}
-
-/// Lets the cores waiting for the kernel lock (held by the caller) have it
-/// first, then takes it again.
-pub(crate) fn let_others_first() {
-    unlock();
-    take_ticket();
-}
 
 /// Takes the kernel lock if no core holds it or waits for it.
 pub(crate) fn try_lock() -> bool {
     let s = SERVING.load(Relaxed);
-    NEXT.compare_exchange(s, s.wrapping_add(1), Acquire, Relaxed)
-        .is_ok()
+    let taken = NEXT
+        .compare_exchange(s, s.wrapping_add(1), Acquire, Relaxed)
+        .is_ok();
+    if taken {
+        HOLDER.store(index() + 1, Relaxed);
+    }
+    taken
 }
 
 /// Lets go of the kernel lock, waking the core next in line if it sleeps.
 pub(crate) fn unlock() {
+    debug_assert!(
+        held(),
+        "the kernel lock let go of by a core that doesn't hold it"
+    );
+    HOLDER.store(0, Relaxed);
     let next = SERVING.load(Relaxed).wrapping_add(1);
     SERVING.store(next, SeqCst);
     let waiting = WAITING[next as usize % MAX_CORES].load(SeqCst);

@@ -1470,7 +1470,7 @@ fn test(names: &[&str], opts: &Options) -> ExitCode {
         .is_ok_and(|s| s.success());
     if !checked {
         println!(
-            "FAIL purebin-all: the ready-made handler list (crates/purebin-machine/src/ready_list.rs) names a handler that doesn't exist"
+            "FAIL purebin-all: the ready-made or the local handler list (crates/purebin-machine/src/ready_list.rs, local_list.rs) names a handler that doesn't exist"
         );
         return ExitCode::FAILURE;
     }

@@ -119,14 +119,8 @@ impl Process {
         if !(1..=64).contains(&sig) || !self.is_running() {
             return;
         }
-        let (index, pid, handler) = {
-            let s = self.state();
-            (
-                s.index,
-                s.pid,
-                s.process.signals.0[sig as usize - 1].handler,
-            )
-        };
+        let (index, pid) = (self.index(), self.pid());
+        let handler = self.state().process.signals.0[sig as usize - 1].handler;
         if handler != SIG_DFL && handler != SIG_IGN {
             thread::interrupt(index, pid, bit(sig));
         }

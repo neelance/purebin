@@ -2,9 +2,11 @@
 
 use core::cell::{Cell, UnsafeCell};
 use core::ptr::addr_of_mut;
+use core::sync::atomic::Ordering::{Acquire, Relaxed, Release};
+use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize};
 use core::{ptr, slice};
 
-use crate::domain::{self, Domain, DomainState};
+use crate::domain::{self, Domain};
 use crate::exit_code::Job;
 use crate::mmu;
 use crate::process::{Life, Process};
@@ -27,12 +29,6 @@ pub struct Kernel {
     pub(crate) jobs: Table<&'static dyn Job>,
     /// Where the kernel's exit code comes from.
     pub(crate) result: Option<&'static dyn Job>,
-    /// The default domain's ids ([`domain`](crate::domain)).
-    pub(crate) default_domain: DomainState,
-    /// The other domains' slots: domain `i + 1` at `i`.
-    pub(crate) domains: Table<DomainState>,
-    /// Domains made so far, for their numbers in reports.
-    pub(crate) domains_made: u64,
 }
 
 /// A list that grows while `setup` adds to it and is frozen after
@@ -40,8 +36,11 @@ pub struct Kernel {
 /// from the page allocator, so the kernel core needs no heap and has no
 /// fixed limit.
 pub(crate) struct Table<T: Copy> {
-    ptr: *mut T,
-    pub(crate) len: usize,
+    /// Its entries: read on any core without a lock (the processes, by the
+    /// scheduler), added to under the kernel lock. A table that grows
+    /// after setup keeps its old buffers, so a reader's stays valid.
+    ptr: AtomicPtr<T>,
+    len: AtomicUsize,
     cap: usize,
     pub(crate) frozen: bool,
 }
@@ -49,8 +48,8 @@ pub(crate) struct Table<T: Copy> {
 impl<T: Copy> Table<T> {
     pub(crate) const fn new() -> Self {
         Table {
-            ptr: ptr::null_mut(),
-            len: 0,
+            ptr: AtomicPtr::new(ptr::null_mut()),
+            len: AtomicUsize::new(0),
             cap: 0,
             frozen: false,
         }
@@ -67,28 +66,35 @@ impl<T: Copy> Table<T> {
 
     /// Adds `v` also after setup (processes made at run time); its index.
     pub(crate) fn grow(&mut self, v: T) -> usize {
-        if self.len == self.cap {
+        let len = self.len();
+        let mut ptr = self.ptr.load(Relaxed);
+        if len == self.cap {
             let size = size_of::<T>();
             let cap = (self.cap * 2).max(mmu::PAGE_SIZE / size);
-            let ptr = mmu::alloc_contiguous(cap * size)
+            let new = mmu::alloc_contiguous(cap * size)
                 .expect("out of memory for the kernel's tables") as *mut T;
             if self.cap > 0 {
                 // SAFETY: both are valid for `len` entries and don't overlap.
-                unsafe { ptr::copy_nonoverlapping(self.ptr, ptr, self.len) };
-                mmu::free_contiguous(self.ptr as usize, self.cap * size);
+                unsafe { ptr::copy_nonoverlapping(ptr, new, len) };
+                // Other cores may still read the old one once the kernel
+                // started.
+                if !self.frozen {
+                    mmu::free_contiguous(ptr as usize, self.cap * size);
+                }
             }
-            self.ptr = ptr;
+            ptr = new;
+            self.ptr.store(new, Release);
             self.cap = cap;
         }
         // SAFETY: `len < cap`, inside the allocation.
-        unsafe { self.ptr.add(self.len).write(v) };
-        self.len += 1;
-        self.len - 1
+        unsafe { ptr.add(len).write(v) };
+        self.len.store(len + 1, Release);
+        len
     }
 
     pub(crate) fn pop(&mut self) -> Option<T> {
-        let last = self.get(self.len.checked_sub(1)?)?;
-        self.len -= 1;
+        let last = self.get(self.len().checked_sub(1)?)?;
+        self.len.store(self.len() - 1, Release);
         Some(last)
     }
 
@@ -96,21 +102,20 @@ impl<T: Copy> Table<T> {
         self.as_slice().get(i).copied()
     }
 
-    pub(crate) fn get_mut(&mut self, i: usize) -> Option<&mut T> {
-        if i >= self.len {
-            return None;
-        }
-        // SAFETY: `i < len`, an initialized entry.
-        Some(unsafe { &mut *self.ptr.add(i) })
+    /// How many entries it has.
+    pub(crate) fn len(&self) -> usize {
+        self.len.load(Acquire)
     }
 
     pub(crate) fn as_slice(&self) -> &[T] {
-        if self.len == 0 {
+        let len = self.len();
+        if len == 0 {
             return &[];
         }
-        // SAFETY: `len` initialized entries; frozen tables never move, and a
-        // growing one only moves during setup, when no slice is held.
-        unsafe { slice::from_raw_parts(self.ptr, self.len) }
+        // SAFETY: `len` initialized entries, written before `len` was
+        // stored; the buffer was stored before them and is never freed
+        // while a reader may hold it (`grow`).
+        unsafe { slice::from_raw_parts(self.ptr.load(Acquire), len) }
     }
 }
 
@@ -133,9 +138,6 @@ impl Kernel {
             releasing: Table::new(),
             jobs: Table::new(),
             result: None,
-            default_domain: DomainState::DEFAULT,
-            domains: Table::new(),
-            domains_made: 0,
         }
     }
 
@@ -191,7 +193,7 @@ impl Kernel {
     }
 
     fn new_process(&mut self, binary: Binary, argv: &'static [&'static str]) -> &'static Process {
-        let index = self.processes.len;
+        let index = self.processes.len();
         let program = self.new_program(
             argv.first()
                 .map_or("?", |a0| a0.rsplit('/').next().unwrap_or(a0)),
@@ -203,10 +205,9 @@ impl Kernel {
 
         domain::join(Domain::DEFAULT);
         let pid = domain::new_id(Domain::DEFAULT); // `PID` for the first
+        p.set_ids(index, pid, Domain::DEFAULT);
         let mut s = p.state();
         s.argv = argv;
-        s.index = index;
-        s.pid = pid;
         s.life = Life::Waiting; // until its job begins it
         drop(s);
         self.processes.push(p, "processes");
@@ -240,12 +241,11 @@ impl Kernel {
         let t: &'static Program = unsafe {
             let t = alloc_frames::<Program>("a program");
             ProgramState::init(addr_of_mut!((*t).state.value) as *mut ProgramState);
-            addr_of_mut!((*t).state.in_use).write(Cell::new(false));
+            addr_of_mut!((*t).state.in_use).write(AtomicBool::new(false));
+            // The counts start at zero: `alloc_frames`' memory is zeroed.
+            addr_of_mut!((*t).name).write(Cell::new(name));
             &*t
         };
-        let mut s = t.state();
-        s.name = name;
-        drop(s);
         self.programs.push(t, "programs");
         t
     }
@@ -270,16 +270,17 @@ pub(crate) fn alloc_frames<T>(what: &str) -> *mut T {
 }
 
 struct Global(UnsafeCell<Kernel>);
-// SAFETY: the kernel lock: the kernel never runs concurrently with itself.
+// SAFETY: changed under the kernel lock only; what is read without it (the
+// processes' table, by the scheduler and domains' traps) is atomic.
 unsafe impl Sync for Global {}
 
 static KERNEL: Global = Global(UnsafeCell::new(Kernel::new()));
 
-/// The kernel configuration. The kernel lock and no nested traps, so there is never
-/// more than one user of this at a time.
+/// The kernel configuration. Changed under the kernel lock only, with no
+/// nested traps; [`Table`]s are also read without it.
 #[allow(clippy::mut_from_ref)]
 pub(crate) fn get() -> &'static mut Kernel {
-    // SAFETY: the kernel lock and no nested traps: no other reference to the
-    // kernel's configuration is live (see above).
+    // SAFETY: the kernel lock and no nested traps: no other reference
+    // changes the configuration meanwhile (see above).
     unsafe { &mut *KERNEL.0.get() }
 }

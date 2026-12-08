@@ -86,9 +86,43 @@ impl Write for Stderr {
     }
 }
 
+/// A line formatted before it's written: formatting may take locks (a
+/// process's state for a code address), so the output isn't held
+/// meanwhile, and a line up to its size isn't interleaved with another
+/// core's.
+struct Buffered {
+    buf: [u8; 1024],
+    len: usize,
+}
+
+impl Buffered {
+    fn flush(&mut self) {
+        write_stderr(&self.buf[..self.len]);
+        self.len = 0;
+    }
+}
+
+impl Write for Buffered {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        for chunk in s.as_bytes().chunks(self.buf.len()) {
+            if self.len + chunk.len() > self.buf.len() {
+                self.flush();
+            }
+            self.buf[self.len..self.len + chunk.len()].copy_from_slice(chunk);
+            self.len += chunk.len();
+        }
+        Ok(())
+    }
+}
+
 #[doc(hidden)]
 pub fn _log(args: fmt::Arguments<'_>) {
-    let _ = writeln!(Stderr, "[kernel] {args}");
+    let mut line = Buffered {
+        buf: [0; 1024],
+        len: 0,
+    };
+    let _ = writeln!(line, "[kernel] {args}");
+    line.flush();
 }
 
 /// Kernel diagnostic line on the host's stderr, prefixed with `[kernel]`.

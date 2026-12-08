@@ -2,9 +2,10 @@
 //! all; nothing is re-exported.
 //!
 //! It also checks that every entry of the ready-made handler list
-//! (`purebin_machine::ready`, which only has strings) names a real handler:
-//! `ready_list.rs` is included with macros that make each path a `const`,
-//! adding no code or data. `cargo xtask test` builds this crate.
+//! (`purebin_machine::ready`, which only has strings) and of the local
+//! handlers' (`local_list.rs`) names a real handler: the lists are
+//! included with macros that make each path a `const`, adding no code or
+//! data. `cargo xtask test` builds this crate.
 
 #![no_std]
 
@@ -43,3 +44,24 @@ macro_rules! b {
 
 #[allow(dead_code)]
 const CHECKED: &[u8] = include!("../../purebin-machine/src/ready_list.rs");
+
+/// A local handler (`local_list.rs`): the path must be a [`Handler`].
+macro_rules! f {
+    ($($path:ident)::+) => {{
+        const _: Handler = $($path)::+;
+        0u8
+    }};
+}
+
+/// A local bound handler: the type must have the method.
+macro_rules! m {
+    ($($module:ident)::+, $ty:ident, $method:ident) => {{
+        const _: () = {
+            let _ = $($module)::+::$ty::$method;
+        };
+        0u8
+    }};
+}
+
+#[allow(dead_code)]
+const LOCAL_CHECKED: &[u8] = include!("../../purebin-machine/src/local_list.rs");

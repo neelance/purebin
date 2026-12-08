@@ -23,6 +23,7 @@ use core::alloc::{GlobalAlloc, Layout};
 use core::cell::UnsafeCell;
 use core::ptr;
 
+use crate::lock::Lock;
 use crate::mmu::{self, PAGE_SIZE, align_up};
 
 const MIN_BLOCK: usize = 16;
@@ -47,8 +48,11 @@ struct State {
 
 struct Heap(UnsafeCell<State>);
 
-// SAFETY: the kernel lock: the kernel never runs concurrently with itself: the
-// state is never touched from two places at once.
+/// The lock of the heap's state. Page blocks come from the frame
+/// allocator, which has its own (`mmu::MEM`), taken after this one.
+static LOCK: Lock = Lock::new();
+
+// SAFETY: `LOCK`: the state is never touched from two places at once.
 unsafe impl Sync for Heap {}
 
 #[global_allocator]
@@ -72,9 +76,9 @@ pub struct Stats {
 }
 
 pub fn stats() -> Stats {
-    // SAFETY: the kernel lock, and the kernel is never preempted (interrupts
-    // masked), so the allocator never runs inside itself: this is the only
-    // reference to the state while it lives.
+    let _heap = LOCK.guard();
+    // SAFETY: `LOCK`, and the allocator never runs inside itself: this is
+    // the only reference to the state while it lives.
     let s = unsafe { &*HEAP.0.get() };
     Stats {
         in_use: s.in_use,
@@ -118,21 +122,35 @@ impl State {
         self.in_use += size;
         at as *mut u8
     }
+}
 
-    fn alloc_pages(&mut self, size: usize) -> *mut u8 {
-        let Some(addr) = mmu::alloc_contiguous(size) else {
-            return ptr::null_mut();
-        };
-        self.reserved += size;
-        self.in_use += size;
-        addr as *mut u8
-    }
+/// The heap's state, while the caller holds [`LOCK`].
+fn state() -> &'static mut State {
+    debug_assert!(LOCK.held());
+    // SAFETY: `LOCK`, and the allocator never runs inside itself: no caller
+    // keeps the reference.
+    unsafe { &mut *HEAP.0.get() }
+}
 
-    fn free_pages(&mut self, addr: usize, size: usize) {
-        mmu::free_contiguous(addr, size);
-        self.reserved -= size;
-        self.in_use -= size;
-    }
+/// A block of whole pages. The frame allocator zeroes it, without the
+/// heap's lock.
+fn alloc_pages(size: usize) -> *mut u8 {
+    let Some(addr) = mmu::alloc_contiguous(size) else {
+        return ptr::null_mut();
+    };
+    let _heap = LOCK.guard();
+    let s = state();
+    s.reserved += size;
+    s.in_use += size;
+    addr as *mut u8
+}
+
+fn free_pages(addr: usize, size: usize) {
+    mmu::free_contiguous(addr, size);
+    let _heap = LOCK.guard();
+    let s = state();
+    s.reserved -= size;
+    s.in_use -= size;
 }
 
 // SAFETY: blocks are at least `layout.size()` bytes and aligned to
@@ -140,24 +158,21 @@ impl State {
 // beyond), and each is handed out once until it's given back.
 unsafe impl GlobalAlloc for Heap {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        // SAFETY: the kernel lock, and the kernel is never preempted (interrupts
-        // masked), so the allocator never runs inside itself: this is the
-        // only reference to the state while it lives.
-        let s = unsafe { &mut *self.0.get() };
         match class(layout) {
-            Some(c) => s.alloc_small(c),
+            Some(c) => {
+                let _heap = LOCK.guard();
+                state().alloc_small(c)
+            }
             None if layout.align() > PAGE_SIZE => ptr::null_mut(),
-            None => s.alloc_pages(pages(layout)),
+            None => alloc_pages(pages(layout)),
         }
     }
 
     unsafe fn dealloc(&self, p: *mut u8, layout: Layout) {
-        // SAFETY: the kernel lock, and the kernel is never preempted (interrupts
-        // masked), so the allocator never runs inside itself: this is the
-        // only reference to the state while it lives.
-        let s = unsafe { &mut *self.0.get() };
         match class(layout) {
             Some(c) => {
+                let _heap = LOCK.guard();
+                let s = state();
                 let block = p.cast::<FreeBlock>();
                 // SAFETY: `p` came from `alloc` with this layout's class,
                 // so it's a free block of at least `MIN_BLOCK` bytes,
@@ -166,7 +181,7 @@ unsafe impl GlobalAlloc for Heap {
                 s.free[c] = block;
                 s.in_use -= MIN_BLOCK << c;
             }
-            None => s.free_pages(p as usize, pages(layout)),
+            None => free_pages(p as usize, pages(layout)),
         }
     }
 

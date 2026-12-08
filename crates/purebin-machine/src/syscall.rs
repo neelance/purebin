@@ -1,12 +1,14 @@
 //! Syscall dispatch, the handler API, stop reports and tracing.
 
 use core::fmt::{self, Write};
+use core::sync::atomic::Ordering::Relaxed;
 use core::{any, ptr, slice};
 
+use crate::cores::{self, MAX_CORES};
 use crate::process::Addr;
 use crate::thread::OnWake;
 use crate::trap::{Line, TrapFrame};
-use crate::{Process, Program, klog, mmu, nr, process, ready, subsystem, thread, trap};
+use crate::{Process, Program, domain, klog, mmu, nr, process, ready, subsystem, thread, trap};
 
 /// Build with the `trace` feature (`cargo xtask trace`) to log every syscall.
 pub const TRACE: bool = cfg!(feature = "trace");
@@ -50,6 +52,12 @@ errnos! {
     EADDRNOTAVAIL = 99, ENETDOWN = 100, ENETUNREACH = 101, ECONNABORTED = 103, ECONNRESET = 104,
     ENOBUFS = 105, EISCONN = 106, ENOTCONN = 107, ESHUTDOWN = 108, ETIMEDOUT = 110,
     ECONNREFUSED = 111, EHOSTUNREACH = 113, EALREADY = 114, EINPROGRESS = 115, ECANCELED = 125,
+}
+
+impl Errno {
+    /// Not an error the program sees: the handler needs the kernel lock
+    /// ([`Ctx::kernel_lock`]).
+    const NEEDS_KERNEL_LOCK: Errno = Errno(u32::MAX);
 }
 
 /// What a handler returns: `Ok(value)` goes to x0 as is, `Err(e)` as `-e`.
@@ -111,11 +119,11 @@ impl Ctx<'_> {
         );
         if let Some(n) = process::current_process()
             .program()
-            .state()
+            .counts
             .unsupported
-            .get_mut(self.nr)
+            .get(self.nr)
         {
-            *n += 1;
+            n.fetch_add(1, Relaxed);
         }
         err
     }
@@ -224,7 +232,48 @@ impl Ctx<'_> {
     pub fn process(&mut self) -> process::StateRef<'static, process::ProcessInfo> {
         process::current_process().state().map(|s| &mut s.process)
     }
+
+    /// For a local handler (`local_list.rs`: it runs under its domain's
+    /// lock alone) that needs the kernel lock on one of its paths (a file
+    /// mapping in `fds.mmap()`): `Ok` if it holds it. Otherwise return the
+    /// error, before changing anything: the handler is called again with
+    /// the kernel lock.
+    ///
+    /// ```ignore
+    /// ctx.kernel_lock()?;
+    /// ```
+    pub fn kernel_lock(&self) -> Result<(), Errno> {
+        if cores::held() {
+            Ok(())
+        } else {
+            Err(Errno::NEEDS_KERNEL_LOCK)
+        }
+    }
 }
+
+/// The handlers that run under their domain's lock alone, without the
+/// kernel lock: what they touch is the calling process's (its state, its
+/// memory, its threads' waits). Named as `type_name` names them.
+const LOCAL: &[&str] = {
+    /// A plain handler: its path.
+    macro_rules! f {
+        ($first:ident $(:: $rest:ident)*) => {
+            concat!(stringify!($first) $(, "::", stringify!($rest))*)
+        };
+    }
+    /// A bound handler: its closure, in `handlers` of the type's module.
+    macro_rules! m {
+        ($first:ident $(:: $rest:ident)*, $ty:ident, $method:ident) => {
+            concat!(
+                stringify!($first) $(, "::", stringify!($rest))*,
+                "::handlers::<impl ",
+                stringify!($first) $(, "::", stringify!($rest))*,
+                "::", stringify!($ty), ">::", stringify!($method), "::{{closure}}"
+            )
+        };
+    }
+    include!("local_list.rs")
+};
 
 pub(crate) fn dispatch(frame: &mut TrapFrame) {
     let nr = frame.x[8] as usize;
@@ -237,13 +286,16 @@ pub(crate) fn dispatch(frame: &mut TrapFrame) {
     let p = process::current_process();
     let program = p.program();
     let handler = p.state().image().syscalls.get(nr).copied().flatten();
-    let permissive = {
-        let mut k = program.state();
-        if handler.is_some() {
-            k.calls[nr] += 1;
-        }
-        k.permissive
-    };
+    // Handlers that aren't local need the kernel lock too; taking it may
+    // wait, and meanwhile another core may end the process.
+    if !handler.is_some_and(|h| h.local) && !take_kernel_lock() {
+        return thread::schedule_if_needed(frame);
+    }
+    let counts = &program.counts;
+    if handler.is_some() {
+        counts.calls[nr].fetch_add(1, Relaxed);
+    }
+    let permissive = counts.permissive.load(Relaxed);
 
     let call = if TRACE || handler.is_none() {
         Some(describe(nr, &args))
@@ -251,15 +303,18 @@ pub(crate) fn dispatch(frame: &mut TrapFrame) {
         None
     };
 
+    let run =
+        |h: &Registered, frame: &mut TrapFrame| (h.call)(&h.data, &mut Ctx { frame, nr }, args);
     let result = match handler {
-        Some(h) => (h.call)(
-            &h.data,
-            &mut Ctx {
-                frame: &mut *frame,
-                nr,
-            },
-            args,
-        ),
+        Some(h) => match run(&h, frame) {
+            Err(Errno::NEEDS_KERNEL_LOCK) => {
+                if !take_kernel_lock() {
+                    return thread::schedule_if_needed(frame);
+                }
+                run(&h, frame)
+            }
+            r => r,
+        },
         None if permissive => {
             klog!(
                 "{}unimplemented syscall {}, returning -ENOSYS (pc {})",
@@ -276,9 +331,8 @@ pub(crate) fn dispatch(frame: &mut TrapFrame) {
         && handler.is_some()
         && !thread::current_blocked()
     {
-        let mut k = program.state();
-        k.failed[nr] += 1;
-        k.failed_errnos[nr] |= 1 << e.0.min(63);
+        counts.failed[nr].fetch_add(1, Relaxed);
+        counts.failed_errnos[nr].fetch_or(1 << e.0.min(63), Relaxed);
     }
 
     if TRACE {
@@ -299,15 +353,23 @@ pub(crate) fn dispatch(frame: &mut TrapFrame) {
     };
     thread::syscall_done();
     thread::save_blocked(frame);
-    // SAFETY: the kernel lock: the kernel never runs concurrently with itself.
-    if let Some((f, arg)) = unsafe { ptr::replace(&raw mut AFTER_SYSCALL, None) } {
+    // SAFETY: the calling core's entry, set by its handler.
+    if let Some((f, arg)) = unsafe { ptr::replace(&raw mut AFTER_SYSCALL[cores::index()], None) } {
         f(arg);
     }
     subsystem::poll_devices_if_due();
     thread::schedule_if_needed(frame);
 }
 
-static mut AFTER_SYSCALL: Option<(fn(usize), usize)> = None;
+/// The calling core's thread takes the kernel lock as well as its
+/// domain's (`domain::upgrade`). False if its process ended meanwhile: the
+/// trap goes on to another thread.
+fn take_kernel_lock() -> bool {
+    domain::upgrade() || !thread::current_gone()
+}
+
+/// Each core's [`after_this_syscall`].
+static mut AFTER_SYSCALL: [Option<(fn(usize), usize)>; MAX_CORES] = [None; MAX_CORES];
 
 /// Calls `f(arg)` once, after the running syscall's handler has returned,
 /// before devices are polled or another thread runs. By then the result is
@@ -315,8 +377,9 @@ static mut AFTER_SYSCALL: Option<(fn(usize), usize)> = None;
 /// thread of the process has its registers there. That's what
 /// [`Process::snapshot`](crate::process::Process::snapshot) needs.
 pub fn after_this_syscall(f: fn(usize), arg: usize) {
-    // SAFETY: the kernel lock: the kernel never runs concurrently with itself.
-    unsafe { AFTER_SYSCALL = Some((f, arg)) };
+    // SAFETY: the calling core's entry; its trap reads it after the
+    // handler.
+    unsafe { AFTER_SYSCALL[cores::index()] = Some((f, arg)) };
 }
 
 /// How a registered handler is written in `p.syscall`: its path. A
@@ -382,13 +445,15 @@ fn print_program_summary(program: &'static Program) {
         klog!("syscall summary of {program_name}: not available (the program's state is in use)");
         return;
     };
-    let total: u32 = k.calls.iter().sum();
+    let c = &program.counts;
+    let calls = |nr: usize| c.calls[nr].load(Relaxed);
+    let total: u32 = (0..=nr::MAX).map(calls).sum();
     if total == 0 && k.handlers.iter().all(|s| s.is_none()) {
         return; // no program ran
     }
-    let kinds = k.calls.iter().filter(|&&n| n > 0).count();
-    let unsupported: u32 = k.unsupported.iter().sum();
-    let failed: u32 = k.failed.iter().sum();
+    let kinds = (0..=nr::MAX).filter(|&nr| calls(nr) > 0).count();
+    let unsupported: u32 = c.unsupported.iter().map(|n| n.load(Relaxed)).sum();
+    let failed: u32 = c.failed.iter().map(|n| n.load(Relaxed)).sum();
     if process::several_processes() {
         klog!(
             "syscall summary of {}: {total} calls of {kinds} kinds, {failed} failed, {unsupported} UNSUPPORTED",
@@ -400,7 +465,7 @@ fn print_program_summary(program: &'static Program) {
         );
     }
     for nr in 0..=nr::MAX {
-        let (Some(handler_name), calls) = (k.handlers[nr], k.calls[nr]) else {
+        let (Some(handler_name), calls) = (k.handlers[nr], calls(nr)) else {
             continue;
         };
         if calls == 0 {
@@ -413,10 +478,12 @@ fn print_program_summary(program: &'static Program) {
         if let Some(note) = ready::note_for(nr, shown.as_str()) {
             let _ = write!(handler, " ({note})");
         }
-        if k.failed[nr] > 0 {
-            let _ = write!(handler, "  [{} failed:", k.failed[nr]);
+        let failed = c.failed[nr].load(Relaxed);
+        if failed > 0 {
+            let _ = write!(handler, "  [{failed} failed:");
+            let errnos = c.failed_errnos[nr].load(Relaxed);
             for bit in 0..64 {
-                if k.failed_errnos[nr] & (1 << bit) != 0 {
+                if errnos & (1 << bit) != 0 {
                     match (bit, errno_name(Errno(bit))) {
                         (63, _) => {
                             let _ = write!(handler, " other");
@@ -432,7 +499,7 @@ fn print_program_summary(program: &'static Program) {
             }
             let _ = write!(handler, "]");
         }
-        match k.unsupported[nr] {
+        match c.unsupported[nr].load(Relaxed) {
             0 => klog!("  {name:<18} {calls:>6}  {}", handler.as_str()),
             u => klog!(
                 "  {name:<18} {calls:>6}  {}  ({u} UNSUPPORTED)",
@@ -441,8 +508,8 @@ fn print_program_summary(program: &'static Program) {
         }
     }
     let mut unused = Line::new();
-    for nr in 0..=nr::MAX {
-        if k.handlers[nr].is_some() && k.calls[nr] == 0 {
+    for (nr, handler) in k.handlers.iter().enumerate() {
+        if handler.is_some() && calls(nr) == 0 {
             let _ = write!(unused, " {}", nr::name(nr).unwrap_or("?"));
         }
     }
@@ -646,6 +713,8 @@ pub(crate) struct Registered {
     pub(crate) call: fn(&[usize; HANDLER_DATA / 8], &mut Ctx<'_>, [u64; 6]) -> SysResult,
     pub(crate) data: [usize; HANDLER_DATA / 8],
     pub(crate) name: &'static str,
+    /// On the [`LOCAL`] list.
+    pub(crate) local: bool,
 }
 
 /// Calls the handler `F` that [`registered`] stored in `data`.
@@ -692,9 +761,11 @@ pub(crate) fn registered<F: HandlerFn>(handler: F) -> Registered {
     let mut data = [0usize; HANDLER_DATA / 8];
     // SAFETY: `F` fits (checked above), and `trampoline::<F>` reads it back as `F`.
     unsafe { ptr::write(data.as_mut_ptr() as *mut F, handler) };
+    let name = any::type_name::<F>();
     Registered {
         call: trampoline::<F>,
         data,
-        name: any::type_name::<F>(),
+        name,
+        local: LOCAL.contains(&name),
     }
 }

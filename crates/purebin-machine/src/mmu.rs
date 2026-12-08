@@ -31,12 +31,13 @@
 
 use core::arch::asm;
 use core::ops::Range;
-use core::sync::atomic::{AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering};
 use core::{mem, ptr};
 
 use bitmap_allocator::{BitAlloc, BitAlloc16M};
 
 use crate::cores::{self, MAX_CORES};
+use crate::lock::{Guard, Lock};
 use crate::trap;
 
 pub const PAGE_SIZE: usize = 4096;
@@ -97,19 +98,31 @@ pub const fn align_up(x: usize, a: usize) -> usize {
     (x + a - 1) & !(a - 1)
 }
 
+/// The lock of the frame allocator ([`FREED`], `NEXT_FRAME`), the
+/// address spaces' table and the kernel heap (`heap`).
+pub(crate) static MEM: Lock = Lock::new();
+
+/// Set once the MMU is on ([`init`]). Before, only the boot core runs, and
+/// the exclusive accesses a lock needs aren't allowed.
+static MMU_ON: AtomicBool = AtomicBool::new(false);
+
+/// Holds [`MEM`] until dropped, once the MMU is on.
+fn mem_lock() -> Option<Guard<'static>> {
+    MMU_ON.load(Ordering::Relaxed).then(|| MEM.guard())
+}
+
 /// Freed frames, a bit per frame of RAM (set: free), in a segment tree
 /// (`bitmap-allocator`). Neighbours freed apart are one run again, so a
 /// contiguous block can come from frames programs let go of. Frames never
-/// used (above `NEXT_FRAME`) are not in it. Single core, and only the
-/// kernel touches it.
+/// used (above `NEXT_FRAME`) are not in it. Under [`MEM`].
 static mut FREED: BitAlloc16M = BitAlloc16M::DEFAULT;
 /// Bytes free in [`FREED`].
 static FREED_BYTES: AtomicUsize = AtomicUsize::new(0);
 
 fn freed() -> &'static mut BitAlloc16M {
+    debug_assert!(MEM.held() || !MMU_ON.load(Ordering::Relaxed));
     #[allow(clippy::deref_addrof)] // `&mut FREED` is what the 2024 edition forbids
-    // SAFETY: the kernel lock, the kernel is never preempted, and no caller keeps
-    // the reference.
+    // SAFETY: `MEM`, and no caller keeps the reference.
     unsafe {
         &mut *(&raw mut FREED)
     }
@@ -140,12 +153,14 @@ pub fn alloc_frame() -> usize {
 /// [`alloc_frame`] without the zeroing, for a caller that writes the whole
 /// frame at once (a page copied on write): it holds what it held before.
 fn alloc_frame_unzeroed() -> usize {
+    let _mem = mem_lock();
     take_frames(1)
         .or_else(|| bump(PAGE_SIZE))
         .unwrap_or_else(|| panic!("out of physical memory ({} MiB RAM)", RAM_SIZE >> 20))
 }
 
-/// The next `size` bytes of never-used RAM, if there are that many.
+/// The next `size` bytes of never-used RAM, if there are that many. Under
+/// [`MEM`], but at boot.
 fn bump(size: usize) -> Option<usize> {
     // Only plain loads/stores here: exclusive-access atomics are not allowed
     // before the MMU (and thus normal memory) is on.
@@ -187,6 +202,7 @@ pub fn free_frame(frame: usize) {
     debug_assert!(
         frame.is_multiple_of(PAGE_SIZE) && (RAM_START..RAM_START + RAM_SIZE).contains(&frame)
     );
+    let _mem = mem_lock();
     let fresh = freed().dealloc(frame_index(frame));
     debug_assert!(fresh, "a frame freed twice");
     FREED_BYTES.store(
@@ -216,12 +232,14 @@ pub fn alloc_contiguous(bytes: usize) -> Option<usize> {
 
 /// `size` bytes (whole pages) of contiguous RAM, not zeroed.
 fn contiguous(size: usize) -> Option<usize> {
+    let _mem = mem_lock();
     take_frames(size / PAGE_SIZE).or_else(|| bump(size))
 }
 
 /// Gives a block from [`alloc_contiguous`] back (`bytes` as allocated).
 pub fn free_contiguous(addr: usize, bytes: usize) {
     let size = align_up(bytes.max(1), PAGE_SIZE);
+    let _mem = mem_lock();
     let fresh = freed().dealloc_contiguous(frame_index(addr), size / PAGE_SIZE);
     debug_assert!(fresh, "a block freed twice");
     FREED_BYTES.store(
@@ -235,6 +253,7 @@ pub fn free_contiguous(addr: usize, bytes: usize) {
 /// added bytes are zeroed. Otherwise it returns false and changes nothing.
 pub fn extend_contiguous(addr: usize, old_size: usize, new_size: usize) -> bool {
     let (old, new) = (align_up(old_size, PAGE_SIZE), align_up(new_size, PAGE_SIZE));
+    let _mem = mem_lock();
     if addr + old != NEXT_FRAME.load(Ordering::Relaxed) || new < old {
         return false;
     }
@@ -263,28 +282,34 @@ fn first_counted() -> usize {
     align_up(&raw const __kernel_end as usize, PAGE_SIZE)
 }
 
-fn count_of(frame: usize) -> Option<&'static mut u16> {
+fn count_of(frame: usize) -> Option<&'static AtomicU16> {
     if frame < first_counted() || frame >= RAM_START + RAM_SIZE {
         return None;
     }
-    let mut table = COUNTS.load(Ordering::Relaxed);
+    let mut table = COUNTS.load(Ordering::Acquire);
     if table == 0 {
-        let bytes = (RAM_SIZE / PAGE_SIZE) * size_of::<u16>();
-        table = contiguous(align_up(bytes, PAGE_SIZE)).expect("out of memory for the frame counts");
-        // SAFETY: `contiguous` gave these bytes of identity-mapped RAM to
-        // the table alone.
-        unsafe { ptr::write_bytes(table as *mut u8, 0, bytes) };
-        COUNTS.store(table, Ordering::Relaxed);
+        let _mem = mem_lock();
+        table = COUNTS.load(Ordering::Acquire);
+        if table == 0 {
+            let bytes = (RAM_SIZE / PAGE_SIZE) * size_of::<u16>();
+            table =
+                contiguous(align_up(bytes, PAGE_SIZE)).expect("out of memory for the frame counts");
+            // SAFETY: `contiguous` gave these bytes of identity-mapped RAM
+            // to the table alone.
+            unsafe { ptr::write_bytes(table as *mut u8, 0, bytes) };
+            COUNTS.store(table, Ordering::Release);
+        }
     }
-    // SAFETY: the kernel lock; the table has an entry per frame of RAM.
-    Some(unsafe { &mut *(table as *mut u16).add((frame - RAM_START) / PAGE_SIZE) })
+    // SAFETY: the table has an entry per frame of RAM, never freed.
+    Some(unsafe { &*(table as *const AtomicU16).add((frame - RAM_START) / PAGE_SIZE) })
 }
 
 /// Adds a holder to `frame`. Nothing to do for a frame of the kernel
 /// image.
 pub fn hold_frame(frame: usize) {
     if let Some(c) = count_of(frame) {
-        *c = c.checked_add(1).expect("a frame with 65535 holders");
+        let old = c.fetch_add(1, Ordering::Relaxed);
+        assert!(old != u16::MAX, "a frame with 65535 holders");
     }
 }
 
@@ -294,10 +319,9 @@ pub fn hold_frame(frame: usize) {
 pub fn unhold_frame(frame: usize) -> u16 {
     match count_of(frame) {
         Some(c) => {
-            *c = c
-                .checked_sub(1)
-                .expect("a frame let go of more often than held");
-            *c
+            let old = c.fetch_sub(1, Ordering::AcqRel);
+            assert!(old != 0, "a frame let go of more often than held");
+            old - 1
         }
         None => u16::MAX,
     }
@@ -305,7 +329,7 @@ pub fn unhold_frame(frame: usize) -> u16 {
 
 /// Holders of `frame` (`u16::MAX` for the kernel image's).
 pub fn holders(frame: usize) -> u16 {
-    count_of(frame).map_or(u16::MAX, |c| *c)
+    count_of(frame).map_or(u16::MAX, |c| c.load(Ordering::Acquire))
 }
 
 /// A page mapping `pa` went (unmapped, copied on write, its address space
@@ -332,9 +356,10 @@ pub fn free_memory() -> usize {
 
 fn table(addr: usize) -> &'static mut [u64; 512] {
     // SAFETY: `addr` is a page-table frame (from `alloc_frame`, page-
-    // aligned, identity-mapped); the kernel lock and an unpreempted kernel, and
-    // callers don't keep the reference across another `table` of the same
-    // frame.
+    // aligned, identity-mapped) of a space that one core changes at a time:
+    // the core running it, under its process's lock, or the kernel's code
+    // copying a space no program runs in; and callers don't keep the
+    // reference across another `table` of the same frame.
     unsafe { &mut *(addr as *mut [u64; 512]) }
 }
 
@@ -418,6 +443,7 @@ pub fn init() {
             options(nostack),
         );
     }
+    MMU_ON.store(true, Ordering::Relaxed);
 }
 
 /// MAIR, TCR, TTBR0 (the kernel's table) and SCTLR, as the boot core set
@@ -491,10 +517,13 @@ static mut CURRENT_SPACE: [usize; MAX_CORES] = [0; MAX_CORES];
 /// How many spaces are doomed.
 static DOOMED: AtomicUsize = AtomicUsize::new(0);
 
+/// The table of spaces. A slot is claimed and freed under [`MEM`]; a
+/// space's own fields are its process's, or a reading core's while it
+/// takes a thread to run (`root`).
 #[allow(static_mut_refs)]
 fn spaces() -> &'static mut [Space; MAX_SPACES] {
-    // SAFETY: the kernel runs on one core at a time and is never
-    // preempted, so no two of these references are live at once.
+    // SAFETY: as above: no two cores change the same slot at once, and no
+    // caller keeps the reference.
     unsafe { &mut SPACES }
 }
 
@@ -537,6 +566,7 @@ pub fn park() {
 /// levels deep: its L1 table holds user pages too, and so does the first
 /// GiB, with the device mappings, so its L2 table must not be shared.
 pub fn new_space() -> usize {
+    let _mem = mem_lock();
     let idx = spaces()
         .iter()
         .position(|s| s.root == 0)
@@ -609,6 +639,7 @@ fn l3_made_in(root: usize, va: usize) -> usize {
 /// embedded in the kernel image) and the kernel's own mappings stay. If it
 /// is the current space, the CPU first switches to the kernel-only table.
 pub fn free_space(idx: usize) {
+    let _mem = mem_lock();
     let root = spaces()[idx].root;
     assert!(
         root != 0 && !spaces()[idx].doomed,
@@ -717,6 +748,9 @@ pub fn copy_space(src: usize) -> usize {
 /// the old table's translations and any instructions cached for its
 /// addresses.
 fn switch_to_table(root: usize) {
+    // A space freed elsewhere while this core had it loaded (`free_space`)
+    // is released by the core that loads another, under the same lock.
+    let _mem = mem_lock();
     let old = ROOT[cores::index()].swap(root, Ordering::Relaxed);
     // SAFETY: `root` is a space's table, a copy of the kernel's template
     // (`new_space`): the kernel's code, stack and RAM stay mapped.

@@ -20,15 +20,19 @@ temporary change to xtask's `-smp`; kernels use every core QEMU gives
 
 | cores | time for 200 runs | at most at once |
 |---|---|---|
-| 1 | 5.75–5.84 s | 1 |
-| 2 | 3.30–3.42 s | 2 |
-| 4 | 2.54 s | 4 |
-| 18 | 2.55–2.62 s | 5 |
+| 1 | 6.08–6.14 s | 1 |
+| 2 | 3.11–3.23 s | 2 |
+| 4 | 1.74–1.82 s | 4 |
+| 8 | 1.52–1.69 s | 8 |
+| 18 | 1.55–1.58 s | 7 |
 
-More cores stop helping at about 4: every trap takes the one kernel
-lock, and with this many short runs the kernel's own time (a run's
-start from the snapshot, copy-on-write, exits, the graph's step) is a
-large part of each run.
+A run's page faults and memory, thread and clock syscalls run under its
+domain's lock, beside the other runs'. More cores stop helping at about
+8: what is left under the one kernel lock is serial. In the map's
+1.6 s, the idle duty holds it about 0.65 s (the graph's steps, which
+start each run from the snapshot and take its result), the runs'
+`exit_group` about 75 ms, and their other syscalls (files, epoll,
+writes) wait behind those.
 
 No `expected.txt`: the output is timings, so this isn't part of
 `xtask test`.

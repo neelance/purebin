@@ -48,7 +48,8 @@ use core::sync::atomic::Ordering::Relaxed;
 use core::{hint, mem};
 
 use crate::cores::{self, MAX_CORES};
-use crate::domain::{self, Tid};
+use crate::domain::{self, Domain, Tid};
+use crate::lock::Lock;
 use crate::process::{Addr, Label, LabelOf, Process};
 use crate::syscall::Errno;
 use crate::trap::TrapFrame;
@@ -198,11 +199,17 @@ static mut THREADS: Threads = Threads {
     seq: 0,
 };
 
+/// The lock of [`THREADS`]. It is taken after a domain's and the kernel
+/// lock, never before (`cores`' module docs): code holding it calls
+/// nothing that takes those (process state, subsystems, `pick`'s idle
+/// work).
+static SCHED: Lock = Lock::new();
+
 #[allow(static_mut_refs)]
 fn threads() -> &'static mut Threads {
-    // SAFETY: the kernel runs on one core at a time and is never
-    // preempted, so no two of these references are live at once. A core
-    // that lets go of the kernel lock (`wait`) takes them again after.
+    debug_assert!(SCHED.held());
+    // SAFETY: `SCHED`, and no caller keeps the reference beyond holding
+    // it.
     unsafe { &mut THREADS }
 }
 
@@ -221,6 +228,7 @@ impl Threads {
 /// The running thread's id, in its process's domain. The main thread's is
 /// its process's pid.
 pub fn current_tid() -> u64 {
+    let _sched = SCHED.guard();
     let t = threads();
     t.slots[t.current()].tid
 }
@@ -228,6 +236,7 @@ pub fn current_tid() -> u64 {
 /// The running thread, for reports: `t2`, or `d3 t2` outside the default
 /// domain.
 pub(crate) fn current_label() -> Tid {
+    let _sched = SCHED.guard();
     let t = threads();
     let s = &t.slots[t.current()];
     Tid(process::domain_of(s.process), s.tid)
@@ -237,6 +246,7 @@ pub(crate) fn current_label() -> Tid {
 /// ended from another core): its trap is not handled, another thread
 /// runs.
 pub(crate) fn current_gone() -> bool {
+    let _sched = SCHED.guard();
     let t = threads();
     t.slots[t.current()].state == State::Free
 }
@@ -259,7 +269,10 @@ fn takeable(t: &Threads, me: usize, i: usize) -> bool {
     if space == usize::MAX {
         return true;
     }
-    if mmu::loaded_elsewhere(space) {
+    // Another core runs a thread of the space, maybe not loaded there yet.
+    let running_elsewhere =
+        |o: &Thread| o.on != NOT_ON && o.on as usize != me && process::space_of(o.process) == space;
+    if mmu::loaded_elsewhere(space) || t.slots.iter().any(running_elsewhere) {
         return false;
     }
     s.last == NOT_ON || s.last as usize == me || !idle(t, s.last) || mmu::loaded_here(space)
@@ -296,6 +309,7 @@ fn offer_unclaimed(t: &Threads) {
 
 /// Number of threads alive.
 pub fn count() -> usize {
+    let _sched = SCHED.guard();
     threads()
         .slots
         .iter()
@@ -330,9 +344,20 @@ fn new_thread(process: usize, tid: u64, frame: TrapFrame) -> Option<&'static mut
 /// When a core starts, with no thread yet: waits, as the scheduler does
 /// when idle, until a thread can run. On the boot core, a subsystem starts
 /// what the goals need (the graph's runs). Returns that thread's registers
-/// to enter it, its FP/SIMD registers and TLS loaded.
+/// to enter it, its FP/SIMD registers and TLS loaded, holding its domain's
+/// lock (`domain::leave` lets go). Called without locks.
 pub(crate) fn first_runnable() -> TrapFrame {
-    let next = pick(threads().current());
+    let cur = {
+        let _sched = SCHED.guard();
+        threads().current()
+    };
+    let next = loop {
+        let next = pick(cur);
+        if take(next) {
+            break next;
+        }
+    };
+    let _sched = SCHED.guard();
     let t = threads();
     let c = t.core();
     c.current = next;
@@ -351,6 +376,7 @@ pub(crate) fn first_runnable() -> TrapFrame {
 /// starts with registers `frame`, zeroed FP/SIMD registers and TLS, and
 /// runs once the running thread blocks, yields or exits.
 pub(crate) fn spawn_main(frame: TrapFrame, process: usize, tid: u64) {
+    let _sched = SCHED.guard();
     new_thread(process, tid, frame).expect("too many threads (MAX_THREADS)");
     offer_unclaimed(threads());
 }
@@ -361,6 +387,7 @@ pub(crate) fn spawn_main(frame: TrapFrame, process: usize, tid: u64) {
 /// caller's process and runs once the current thread blocks or yields.
 /// Returns its id, or `None` if the table is full.
 pub fn spawn(frame: TrapFrame, tls: Option<u64>, clear_child_tid: u64) -> Option<u64> {
+    let _sched = SCHED.guard();
     let t = threads();
     let process = t.slots[t.current()].process;
     let tid = domain::new_id(process::domain_of(process));
@@ -376,6 +403,7 @@ pub fn spawn(frame: TrapFrame, tls: Option<u64>, clear_child_tid: u64) -> Option
 /// (`process::Process::fork_vm`). It starts with registers `frame` and the
 /// caller's FP/SIMD registers and TLS.
 pub(crate) fn spawn_into(process: usize, tid: u64, frame: TrapFrame) {
+    let _sched = SCHED.guard();
     let s = new_thread(process, tid, frame).expect("too many threads (MAX_THREADS)");
     simd::save_program(&mut s.fp);
     s.tpidr = read_tpidr();
@@ -397,6 +425,7 @@ pub(crate) struct Saved(Thread);
 /// descriptors; that's a spurious wake, which such a syscall allows. A
 /// wait for a futex (an address in the process) stays, with its deadline.
 pub(crate) fn save_process(process: usize) -> Option<Vec<Saved>> {
+    let _sched = SCHED.guard();
     let t = threads();
     let mut saved = Vec::new();
     let me = cores::index() as u8;
@@ -422,6 +451,7 @@ pub(crate) fn save_process(process: usize) -> Option<Vec<Saved>> {
 /// Starts copies of `saved` as the threads of process `process` (index),
 /// with the same ids, registers, TLS and waits.
 pub(crate) fn adopt(process: usize, saved: &[Saved]) {
+    let _sched = SCHED.guard();
     for s in saved {
         let slot = new_thread(process, s.0.tid, s.0.frame).expect("too many threads (MAX_THREADS)");
         *slot = Thread { process, ..s.0 };
@@ -431,6 +461,7 @@ pub(crate) fn adopt(process: usize, saved: &[Saved]) {
 
 /// Sets the running thread's clear-child-tid address (`set_tid_address`).
 pub fn set_clear_child_tid(addr: u64) {
+    let _sched = SCHED.guard();
     let t = threads();
     let cur = t.current();
     t.slots[cur].clear_child_tid = addr;
@@ -441,6 +472,7 @@ pub fn set_clear_child_tid(addr: u64) {
 #[doc(hidden)]
 pub fn set_clear_child_tid_of(child: &Process, addr: u64) {
     let (index, pid) = (child.index(), child.pid());
+    let _sched = SCHED.guard();
     let t = threads();
     if let Some(s) = t
         .slots
@@ -461,6 +493,7 @@ pub(crate) fn block(
     nr: usize,
     x0: u64,
 ) {
+    let _sched = SCHED.guard();
     let t = threads();
     t.seq += 1;
     let cur = t.current();
@@ -479,12 +512,14 @@ pub(crate) fn block(
 }
 
 pub(crate) fn current_blocked() -> bool {
+    let _sched = SCHED.guard();
     let t = threads();
     t.slots[t.current()].state == State::Blocked
 }
 
 /// Lets other runnable threads run before the current one continues.
 pub fn yield_now() {
+    let _sched = SCHED.guard();
     threads().core().reschedule = true;
 }
 
@@ -502,6 +537,7 @@ fn waits_on(t: &Threads, s: &Thread, key: u64) -> bool {
 /// Wakes up to `max` threads blocked on `key`, longest waiter first. Returns
 /// how many woke.
 pub fn wake(key: u64, max: usize) -> usize {
+    let _sched = SCHED.guard();
     let t = threads();
     let mut woken = 0;
     while woken < max {
@@ -525,6 +561,7 @@ pub fn wake(key: u64, max: usize) -> usize {
 /// Moves up to `max` threads blocked on `from` to wait on `to` instead,
 /// longest waiters first, without waking them. Returns how many moved.
 pub fn requeue(from: u64, to: u64, max: usize) -> usize {
+    let _sched = SCHED.guard();
     let t = threads();
     if from == to {
         return t
@@ -596,25 +633,27 @@ fn resume(s: &mut Thread, timed_out: bool) {
 /// word is zeroed and futex-woken. When it was its process's last thread,
 /// the process ends with `status`.
 pub fn exit_current(status: u32) {
-    let t = threads();
-    let cur = t.current();
-    let process = t.slots[cur].process;
-    let ctid = t.slots[cur].clear_child_tid;
-    if ctid != 0 && mmu::is_user_range_mapped(ctid as usize, 4) {
-        mmu::make_writable(ctid as usize, 4);
-        // SAFETY: mapped (checked above) and made writable; the program's
-        // own address, in the current space.
-        unsafe { (ctid as *mut u32).write_volatile(0) };
-        wake(ctid, usize::MAX);
-    }
-    t.slots[cur].state = State::Free;
-    t.slots[cur].wait = None;
-    t.core().reschedule = true;
-    if !t
-        .slots
-        .iter()
-        .any(|s| s.state != State::Free && s.process == process)
-    {
+    let last = {
+        let _sched = SCHED.guard();
+        let t = threads();
+        let cur = t.current();
+        let process = t.slots[cur].process;
+        let ctid = t.slots[cur].clear_child_tid;
+        if ctid != 0 && mmu::is_user_range_mapped(ctid as usize, 4) {
+            mmu::make_writable(ctid as usize, 4);
+            // SAFETY: mapped (checked above) and made writable; the
+            // program's own address, in the current space.
+            unsafe { (ctid as *mut u32).write_volatile(0) };
+            wake(ctid, usize::MAX);
+        }
+        t.slots[cur].state = State::Free;
+        t.slots[cur].wait = None;
+        t.core().reschedule = true;
+        !t.slots
+            .iter()
+            .any(|s| s.state != State::Free && s.process == process)
+    };
+    if last {
         process::end_current_process(status);
     }
 }
@@ -623,6 +662,7 @@ pub fn exit_current(status: u32) {
 /// another core runs until that core's next trap, which then runs another
 /// thread (`current_gone`).
 pub(crate) fn end_process(process: usize) {
+    let _sched = SCHED.guard();
     let t = threads();
     for s in t
         .slots
@@ -638,6 +678,7 @@ pub(crate) fn end_process(process: usize) {
 /// Called after every syscall handler. A restarted syscall that didn't
 /// block again is done, so its saved deadline no longer applies.
 pub(crate) fn syscall_done() {
+    let _sched = SCHED.guard();
     let t = threads();
     let cur = t.current();
     t.slots[cur].restart_deadline = None;
@@ -649,6 +690,7 @@ pub(crate) fn syscall_done() {
 /// descriptor) changes them there (`resume`: restart or return value), and
 /// the change isn't overwritten.
 pub(crate) fn save_blocked(frame: &TrapFrame) {
+    let _sched = SCHED.guard();
     let t = threads();
     let cur = t.current();
     if t.slots[cur].state != State::Blocked {
@@ -669,17 +711,28 @@ pub(crate) fn schedule_if_needed(frame: &mut TrapFrame) {
     loop {
         switch_if_needed(frame);
         // A signal for the thread that runs now: its handler first.
-        let t = threads();
-        let cur = t.current();
-        let ready = t.slots[cur].pending & !t.slots[cur].blocked;
-        if t.slots[cur].state != State::Runnable || ready == 0 {
-            break;
-        }
-        let sig = ready.trailing_zeros() + 1;
-        t.slots[cur].pending &= !(1 << (sig - 1));
-        let blocked = t.slots[cur].blocked;
+        let (cur, sig, blocked) = {
+            let _sched = SCHED.guard();
+            let t = threads();
+            let cur = t.current();
+            let ready = t.slots[cur].pending & !t.slots[cur].blocked;
+            if t.slots[cur].state != State::Runnable || ready == 0 {
+                break;
+            }
+            // Delivering it may end the process, whose hooks need the
+            // kernel lock: taken first, which may wait (then look again).
+            if !cores::held() {
+                drop(_sched);
+                domain::upgrade();
+                continue;
+            }
+            let sig = ready.trailing_zeros() + 1;
+            t.slots[cur].pending &= !(1 << (sig - 1));
+            (cur, sig, t.slots[cur].blocked)
+        };
         // None: the process ended, switch again.
         if let Some(b) = signal::deliver(frame, sig, blocked) {
+            let _sched = SCHED.guard();
             threads().slots[cur].blocked = b;
         }
     }
@@ -691,6 +744,7 @@ pub(crate) fn schedule_if_needed(frame: &mut TrapFrame) {
 /// syscall restarting on a wake runs again after the handler; any other
 /// returns `EINTR`.
 pub(crate) fn interrupt(process: usize, pid: u64, bits: u64) {
+    let _sched = SCHED.guard();
     let t = threads();
     let mine = |s: &Thread| s.process == process && s.state != State::Free;
     let Some(i) = (0..MAX_THREADS)
@@ -716,6 +770,7 @@ pub(crate) fn interrupt(process: usize, pid: u64, bits: u64) {
 
 /// The running thread's blocked signals become `mask` (`rt_sigreturn`).
 pub(crate) fn set_blocked(mask: u64) {
+    let _sched = SCHED.guard();
     let t = threads();
     let cur = t.current();
     t.slots[cur].blocked = mask;
@@ -741,7 +796,10 @@ fn wake_expired(t: &mut Threads, now: u64) {
 /// that computes (or spins, waiting for another) without making syscalls
 /// from starving the others.
 pub(crate) fn preempt(frame: &mut TrapFrame) {
-    wake_expired(threads(), clock::uptime_ns());
+    {
+        let _sched = SCHED.guard();
+        wake_expired(threads(), clock::uptime_ns());
+    }
     subsystem::poll_devices_if_due();
     schedule_if_needed(frame);
 }
@@ -749,6 +807,7 @@ pub(crate) fn preempt(frame: &mut TrapFrame) {
 /// Arms the timer for the next preemption point: the end of the running
 /// thread's slice, or a sleeping thread's deadline if that comes first.
 pub(crate) fn arm_timer() {
+    let _sched = SCHED.guard();
     let t = threads();
     let slice_end = t.core().running_since + SLICE_NS;
     let mine = earliest_of(t, cores::index());
@@ -756,38 +815,49 @@ pub(crate) fn arm_timer() {
 }
 
 fn switch_if_needed(frame: &mut TrapFrame) {
-    let t = threads();
-    let me = cores::index();
-    let cur = t.current();
-    // Ended while it ran, by another core.
-    let gone = t.slots[cur].state == State::Free;
-    if !t.core().reschedule && !gone {
-        // Its slice is up and another thread could run: round-robin.
-        let now = clock::uptime_ns();
-        if now >= t.core().running_since + SLICE_NS {
-            if (0..MAX_THREADS).any(|i| i != cur && takeable(t, me, i)) {
-                t.core().reschedule = true;
-            } else {
-                t.core().running_since = now; // alone: a new slice
+    let cur = {
+        let _sched = SCHED.guard();
+        let t = threads();
+        let me = cores::index();
+        let cur = t.current();
+        // Ended while it ran, by another core.
+        let gone = t.slots[cur].state == State::Free;
+        if !t.core().reschedule && !gone {
+            // Its slice is up and another thread could run: round-robin.
+            let now = clock::uptime_ns();
+            if now >= t.core().running_since + SLICE_NS {
+                if (0..MAX_THREADS).any(|i| i != cur && takeable(t, me, i)) {
+                    t.core().reschedule = true;
+                } else {
+                    t.core().running_since = now; // alone: a new slice
+                }
             }
         }
-    }
-    if !t.core().reschedule && !gone {
-        return;
-    }
-    t.core().reschedule = false;
-    if !gone && !mem::take(&mut t.slots[cur].frame_saved) {
-        let s = &mut t.slots[cur];
-        s.frame = *frame;
-        simd::save_program(&mut s.fp);
-        s.tpidr = read_tpidr();
-    }
-    t.slots[cur].on = NOT_ON;
-    let next = pick(cur);
-    // `pick` may have let go of the kernel lock meanwhile: what other cores
-    // did is in the slots now. The thread's registers come from its slot,
-    // also when it continues (a wake may have changed them, another core
-    // may have run it).
+        if !t.core().reschedule && !gone {
+            return;
+        }
+        t.core().reschedule = false;
+        if !gone && !mem::take(&mut t.slots[cur].frame_saved) {
+            let s = &mut t.slots[cur];
+            s.frame = *frame;
+            simd::save_program(&mut s.fp);
+            s.tpidr = read_tpidr();
+        }
+        t.slots[cur].on = NOT_ON;
+        cur
+    };
+    // Another core may take the thread once it lets go of its lock.
+    domain::leave();
+    let next = loop {
+        let next = pick(cur);
+        if take(next) {
+            break next;
+        }
+    };
+    // What other cores did meanwhile is in the slots now. The thread's
+    // registers come from its slot, also when it continues (a wake may
+    // have changed them, another core may have run it).
+    let _sched = SCHED.guard();
     let t = threads();
     let c = t.core();
     c.running_since = clock::uptime_ns();
@@ -827,44 +897,41 @@ fn earliest_of(t: &Threads, me: usize) -> Option<u64> {
 /// Chooses the next thread for the calling core to run: round-robin after
 /// `cur` among the threads it may take ([`takeable`]), which it then runs
 /// (`on`). If there is none, it waits for the earliest deadline, or for
-/// another core to offer it one.
+/// another core to offer it one. Called without locks; the idle duty's
+/// work takes the kernel lock (`idle_duty`).
 fn pick(cur: usize) -> usize {
     let me = cores::index();
     let mut nudged = false;
     loop {
-        // Long idle work stops for a core waiting for the kernel: it goes
-        // first, and this core goes on after.
-        if cores::contended() {
-            mmu::park();
-            cores::let_others_first();
-        }
-        let t = threads();
         let now = clock::uptime_ns();
-        wake_expired(t, now);
-        if let Some(idx) = (1..=MAX_THREADS)
-            .map(|i| (cur + i) % MAX_THREADS)
-            .find(|&i| takeable(t, me, i))
-        {
-            t.slots[idx].last = me as u8;
-            t.slots[idx].on = me as u8;
-            subsystem::changed();
-            cores::drop_duty();
-            return idx;
-        }
+        let (earliest, mine, elsewhere) = {
+            let _sched = SCHED.guard();
+            let t = threads();
+            wake_expired(t, now);
+            if let Some(idx) = (1..=MAX_THREADS)
+                .map(|i| (cur + i) % MAX_THREADS)
+                .find(|&i| takeable(t, me, i))
+            {
+                t.slots[idx].last = me as u8;
+                t.slots[idx].on = me as u8;
+                cores::drop_duty();
+                return idx;
+            }
+            let earliest = t
+                .slots
+                .iter()
+                .filter(|s| s.state == State::Blocked)
+                .filter_map(|s| s.wait.and_then(|w| w.deadline))
+                .min();
+            // The deadlines this core sees to: its threads' (`arm_timer`).
+            let elsewhere = t
+                .slots
+                .iter()
+                .any(|s| s.on != NOT_ON && s.on as usize != me);
+            (earliest, earliest_of(t, me), elsewhere)
+        };
         // Another idle core does what's done while idle: this one waits for
         // a thread.
-        let earliest = t
-            .slots
-            .iter()
-            .filter(|s| s.state == State::Blocked)
-            .filter_map(|s| s.wait.and_then(|w| w.deadline))
-            .min();
-        // The deadlines this core sees to: its threads' (`arm_timer`).
-        let mine = earliest_of(t, me);
-        let elsewhere = t
-            .slots
-            .iter()
-            .any(|s| s.on != NOT_ON && s.on as usize != me);
         if !cores::take_duty() {
             if !mem::replace(&mut nudged, true) {
                 cores::nudge_duty(earliest, !elsewhere);
@@ -873,118 +940,150 @@ fn pick(cur: usize) -> usize {
             wait(mine.map_or(poll, |d| d.min(poll)), false);
             continue;
         }
-        // While threads run on other cores, the subsystems' work may never
-        // settle (those threads keep changing what it sees), and it holds
-        // the kernel lock those threads' syscalls need. So it's done when
-        // something it may act on happened (`cores::event`), once more
-        // while it starts something, and at least every IDLE_PAUSE_NS.
-        if elsewhere {
-            static SEEN: AtomicU64 = AtomicU64::new(u64::MAX);
-            static LAST: AtomicU64 = AtomicU64::new(0);
-            let events = cores::events();
-            if events != SEEN.load(Relaxed) || now >= LAST.load(Relaxed) + IDLE_PAUSE_NS {
-                SEEN.store(events, Relaxed);
-                LAST.store(now, Relaxed);
-                let work = cores::work();
-                subsystem::poll_devices();
-                goals::idle();
-                if cores::work() != work {
-                    continue; // it started something: maybe more
-                }
-            }
-            let pause = now + IDLE_PAUSE_NS;
-            wait(mine.map_or(pause, |d| d.min(pause)), false);
-            continue;
+        cores::lock();
+        let then = idle_duty(me, now, earliest, mine, elsewhere);
+        cores::unlock();
+        if let Some((until, poll)) = then {
+            wait(until, poll);
         }
-        // Idle. Devices first (a packet may wake a thread).
-        if subsystem::poll_devices() {
-            continue;
-        }
-        // Unless a deadline is about to pass, subsystems may act (start a
-        // process); they are asked again every IDLE_POLL_NS. They're asked
-        // at least that often also when deadlines keep coming soon: a
-        // program with a short timer in a loop would starve them.
-        static LAST_IDLE: AtomicU64 = AtomicU64::new(0);
-        let overdue = now >= LAST_IDLE.load(Relaxed) + goals::IDLE_POLL_NS;
-        if earliest.is_none_or(|d| d > now + IDLE_SOON_NS) || overdue {
-            LAST_IDLE.store(now, Relaxed);
-            if goals::idle() {
-                // More steps before the devices are polled, so what they
-                // queue for the outside (the action cache's lookups) goes in
-                // one round, not a round per step (`Subsystem::idle`). Not
-                // while another core waits for the kernel.
-                let until = earliest.map_or(now + BATCH_NS, |d| d.min(now + BATCH_NS));
-                while !(0..MAX_THREADS).any(|i| takeable(t, me, i))
-                    && clock::uptime_ns() < until
-                    && !cores::contended()
-                    && goals::idle()
-                {}
-                continue;
-            }
-        }
-        // The one place the kernel decides to go on, exit or report a
-        // deadlock. It goes on while a thread runs on another core or is
-        // runnable there (that core is waking to take it), a thread waits
-        // for the host or a subsystem expects work from outside.
-        let host_waits = t
-            .slots
-            .iter()
-            .any(|s| s.state == State::Blocked && s.wait.is_some_and(|w| w.host));
-        let runnable = t.slots.iter().any(|s| s.state == State::Runnable);
-        let live = elsewhere || runnable || host_waits || goals::kept_alive();
-        let poll = now + goals::IDLE_POLL_NS;
-        let until = match (earliest, live) {
-            (Some(_), false) => mine.unwrap_or(poll),
-            (Some(_), true) | (None, true) => mine.map_or(poll, |d| d.min(poll)),
-            (None, false) => finish(),
-        };
-        wait(until, true);
     }
 }
 
-/// Waits without the kernel lock until `until` (ns since boot), or until
-/// another core offers work (`cores::offer`), or a device poll did
-/// something. With `poll` (the idle duty's, while no other core runs a
-/// thread, so none polls the devices after its syscalls) it polls them
-/// meanwhile, as nothing else can change anything before then; else it
-/// sleeps.
+/// True if core `me` may take a thread now.
+fn any_takeable(me: usize) -> bool {
+    let _sched = SCHED.guard();
+    let t = threads();
+    (0..MAX_THREADS).any(|i| takeable(t, me, i))
+}
+
+/// What the core with the idle duty does while it has no thread, under the
+/// kernel lock: it polls the devices and lets the subsystems act, and
+/// decides whether the kernel goes on. `earliest` is the threads' earliest
+/// deadline, `mine` that of the threads it ran last, `elsewhere` whether
+/// another core runs a thread. Returns until when it then waits (and
+/// whether it polls the devices meanwhile), or `None` to look for a thread
+/// again at once.
+fn idle_duty(
+    me: usize,
+    now: u64,
+    earliest: Option<u64>,
+    mine: Option<u64>,
+    elsewhere: bool,
+) -> Option<(u64, bool)> {
+    // While threads run on other cores, the subsystems' work may never
+    // settle (those threads keep changing what it sees), and it holds the
+    // kernel lock those threads' syscalls may need. So it's done when
+    // something it may act on happened (`cores::event`), once more while
+    // it starts something, and at least every IDLE_PAUSE_NS.
+    if elsewhere {
+        static SEEN: AtomicU64 = AtomicU64::new(u64::MAX);
+        static LAST: AtomicU64 = AtomicU64::new(0);
+        let events = cores::events();
+        if events != SEEN.load(Relaxed) || now >= LAST.load(Relaxed) + IDLE_PAUSE_NS {
+            SEEN.store(events, Relaxed);
+            LAST.store(now, Relaxed);
+            let work = cores::work();
+            subsystem::poll_devices();
+            goals::idle();
+            if cores::work() != work {
+                return None; // it started something: maybe more
+            }
+        }
+        let pause = now + IDLE_PAUSE_NS;
+        return Some((mine.map_or(pause, |d| d.min(pause)), false));
+    }
+    // Idle. Devices first (a packet may wake a thread).
+    if subsystem::poll_devices() {
+        return None;
+    }
+    // Unless a deadline is about to pass, subsystems may act (start a
+    // process); they are asked again every IDLE_POLL_NS. They're asked at
+    // least that often also when deadlines keep coming soon: a program
+    // with a short timer in a loop would starve them.
+    static LAST_IDLE: AtomicU64 = AtomicU64::new(0);
+    let overdue = now >= LAST_IDLE.load(Relaxed) + goals::IDLE_POLL_NS;
+    if earliest.is_none_or(|d| d > now + IDLE_SOON_NS) || overdue {
+        LAST_IDLE.store(now, Relaxed);
+        if goals::idle() {
+            // More steps before the devices are polled, so what they queue
+            // for the outside (the action cache's lookups) goes in one
+            // round, not a round per step (`Subsystem::idle`). Not while
+            // another core waits for the kernel.
+            let until = earliest.map_or(now + BATCH_NS, |d| d.min(now + BATCH_NS));
+            while !any_takeable(me)
+                && clock::uptime_ns() < until
+                && !cores::contended()
+                && goals::idle()
+            {}
+            return None;
+        }
+    }
+    // The one place the kernel decides to go on, exit or report a deadlock.
+    // It goes on while a thread runs on another core or is runnable there
+    // (that core is waking to take it), a thread waits for the host or a
+    // subsystem expects work from outside.
+    let (elsewhere, runnable, host_waits) = {
+        let _sched = SCHED.guard();
+        let t = threads();
+        (
+            t.slots
+                .iter()
+                .any(|s| s.on != NOT_ON && s.on as usize != me),
+            t.slots.iter().any(|s| s.state == State::Runnable),
+            t.slots
+                .iter()
+                .any(|s| s.state == State::Blocked && s.wait.is_some_and(|w| w.host)),
+        )
+    };
+    let live = elsewhere || runnable || host_waits || goals::kept_alive();
+    let poll = now + goals::IDLE_POLL_NS;
+    let until = match (earliest, live) {
+        (Some(_), false) => mine.unwrap_or(poll),
+        (Some(_), true) | (None, true) => mine.map_or(poll, |d| d.min(poll)),
+        (None, false) => finish(),
+    };
+    Some((until, true))
+}
+
+/// Waits, holding no lock, until `until` (ns since boot), or until another
+/// core offers work (`cores::offer`), or a device poll did something. With
+/// `poll` (the idle duty's, while no other core runs a thread, so none
+/// polls the devices after its syscalls) it polls them meanwhile, as
+/// nothing else can change anything before then; else it sleeps.
 fn wait(until: u64, poll: bool) {
     if cores::has_duty() {
         cores::duty_waits_until(until);
     }
     mmu::park();
     let seen = cores::work();
-    cores::unlock();
     if poll {
-        let polled = loop {
-            if cores::work() != seen || clock::uptime_ns() >= until {
-                break false;
-            }
+        while cores::work() == seen && clock::uptime_ns() < until {
             if cores::try_lock() {
-                if subsystem::poll_devices() {
-                    break true;
-                }
+                let polled = subsystem::poll_devices();
                 cores::unlock();
+                if polled {
+                    return;
+                }
             }
             hint::spin_loop();
-        };
-        if polled {
-            return;
         }
     } else {
         while cores::work() == seen && clock::uptime_ns() < until {
             cores::sleep_until(until, seen);
         }
     }
-    cores::lock();
 }
 
 /// Nothing can happen any more. With no thread left, every process has
 /// exited (or waits for a start that can't come), and the kernel exits
-/// with its exit code. Otherwise threads are blocked for good.
+/// with its exit code. Otherwise threads are blocked for good. Under the
+/// kernel lock.
 fn finish() -> ! {
-    let t = threads();
-    if t.slots.iter().all(|s| s.state == State::Free) {
+    let all_free = {
+        let _sched = SCHED.guard();
+        threads().slots.iter().all(|s| s.state == State::Free)
+    };
+    if all_free {
         if let Some(status) = goals::final_status() {
             crate::exit(status);
         }
@@ -1004,9 +1103,16 @@ fn finish() -> ! {
 }
 
 fn deadlock() -> ! {
-    let t = threads();
     klog!("DEADLOCK: every thread is blocked and none has a timeout");
-    for s in t.slots.iter().filter(|s| s.state == State::Blocked) {
+    for i in 0..MAX_THREADS {
+        // A copy: reporting it reads its process, not under `SCHED`.
+        let s = {
+            let _sched = SCHED.guard();
+            threads().slots[i]
+        };
+        if s.state != State::Blocked {
+            continue;
+        }
         let w = s.wait.unwrap();
         let name = nr::name(w.nr).unwrap_or("?");
         process::switch_process(s.process);
@@ -1020,6 +1126,38 @@ fn deadlock() -> ! {
         );
     }
     crate::exit(EXIT_DEADLOCK)
+}
+
+/// True if the calling core holds the thread table's lock.
+pub(crate) fn sched_held() -> bool {
+    SCHED.held()
+}
+
+/// The domain of the calling core's thread, whose lock its trap takes.
+pub(crate) fn current_domain() -> Domain {
+    let _sched = SCHED.guard();
+    let t = threads();
+    process::domain_of(t.slots[t.current()].process)
+}
+
+/// The calling core runs thread `next`, which `pick` chose: it takes its
+/// domain's lock (`domain::enter`). False if its process ended meanwhile
+/// (from another core): the core lets go of it and picks again.
+fn take(next: usize) -> bool {
+    let d = {
+        let _sched = SCHED.guard();
+        process::domain_of(threads().slots[next].process)
+    };
+    domain::enter(d);
+    let _sched = SCHED.guard();
+    let s = &mut threads().slots[next];
+    if s.state != State::Free && process::domain_of(s.process) == d {
+        return true;
+    }
+    s.on = NOT_ON;
+    drop(_sched);
+    domain::leave();
+    false
 }
 
 fn read_tpidr() -> u64 {

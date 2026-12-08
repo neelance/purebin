@@ -6,7 +6,7 @@ use core::{fmt, ptr, slice, str};
 use crate::cores::{self, MAX_CORES};
 use crate::process::{Addr, Label};
 use crate::simd::FpState;
-use crate::{exit, irq, klog, mmu, process, simd, subsystem, syscall, thread};
+use crate::{domain, exit, irq, klog, mmu, process, simd, syscall, thread};
 
 /// Exit codes for faults in the program, mirroring a shell's 128 + signal.
 pub const EXIT_SIGILL: u32 = 128 + 4;
@@ -325,11 +325,10 @@ extern "C" fn __purebin_trap(kind: u64, frame: &mut TrapFrame) {
         asm!("mrs {}, far_el1", out(reg) far, options(nomem, nostack));
     }
     if kind != 4 {
-        cores::lock();
-        // A program's thread may change what a subsystem waits for on any
-        // trap (its exit's hooks give a run its result), also while the
-        // idle duty's work is cut on another core.
-        subsystem::changed();
+        // Its domain's lock: the kernel lock for the default domain. A
+        // handler that needs the kernel lock as well takes it
+        // (`syscall::dispatch`).
+        domain::enter(thread::current_domain());
     }
     match kind {
         // Its process ended meanwhile, by another core: on to another
@@ -366,7 +365,7 @@ extern "C" fn __purebin_trap(kind: u64, frame: &mut TrapFrame) {
     // Waiting for the kernel lock may have taken the timer's interrupt
     // (`irq::drain`): armed again for every way back to the program.
     thread::arm_timer();
-    cores::unlock();
+    domain::leave();
 }
 
 /// Instruction or data abort from EL0 because the page isn't mapped.

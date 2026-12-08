@@ -20,9 +20,9 @@ To write a kernel for a program, read `README.md` first.
     `ExitCode`, `walk`, `step`, `Evaluator`.
   - `purebin-machine`: the machine processes run on; its crate docs hold
     the project's goal and principles. Start from `Kernel` (what `setup`
-    configures), `cores` (the kernel lock), `domain` (a process started
-    by kernel code and its descendants, with ids of their own: each
-    execution's), `Program`, `Process` (`process::load`: the ELF and
+    configures), `cores` (the locks and their order), `domain` (a
+    process started by kernel code and its descendants, with ids and a
+    lock of their own: each execution's), `lock`, `Program`, `Process` (`process::load`: the ELF and
     dynamic loaders), `Subsystem`, `syscall` (dispatch, `syscalls!`, stop
     reports), `args` (`handler!`), `exit_code` (`Job`), `goals` (the idle
     loop), `thread`, `mmu`, `trap`, `signal`, `bytes`, and `record`
@@ -177,10 +177,15 @@ decide a change:
   code runs with interrupts masked and is never preempted (`irq`,
   `thread`).
 - The kernel uses every core QEMU gives it (xtask: `-smp` = the host's
-  cores), but runs on one at a time: every trap takes the kernel lock
-  (`cores` module docs). An address space runs on one core at a time, so
-  a process's threads take turns; one idle core has the idle duty
-  (devices, `Subsystem::idle`, the decision in `thread::pick`).
+  cores). A trap takes its thread's domain's lock; page faults and the
+  handlers on `local_list.rs` run under it alone, any other handler takes
+  the kernel lock too (`cores` module docs: the locks and their order).
+  A handler goes on that list only if it touches nothing but the calling
+  process; one with a path that needs more calls `ctx.kernel_lock()?`
+  first. An address space runs on one core at a time, so a process's
+  threads take turns; one idle core has the idle duty (devices,
+  `Subsystem::idle`, the decision in `thread::pick`), under the kernel
+  lock.
 - While no thread can run, the subsystems act (`Subsystem::idle`; the
   graph's evaluator steps there, `purebin_run::graph`). `thread::pick` is
   the one place that decides to go on, exit, report a deadlock or stop

@@ -16,7 +16,7 @@ use crate::subsystem::subsystems;
 pub(crate) fn check_goals() {
     let k = get();
     assert!(
-        k.processes.len == 0 || k.jobs.len > 0,
+        k.processes.len() == 0 || k.jobs.len() > 0,
         "no goal: say what to compute, e.g. k.exit_code(p) for a process's exit status"
     );
 }

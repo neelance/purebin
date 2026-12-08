@@ -4,7 +4,7 @@
 
 use core::arch::{asm, global_asm};
 
-use crate::{Kernel, cores, goals, irq, kernel, mmu, thread, trap};
+use crate::{Kernel, cores, domain, goals, irq, kernel, mmu, thread, trap};
 
 global_asm!(
     r#"
@@ -113,8 +113,9 @@ extern "C" fn __purebin_kmain() -> ! {
     // become goals, whose evaluator starts what they need.
     goals::begin();
     start_cores();
-    let frame = thread::first_runnable();
     cores::unlock();
+    let frame = thread::first_runnable();
+    domain::leave();
     trap::enter_user(frame)
 }
 
@@ -151,8 +152,7 @@ extern "C" fn __purebin_secondary_main(_core: usize) -> ! {
     trap::init_core();
     mmu::init_core();
     irq::init_core();
-    cores::lock_at_start();
     let frame = thread::first_runnable();
-    cores::unlock();
+    domain::leave();
     trap::enter_user(frame)
 }

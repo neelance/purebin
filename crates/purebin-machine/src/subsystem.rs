@@ -6,16 +6,16 @@ use core::{fmt, slice};
 
 use crate::kernel::get;
 use crate::process::{Process, processes};
-use crate::{Bytes, clock};
+use crate::{Bytes, clock, cores};
 
 /// The subsystems whose hooks a process's start and end reach: the ones
 /// made for it ([`Program::spawn`]), then the registered ones.
 pub(crate) fn hooks(p: &Process) -> impl Iterator<Item = &'static dyn Subsystem> {
-    let own: &[&'static dyn Subsystem] = match p.try_state() {
+    let own: &[&'static dyn Subsystem] = match p.state_unless_borrowed() {
         // SAFETY: an image's table changes only while it's set up, never
         // while its hooks run.
         Some(s) if !s.image.is_null() => unsafe {
-            slice::from_raw_parts((*s.image).own.as_slice().as_ptr(), (*s.image).own.len)
+            slice::from_raw_parts((*s.image).own.as_slice().as_ptr(), (*s.image).own.len())
         },
         _ => &[],
     };
@@ -110,16 +110,17 @@ pub(crate) fn poll_devices() -> bool {
     let woke = subsystems().fold(false, |woke, s| s.poll() | woke);
     if woke {
         changed();
-        crate::cores::event();
+        cores::event();
     }
     woke
 }
 
 /// How many times something may have changed what a subsystem waits for,
-/// from outside the subsystems' idle work: a device poll did something, a
-/// thread was picked to run, or a program's thread trapped (on any core). A subsystem whose idle work is cut in slices
-/// (the graph's evaluator) knows from it whether what it saw before the
-/// cut still holds.
+/// from outside the subsystems' idle work: a device poll did something, or
+/// a program's thread took the kernel lock in a trap (on any core; what a
+/// subsystem sees changes only under it, `domain`). A subsystem whose idle
+/// work is cut in slices (the graph's evaluator) knows from it whether
+/// what it saw before the cut still holds.
 pub fn changes() -> u64 {
     CHANGES.load(Ordering::Relaxed)
 }
@@ -139,10 +140,18 @@ const BUSY_POLL_NS: u64 = 1_000_000;
 /// Polls devices if they weren't for [`BUSY_POLL_NS`]. Called after every
 /// syscall, so a program that polls in a loop (a socket that is always
 /// writable) doesn't keep its own packets out.
+/// Devices are the kernel lock's: a trap without it polls them only if
+/// it's free, else they wait for the next trap or the idle duty.
 pub(crate) fn poll_devices_if_due() {
     let now = clock::uptime_ns();
-    if now >= LAST_DEVICE_POLL.load(Ordering::Relaxed) + BUSY_POLL_NS {
+    if now < LAST_DEVICE_POLL.load(Ordering::Relaxed) + BUSY_POLL_NS {
+        return;
+    }
+    if cores::held() {
         poll_devices();
+    } else if cores::try_lock() {
+        poll_devices();
+        cores::unlock();
     }
 }
 
@@ -164,7 +173,7 @@ pub(crate) fn all_subsystems() -> impl Iterator<Item = &'static dyn Subsystem> {
                 // SAFETY: a process's image, once set (not null), lives as
                 // long as the process (images are kept in the program's
                 // pool, never freed).
-                .map_or(0, |s| unsafe { (*s.image).own.len }),
+                .map_or(0, |s| unsafe { (*s.image).own.len() }),
         )
     }))
 }

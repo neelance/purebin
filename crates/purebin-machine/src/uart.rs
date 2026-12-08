@@ -7,9 +7,15 @@
 use core::fmt::{self, Write};
 use core::ptr::{read_volatile, write_volatile};
 
+use crate::lock::Lock;
+
 const FR_OFFSET: usize = 0x18; // flag register
 const FR_BUSY: u32 = 1 << 3; // still transmitting
 const FR_TXFF: u32 = 1 << 5; // transmit FIFO full
+
+/// Held while bytes go out, so a core's write isn't interleaved with
+/// another's. Taken by nothing else while held (a leaf).
+static OUT: Lock = Lock::new();
 
 #[derive(Clone, Copy)]
 pub struct Uart {
@@ -31,8 +37,10 @@ impl Uart {
         }
     }
 
-    /// Writes raw bytes (no newline translation).
+    /// Writes raw bytes (no newline translation), not interleaved with
+    /// another core's.
     pub fn write_bytes(self, bytes: &[u8]) {
+        let _out = OUT.guard();
         for &b in bytes {
             self.putc(b);
         }
@@ -51,6 +59,7 @@ struct Console;
 
 impl Write for Console {
     fn write_str(&mut self, s: &str) -> fmt::Result {
+        let _out = OUT.guard();
         for b in s.bytes() {
             if b == b'\n' {
                 STDOUT.putc(b'\r');

@@ -11,12 +11,15 @@ use core::marker::PhantomData;
 use core::mem::ManuallyDrop;
 use core::ops::{Deref, DerefMut};
 use core::ptr::addr_of_mut;
+use core::sync::atomic::Ordering::{Acquire, Relaxed, Release};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize};
 use core::{fmt, mem, ptr};
 
 use crate::cores::{self, MAX_CORES};
 use crate::domain::{self, Domain};
 use crate::goals::at_idle;
 use crate::kernel::{alloc_frames, get};
+use crate::lock::Lock;
 use crate::program::{Image, Program};
 use crate::subsystem::{hooks, set_up};
 use crate::syscall::{HandlerFn, registered};
@@ -31,32 +34,42 @@ pub use load::{
 pub(crate) use load::{Modules, load_program};
 
 /// A value behind a borrow flag. [`StateRef`] gives exclusive access; a
-/// second borrow at once panics, or with `try_borrow` gives `None`.
+/// second borrow at once panics, or with `try_borrow` gives `None`. The
+/// value is also behind a lock (a process's domain's, or the kernel lock),
+/// which the borrow holds or the caller does: the flag catches what the
+/// lock doesn't, a second borrow on the same core.
 pub(crate) struct Guarded<T> {
     pub(crate) value: UnsafeCell<T>,
-    pub(crate) in_use: Cell<bool>,
+    pub(crate) in_use: AtomicBool,
 }
 
 impl<T> Guarded<T> {
+    /// Borrows the value, holding `lock` (taken by the caller) until the
+    /// borrow ends.
     #[track_caller]
-    pub(crate) fn borrow(&self, what: &str) -> StateRef<'_, T> {
-        if self.in_use.replace(true) {
+    pub(crate) fn borrow(&self, what: &str, lock: Option<&'static Lock>) -> StateRef<'_, T> {
+        if self.in_use.swap(true, Acquire) {
             panic!("{what} was borrowed twice at once (kernel bug)");
         }
         StateRef {
             in_use: &self.in_use,
             value: self.value.get(),
+            lock,
             _borrow: PhantomData,
         }
     }
 
-    pub(crate) fn try_borrow(&self) -> Option<StateRef<'_, T>> {
-        if self.in_use.replace(true) {
+    pub(crate) fn try_borrow(&self, lock: Option<&'static Lock>) -> Option<StateRef<'_, T>> {
+        if self.in_use.swap(true, Acquire) {
+            if let Some(l) = lock {
+                l.unlock();
+            }
             return None;
         }
         Some(StateRef {
             in_use: &self.in_use,
             value: self.value.get(),
+            lock,
             _borrow: PhantomData,
         })
     }
@@ -115,6 +128,14 @@ impl Ended {
 /// are such processes.
 pub struct Process {
     pub(crate) program: Cell<&'static Program>,
+    /// What the scheduler and reports read on any core, without its
+    /// state's lock. Set while no thread of it runs: its slot in the
+    /// process list, its pid, its domain, its address space
+    /// ([`mmu::new_space`], `usize::MAX`: none).
+    index: AtomicUsize,
+    pid: AtomicU64,
+    domain: AtomicU32,
+    space: AtomicUsize,
     pub(crate) state: Guarded<ProcessState>,
 }
 
@@ -123,21 +144,24 @@ pub struct Process {
 /// one exists, another `state()` of the same one panics: two `&mut` to the
 /// same state at once would be undefined behavior, even on one core.
 pub struct StateRef<'a, T: ?Sized> {
-    pub(crate) in_use: &'a Cell<bool>,
-    pub(crate) value: *mut T,
+    in_use: &'a AtomicBool,
+    value: *mut T,
+    /// Let go of when the borrow ends.
+    lock: Option<&'static Lock>,
     _borrow: PhantomData<&'a mut T>,
 }
 
 impl<'a, T: ?Sized> StateRef<'a, T> {
     /// Narrows the borrow to a part of the state (still exclusive).
     pub fn map<U: ?Sized>(self, f: impl FnOnce(&mut T) -> &mut U) -> StateRef<'a, U> {
-        let in_use = self.in_use;
+        let (in_use, lock) = (self.in_use, self.lock);
         // SAFETY: `self` is the only access to the state while it lives.
         let value = f(unsafe { &mut *self.value }) as *mut U;
-        mem::forget(self); // the flag stays set for the new borrow
+        mem::forget(self); // the flag and the lock stay for the new borrow
         StateRef {
             in_use,
             value,
+            lock,
             _borrow: PhantomData,
         }
     }
@@ -160,12 +184,16 @@ impl<T: ?Sized> DerefMut for StateRef<'_, T> {
 
 impl<T: ?Sized> Drop for StateRef<'_, T> {
     fn drop(&mut self) {
-        self.in_use.set(false);
+        self.in_use.store(false, Release);
+        if let Some(l) = self.lock {
+            l.unlock();
+        }
     }
 }
 
-// SAFETY: the kernel lock: the kernel never runs concurrently with itself; the
-// state's guard (`state()`) catches two uses at once.
+// SAFETY: its state is behind its domain's lock (`state()`), its ids are
+// atomics, and `program` changes only with its image (`exec`, a reuse),
+// while no thread of it runs.
 unsafe impl Sync for Process {}
 
 /// Strings a process owns, copied for it at run time: a spawn's or an
@@ -228,13 +256,6 @@ pub(crate) struct ProcessState {
     pub(crate) shares_space: bool,
     /// Facts about the loaded program, valid once it runs.
     pub(crate) process: ProcessInfo,
-    /// Position in the kernel's process list.
-    pub(crate) index: usize,
-    /// Also its main thread's id, in its domain.
-    pub(crate) pid: u64,
-    pub(crate) domain: Domain,
-    /// Its address space ([`mmu::new_space`](crate::mmu::new_space)).
-    pub(crate) space: usize,
     pub(crate) life: Life,
     /// Code mapped from files, for reports ([`process::Addr`](crate::process::Addr)).
     pub(crate) modules: Modules,
@@ -271,10 +292,6 @@ impl ProcessState {
             addr_of_mut!((*s).envp).write(None);
             addr_of_mut!((*s).shares_space).write(false);
             addr_of_mut!((*s).process).write(ProcessInfo::EMPTY);
-            addr_of_mut!((*s).index).write(0);
-            addr_of_mut!((*s).pid).write(0);
-            addr_of_mut!((*s).domain).write(Domain::DEFAULT);
-            addr_of_mut!((*s).space).write(usize::MAX); // none until it launches
             addr_of_mut!((*s).life).write(Life::Running); // a process made at run time runs at once
             Modules::init(addr_of_mut!((*s).modules));
             addr_of_mut!((*s).cwd).write(&[]);
@@ -286,15 +303,42 @@ impl Process {
     /// The process's state, exclusively while the guard lives. Keep it
     /// short: taking it again before the guard is dropped (e.g. by calling
     /// something that needs the state) panics.
+    /// It takes its domain's lock meanwhile (`domain::lock_state`).
     #[track_caller]
     pub(crate) fn state(&self) -> StateRef<'_, ProcessState> {
-        self.state.borrow("a process's state")
+        let lock = domain::lock_state(self.domain());
+        self.state.borrow("a process's state", lock)
     }
 
-    /// Like [`state`](Self::state), but `None` instead of a panic if the
-    /// state is in use: for reports, which may run inside a panic.
+    /// Like [`state`](Self::state), but `None` instead of a panic or a wait
+    /// if the state is in use: for reports, which may run inside a panic.
     pub(crate) fn try_state(&self) -> Option<StateRef<'_, ProcessState>> {
-        self.state.try_borrow()
+        let lock = domain::try_lock_state(self.domain())?;
+        self.state.try_borrow(lock)
+    }
+
+    /// Like [`state`](Self::state), but `None` if this core borrowed it
+    /// already (a hook of its own end).
+    pub(crate) fn state_unless_borrowed(&self) -> Option<StateRef<'_, ProcessState>> {
+        let lock = domain::lock_state(self.domain());
+        self.state.try_borrow(lock)
+    }
+
+    /// Sets the ids of a process made or reused, before it runs.
+    pub(crate) fn set_ids(&self, index: usize, pid: u64, domain: Domain) {
+        self.index.store(index, Release);
+        self.pid.store(pid, Release);
+        self.domain.store(domain.0, Release);
+    }
+
+    /// Its address space (`usize::MAX`: none).
+    pub(crate) fn space(&self) -> usize {
+        self.space.load(Acquire)
+    }
+
+    /// Sets its address space, while no thread of it runs.
+    pub(crate) fn set_space(&self, space: usize) {
+        self.space.store(space, Release);
     }
 
     /// The program it was made from: its binary, name and default
@@ -329,7 +373,7 @@ impl Process {
         assert!(nr <= nr::MAX, "syscall number {nr} out of range");
         let (index, old) = {
             let mut s = self.state();
-            (s.index, s.image().syscalls[nr].map(|r| r.name))
+            (self.index(), s.image().syscalls[nr].map(|r| r.name))
         };
         if let Some(old) = old {
             panic!(
@@ -347,14 +391,14 @@ impl Process {
     /// Makes unknown syscalls return `-ENOSYS`, logged, instead of stopping
     /// the kernel. Set on its program, for every process of it.
     pub fn permissive(&self) -> &Self {
-        self.program.get().state().permissive = true;
+        self.program.get().counts.permissive.store(true, Relaxed);
         self
     }
 
     /// Names its program in reports, for every process of it, e.g. `npm`
     /// for `node .../npm-cli.js`. Default: `argv[0]`'s file name.
     pub fn named(&self, name: &'static str) -> &Self {
-        self.program.get().state().name = name;
+        self.program.get().name.set(name);
         self
     }
 
@@ -404,17 +448,17 @@ impl Process {
     /// thread (tid `pid`), then switches back to the caller's address
     /// space.
     pub(crate) fn launch(&'static self) {
-        let caller = try_current_process().map(|p| p.state().index);
-        let (index, pid) = {
+        let caller = try_current_process().map(|p| p.index());
+        let (index, pid) = (self.index(), self.pid());
+        if self.space() != usize::MAX {
+            mmu::free_space(self.space());
+        }
+        self.set_space(mmu::new_space());
+        {
             let mut s = self.state();
-            if s.space != usize::MAX {
-                mmu::free_space(s.space);
-            }
-            s.space = mmu::new_space();
             s.life = Life::Running;
             s.modules = Modules::new();
-            (s.index, s.pid)
-        };
+        }
         let Some(elf) = self.program().binary_for(self) else {
             self.abort("its binary isn't in its files");
             return;
@@ -448,8 +492,12 @@ impl Process {
         unsafe {
             let p = alloc_frames::<Process>("a process");
             ProcessState::init(addr_of_mut!((*p).state.value) as *mut ProcessState);
-            addr_of_mut!((*p).state.in_use).write(Cell::new(false));
+            addr_of_mut!((*p).state.in_use).write(AtomicBool::new(false));
             addr_of_mut!((*p).program).write(Cell::new(program));
+            addr_of_mut!((*p).index).write(AtomicUsize::new(0));
+            addr_of_mut!((*p).pid).write(AtomicU64::new(0));
+            addr_of_mut!((*p).domain).write(AtomicU32::new(Domain::DEFAULT.0));
+            addr_of_mut!((*p).space).write(AtomicUsize::new(usize::MAX));
             &*p
         }
     }
@@ -476,10 +524,10 @@ impl Process {
             // SAFETY: not used again: a reused process gets a new one.
             unsafe { ManuallyDrop::drop(&mut s.owned) };
             s.owned = ManuallyDrop::new(Owned::default());
-            domain::leave(s.domain);
-            let space = mem::replace(&mut s.space, usize::MAX);
-            (!mem::take(&mut s.shares_space)).then_some(space)
+            (!mem::take(&mut s.shares_space)).then_some(self.space())
         };
+        self.set_space(usize::MAX);
+        domain::released(self.domain());
         let image = mem::replace(&mut self.state().image, ptr::null_mut());
         let_go_of_image(image, self.program());
         if let Some(space) = space {
@@ -637,20 +685,17 @@ pub fn try_current_process() -> Option<&'static Process> {
     get().processes.get(current_index())
 }
 
-/// The address space of process `index`.
 /// The domain of process `index`.
 pub(crate) fn domain_of(index: usize) -> Domain {
     get()
         .processes
         .get(index)
-        .map_or(Domain::DEFAULT, |p| p.state().domain)
+        .map_or(Domain::DEFAULT, |p| p.domain())
 }
 
+/// The address space of process `index`.
 pub(crate) fn space_of(index: usize) -> usize {
-    get()
-        .processes
-        .get(index)
-        .map_or(usize::MAX, |p| p.state().space)
+    get().processes.get(index).map_or(usize::MAX, |p| p.space())
 }
 
 /// The processes (not released), in the order they were added.
@@ -670,7 +715,7 @@ pub(crate) fn programs() -> impl Iterator<Item = &'static Program> {
 
 /// True if the kernel has more than one process: reports then name them.
 pub(crate) fn several_processes() -> bool {
-    get().processes.len > 1
+    get().processes.len() > 1
 }
 
 /// Switches to process `index`: its address space, and what
@@ -679,7 +724,7 @@ pub(crate) fn switch_process(index: usize) {
     let p = get().processes.get(index).expect("no such process");
     // SAFETY: the calling core's entry; the kernel is never preempted.
     unsafe { (*ptr::addr_of_mut!(CURRENT))[cores::index()] = index };
-    mmu::switch_space(p.state().space);
+    mmu::switch_space(p.space());
 }
 
 /// `"[name] "` for report lines about process `index` when several
@@ -722,12 +767,18 @@ pub fn end_current_process(status: u32) {
     end_process(p);
 }
 
-/// Ends `p`'s run: its threads, then what subsystems hold for it.
+/// Ends `p`'s run: its threads, then what subsystems hold for it. Under
+/// the kernel lock, and its domain's throughout, so none of the domain's
+/// handlers runs meanwhile (a thread of it on another core goes on until
+/// its next trap, which then runs another).
 fn end_process(p: &'static Process) {
-    let index = p.state().index;
-    thread::end_process(index);
+    let lock = domain::lock_state(p.domain());
+    thread::end_process(p.index());
     for s in hooks(p) {
         s.process_exited(p);
+    }
+    if let Some(l) = lock {
+        l.unlock();
     }
     cores::event();
 }
@@ -773,17 +824,17 @@ impl Process {
         set_up_image: impl FnOnce(&'static Process),
         start: impl FnOnce(&'static Process),
     ) -> &'static Process {
-        let (argv, info, space, envp, cwd, domain) = {
+        let (space, domain) = (self.space(), self.domain());
+        let (argv, info, envp, cwd) = {
             let s = self.state();
-            (s.argv, s.process, s.space, s.envp, s.cwd, s.domain)
+            (s.argv, s.process, s.envp, s.cwd)
         };
         // Its own copies: the parent may exec or go while it runs.
         let (child, index, pid) = self.program().new_process(argv, domain);
-        let space = if copy { mmu::copy_space(space) } else { space };
+        child.set_space(if copy { mmu::copy_space(space) } else { space });
         {
             let mut s = child.state();
             s.process = info;
-            s.space = space;
             s.shares_space = !copy;
             if let Some(envp) = envp {
                 let (strings, list) = Strings::of(envp);
@@ -815,15 +866,12 @@ impl Process {
     /// its subsystem instances hold (descriptors) isn't in it: the caller
     /// copies that into each resumed process's image.
     pub fn snapshot(&'static self) -> Option<Snapshot> {
-        let (index, space) = {
-            let s = self.state();
-            (s.index, s.space)
-        };
+        let (index, space) = (self.index(), self.space());
         let threads = thread::save_process(index)?;
         let s = self.state();
         Some(Snapshot {
-            pid: s.pid,
-            next_id: domain::next_id(s.domain),
+            pid: self.pid(),
+            next_id: domain::next_id(self.domain()),
             program: self.program(),
             argv: s.argv.iter().map(|a| String::from(*a)).collect(),
             envp: s.envp.map(|e| e.iter().map(|a| String::from(*a)).collect()),
@@ -862,7 +910,7 @@ impl Process {
             s.owned.argv = argv_strings; // the old image's go
             s.owned.envp = envp_strings;
             if mem::take(&mut s.shares_space) {
-                s.space = usize::MAX; // the parent's: not freed
+                self.set_space(usize::MAX); // the parent's: not freed
             }
             mem::replace(&mut s.image, ptr::null_mut())
         };
@@ -879,25 +927,24 @@ impl Process {
     /// False if that isn't mapped.
     #[doc(hidden)]
     pub fn write_user_u32(&self, addr: u64, value: u32) -> bool {
-        let space = self.state().space;
-        mmu::write_user_u32(space, addr as usize, value)
+        mmu::write_user_u32(self.space(), addr as usize, value)
     }
 
     /// Its slot in the kernel's process list. A later process reuses the
     /// slot once it's released, but not its pid.
     #[doc(hidden)]
     pub fn index(&self) -> usize {
-        self.state().index
+        self.index.load(Acquire)
     }
 
     /// Its process id, in its [`domain`](Self::domain).
     pub fn pid(&self) -> u64 {
-        self.state().pid
+        self.pid.load(Acquire)
     }
 
     /// The domain it is in ([`domain`](crate::domain)).
     pub fn domain(&self) -> Domain {
-        self.state().domain
+        Domain(self.domain.load(Acquire))
     }
 
     /// Its environment: the one `execve` gave it, else its program's.
@@ -958,10 +1005,10 @@ impl Snapshot {
         let domain = domain::new(self.pid);
         let (p, index, _pid) = self.program.new_process(&argv, domain);
         domain::set_next_id(domain, self.next_id);
+        p.set_space(mmu::share_space(self.space)); // copied on write
         {
             let mut s = p.state();
             s.process = self.info;
-            s.space = mmu::share_space(self.space); // copied on write
             if let Some(envp) = &self.envp {
                 let envp: Vec<&str> = envp.iter().map(|a| a.as_str()).collect();
                 let (strings, list) = Strings::of(&envp);

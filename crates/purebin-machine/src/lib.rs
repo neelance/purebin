@@ -104,6 +104,7 @@ pub mod heap;
 pub mod irq;
 pub mod kernel;
 pub mod kernel_args;
+mod lock;
 pub mod mmu;
 pub mod nr;
 pub mod process;
@@ -154,11 +155,23 @@ pub const KERNEL_PANIC_EXIT_CODE: u32 = 101;
 /// A process killed by signal n has the status 128 + n, as a shell reports
 /// it ([`Ended`]); a fault in a program is one ([`trap::EXIT_SIGSEGV`]).
 pub fn exit(code: u32) -> ! {
-    use core::sync::atomic::{AtomicBool, Ordering};
-    static EXITING: AtomicBool = AtomicBool::new(false);
-    // Guard against a panic while printing the summary or exporting files.
-    if !EXITING.load(Ordering::Relaxed) {
-        EXITING.store(true, Ordering::Relaxed);
+    use core::sync::atomic::{AtomicUsize, Ordering};
+    /// The core that exits, plus one.
+    static EXITING: AtomicUsize = AtomicUsize::new(0);
+    let me = cores::index() + 1;
+    match EXITING.compare_exchange(0, me, Ordering::AcqRel, Ordering::Acquire) {
+        // A panic while printing the summary or exporting files: exit now.
+        Err(core) if core == me => console::exit(code),
+        // Another core exits: it powers off.
+        Err(_) => loop {
+            // SAFETY: waiting for an interrupt only.
+            unsafe { core::arch::asm!("wfi", options(nomem, nostack)) };
+        },
+        Ok(_) => {}
+    }
+    {
+        // No other core runs kernel code while the reports and hooks do.
+        domain::stop_others();
         syscall::print_summary();
         for s in subsystem::all_subsystems() {
             s.at_exit();
