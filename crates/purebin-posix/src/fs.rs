@@ -69,7 +69,7 @@ use purebin_machine::trap::Line;
 use purebin_machine::{Process, console, nr, subsystem};
 #[doc(hidden)]
 pub use ram::Ram;
-pub use reads::Reads;
+pub use reads::{ReadSet, Reads};
 pub use source::Source;
 pub use tree::{Fetch, Item, Listed, Listing, Load, Tree, TreeBuilder, TreeFs};
 pub use var::{

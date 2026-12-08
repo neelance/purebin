@@ -37,7 +37,6 @@
 
 extern crate alloc;
 
-use alloc::collections::BTreeSet;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 use core::fmt;
@@ -159,13 +158,14 @@ impl ExitCode for FirstFailure {
 
 /// Where [`walk`] puts the nodes it finds, a slice of them, indexed by
 /// address: a walk asks whether it has listed every node it meets, and a
-/// map's runs are thousands.
+/// map's runs are thousands. The scheduler walks before each step, so the
+/// index is a hash set kept between walks: no allocation once grown.
 #[derive(Default)]
-pub struct List(Vec<&'static dyn Node>, BTreeSet<usize>);
+pub struct List(Vec<&'static dyn Node>, Addresses);
 
 impl List {
     pub const fn new() -> List {
-        List(Vec::new(), BTreeSet::new())
+        List(Vec::new(), Addresses::new())
     }
     fn clear(&mut self) {
         self.0.clear();
@@ -178,7 +178,57 @@ impl List {
         self.0.len() - 1
     }
     fn contains(&self, node: &'static dyn Node) -> bool {
-        self.1.contains(&address(node))
+        self.1.contains(address(node))
+    }
+}
+
+/// A set of nodes' addresses (never 0): open addressing, linear probing,
+/// at most half full.
+#[derive(Default)]
+struct Addresses {
+    slots: Vec<usize>,
+    len: usize,
+}
+
+impl Addresses {
+    const fn new() -> Addresses {
+        Addresses {
+            slots: Vec::new(),
+            len: 0,
+        }
+    }
+    fn clear(&mut self) {
+        self.slots.fill(0);
+        self.len = 0;
+    }
+    /// Where `a` is, or the empty slot where it goes. The table isn't
+    /// empty.
+    fn slot(&self, a: usize) -> usize {
+        let mask = self.slots.len() - 1;
+        // Fibonacci hashing: addresses differ mostly in their middle bits.
+        let mut i = (a.wrapping_mul(0x9e37_79b9_7f4a_7c15_u64 as usize) >> 16) & mask;
+        while self.slots[i] != 0 && self.slots[i] != a {
+            i = (i + 1) & mask;
+        }
+        i
+    }
+    fn contains(&self, a: usize) -> bool {
+        !self.slots.is_empty() && self.slots[self.slot(a)] == a
+    }
+    fn insert(&mut self, a: usize) {
+        if (self.len + 1) * 2 > self.slots.len() {
+            let size = (self.slots.len() * 2).max(64);
+            let old = core::mem::replace(&mut self.slots, alloc::vec![0; size]);
+            for a in old.into_iter().filter(|&a| a != 0) {
+                let i = self.slot(a);
+                self.slots[i] = a;
+            }
+        }
+        let i = self.slot(a);
+        if self.slots[i] == 0 {
+            self.slots[i] = a;
+            self.len += 1;
+        }
     }
 }
 

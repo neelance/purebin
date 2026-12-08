@@ -20,19 +20,27 @@ temporary change to xtask's `-smp`; kernels use every core QEMU gives
 
 | cores | time for 200 runs | at most at once |
 |---|---|---|
-| 1 | 6.08–6.14 s | 1 |
-| 2 | 3.11–3.23 s | 2 |
-| 4 | 1.74–1.82 s | 4 |
-| 8 | 1.52–1.69 s | 8 |
-| 18 | 1.55–1.58 s | 7 |
+| 1 | 5.75–5.83 s | 1 |
+| 2 | 2.91–2.94 s | 2 |
+| 4 | 1.59–1.62 s | 4 |
+| 8 | 1.23 s | 8 |
+| 18 | 1.21–1.25 s | 8 |
 
 A run's page faults and memory, thread and clock syscalls run under its
 domain's lock, beside the other runs'. More cores stop helping at about
-8: what is left under the one kernel lock is serial. In the map's
-1.6 s, the idle duty holds it about 0.65 s (the graph's steps, which
-start each run from the snapshot and take its result), the runs'
-`exit_group` about 75 ms, and their other syscalls (files, epoll,
-writes) wait behind those.
+8, where `max_executions` caps it, and what is left under the one
+kernel lock is serial. Of the map's 1.2 s, the idle duty holds that
+lock about 0.27 s for the graph's steps:
+
+- starting runs from the snapshot: about 0.16 s, mostly copying its page
+  tables (0.5 ms a run) and taking on its read sets (0.25 ms);
+- walking the graph before each step: about 50 ms (0.1 ms a walk over
+  its 206 nodes).
+
+Checking the snapshot's reads against a run's inputs is done once for
+the map, since every run has the same input trees. The runs' `exit_group`
+takes about 75 ms, and their other syscalls (files, epoll, writes) wait
+behind these.
 
 No `expected.txt`: the output is timings, so this isn't part of
 `xtask test`.

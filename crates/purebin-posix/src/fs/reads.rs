@@ -302,15 +302,17 @@ impl Reads {
         self.identified(b""); // a named tree: its name, read or not
     }
 
-    /// Takes on what `exported`, one read set from
-    /// [`export`](Self::export), observed, as if this run had: a run
-    /// continuing a snapshot depends on what was read before it.
+    /// Takes on what `set` observed, as if this run had: a run continuing
+    /// a snapshot depends on what was read before it.
     #[doc(hidden)]
-    pub fn import(&self, exported: &[u8]) {
-        let Some(seen) = parse(exported) else { return };
+    pub fn import(&self, set: &ReadSet) {
         let mut mine = self.seen.borrow_mut();
-        for (path, was) in seen {
-            mine.entry(path).or_insert(was);
+        if mine.is_empty() {
+            mine.clone_from(&set.0);
+            return;
+        }
+        for (path, was) in &set.0 {
+            mine.entry(path.clone()).or_insert_with(|| was.clone());
         }
     }
 
@@ -340,6 +342,12 @@ impl Reads {
     #[doc(hidden)]
     pub fn export(&self) -> Vec<u8> {
         export(&self.seen.borrow())
+    }
+
+    /// The observations so far, as a set to take on or check later.
+    #[doc(hidden)]
+    pub fn read_set(&self) -> ReadSet {
+        ReadSet(self.seen.borrow().clone())
     }
 
     /// The shape of `exported`, one read set: which ways each path was
@@ -394,12 +402,29 @@ impl Reads {
     /// identity alone, so a store path's reads hold before it's fetched.
     #[doc(hidden)]
     pub fn hold_in(var: &dyn super::Var, exported: &[u8]) -> bool {
+        ReadSet::parse(exported).is_some_and(|set| set.holds_in(var))
+    }
+}
+
+/// One read set, kept for the runs that take it on ([`Reads::import`]) or
+/// check it ([`holds_in`](Self::holds_in)): a snapshot's. From
+/// [`Reads::read_set`], or [`Reads::export`]'s text read back.
+#[doc(hidden)]
+pub struct ReadSet(BTreeMap<Vec<u8>, Seen>);
+
+impl ReadSet {
+    /// `exported` read back; `None` if it's malformed.
+    pub fn parse(exported: &[u8]) -> Option<ReadSet> {
+        parse(exported).map(ReadSet)
+    }
+
+    /// As [`Reads::hold_in`].
+    pub fn holds_in(&self, var: &dyn super::Var) -> bool {
         let tree = var.tree();
         let view = tree.view();
-        parse(exported).is_some_and(|seen| {
-            seen.iter()
-                .all(|(path, was)| observe(&view, None, Some(&tree), path, was) == *was)
-        })
+        self.0
+            .iter()
+            .all(|(path, was)| observe(&view, None, Some(&tree), path, was) == *was)
     }
 }
 

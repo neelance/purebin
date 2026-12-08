@@ -15,7 +15,7 @@ use purebin_machine::subsystem::Subsystem;
 use purebin_machine::syscall::Errno;
 use purebin_machine::{Ended, Kernel, Process, Program, subsystem, syscall};
 use purebin_posix::fd::{Fds, Open, OpenFile, Stat};
-use purebin_posix::fs::{Files, Mounted, Reads, Tree, Var};
+use purebin_posix::fs::{Files, Mounted, ReadSet, Reads, Tree, Var};
 use purebin_posix::{fd, fs};
 
 use super::engine::{RunKey, engine};
@@ -351,16 +351,29 @@ impl Tool {
     }
 
     /// True if what snapshot `t` read holds in `inputs` (and in its root
-    /// and own files, as they are now).
+    /// and own files, as they are now). The answer is kept for the trees
+    /// it was found in, while their contents are here: the runs of a map
+    /// continue the snapshot on the same trees, and checking its reads
+    /// (hundreds of paths for Node) would take longer than the copy.
     fn holds(&self, t: &Taken, inputs: &[In]) -> bool {
         let mut vars: Vec<&dyn Var> = inputs.iter().map(|i| i.var()).collect();
         vars.extend(self.root_base());
         vars.extend(self.own_files().into_iter().map(|(_, v)| v));
-        vars.len() == t.reads.len()
-            && vars
-                .iter()
-                .zip(&t.reads)
-                .all(|(v, r)| Reads::hold_in(*v, r))
+        if vars.len() != t.reads.len() {
+            return false;
+        }
+        let trees: Vec<Tree> = vars.iter().map(|v| v.tree()).collect();
+        if let Some((seen, holds)) = &*t.held.borrow()
+            && seen.len() == trees.len()
+            && seen.iter().zip(&trees).all(|(a, b)| a.is(b))
+        {
+            return *holds;
+        }
+        let holds = vars.iter().zip(&t.reads).all(|(v, r)| r.holds_in(*v));
+        if trees.iter().all(Tree::is_here) {
+            *t.held.borrow_mut() = Some((trees, holds));
+        }
+        holds
     }
 
     /// `w`'s execution reached the snapshot point (blocked on its first
@@ -386,7 +399,8 @@ impl Tool {
             Ok(Taken {
                 process,
                 fds,
-                reads: w.reads.iter().map(|r| r.export()).collect(),
+                reads: w.reads.iter().map(|r| r.read_set()).collect(),
+                held: RefCell::new(None),
             })
         })();
         match taken {
@@ -558,8 +572,8 @@ impl Tool {
             if snapshot_args.is_some() {
                 if let Some(t) = resume {
                     w.fds.place_copies(&t.fds);
-                    for (r, exported) in w.reads.iter().zip(&t.reads) {
-                        r.import(exported); // what was read before the snapshot
+                    for (r, set) in w.reads.iter().zip(&t.reads) {
+                        r.import(set); // what was read before the snapshot
                     }
                 }
                 let entry = Rc::new(Entry {
@@ -665,7 +679,10 @@ pub(super) struct Worker {
 struct Taken {
     process: Snapshot,
     fds: Vec<(usize, Rc<Open>, bool)>,
-    reads: Vec<Vec<u8>>,
+    reads: Vec<ReadSet>,
+    /// The trees its reads were last checked in, all here, and whether
+    /// they held ([`Tool::holds`]).
+    held: RefCell<Option<(Vec<Tree>, bool)>>,
 }
 
 /// Descriptor 3 of a snapshotting tool's execution ([`Tool::snapshot`]):
