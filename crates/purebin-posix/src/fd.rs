@@ -142,7 +142,8 @@ pub trait OpenFile: Any {
         None
     }
     /// True if only its process's domain reaches it: a program's own
-    /// eventfd, epoll instance or pipe, or its stdio. A local handler
+    /// eventfd, epoll instance or pipe, its stdio, or a tree's file opened
+    /// with its bytes. A local handler
     /// (`purebin_machine`'s `local_list.rs`) then uses it under the
     /// domain's lock alone; [`Fds::get`] asks for the kernel lock for any
     /// other file, which kernel code or other domains may share (a tree's

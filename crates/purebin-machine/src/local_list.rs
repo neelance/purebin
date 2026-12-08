@@ -21,6 +21,8 @@
     m!(purebin_posix::fd, Fds, read),
     m!(purebin_posix::fd, Fds, write),
     m!(purebin_posix::fd, Fds, readv),
+    m!(purebin_posix::fd, Fds, pread64),
+    m!(purebin_posix::fd, Fds, lseek),
     m!(purebin_posix::fd, Fds, writev),
     m!(purebin_posix::fd, Fds, close),
     m!(purebin_posix::fd, Fds, fstat),

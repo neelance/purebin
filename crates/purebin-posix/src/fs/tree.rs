@@ -1333,6 +1333,15 @@ impl FileSystem for TreeFs {
         if access.write {
             return Err(Errno::EROFS);
         }
+        // A file whose bytes are here needs nothing else of the tree.
+        if let Entry::File(f) = self.0.entry(node)
+            && let Some(bytes) = f.here()
+        {
+            return Ok(Rc::new(HereFile {
+                bytes,
+                stat: self.0.stat_node(node),
+            }));
+        }
         Ok(Rc::new(TreeFile {
             view: self.0.clone(),
             node,
@@ -1385,6 +1394,32 @@ impl FileSystem for TreeFs {
 struct TreeFile {
     view: Rc<View>,
     node: usize,
+}
+
+/// An open file of a tree whose bytes were here when it was opened: just
+/// them, which any core may hold ([`Bytes`]), so local handlers read it
+/// ([`OpenFile::local`]).
+struct HereFile {
+    bytes: Bytes,
+    stat: Stat,
+}
+
+impl OpenFile for HereFile {
+    fn read(&self, buf: &mut [u8], off: usize) -> Result<usize, Errno> {
+        Ok(copy_at(self.bytes.as_slice(), off, buf))
+    }
+    fn seekable(&self) -> bool {
+        true
+    }
+    fn stat(&self) -> Stat {
+        self.stat
+    }
+    fn contents(&self) -> Option<Bytes> {
+        Some(self.bytes.clone())
+    }
+    fn local(&self) -> bool {
+        true
+    }
 }
 
 impl OpenFile for TreeFile {
