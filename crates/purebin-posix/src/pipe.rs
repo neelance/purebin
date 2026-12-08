@@ -236,6 +236,9 @@ impl OpenFile for ReadEnd {
             self.1,
         )))
     }
+    fn local(&self) -> bool {
+        true
+    }
 }
 
 impl OpenFile for WriteEnd {
@@ -253,5 +256,8 @@ impl OpenFile for WriteEnd {
             copies.of(&self.0, || self.0.copy()),
             self.1,
         )))
+    }
+    fn local(&self) -> bool {
+        true
     }
 }

@@ -527,9 +527,16 @@ impl Process {
             (!mem::take(&mut s.shares_space)).then_some(self.space())
         };
         self.set_space(usize::MAX);
-        domain::released(self.domain());
+        // Its instances let go under its domain's lock: the domain's other
+        // processes may share their files and run local handlers on them
+        // meanwhile (`purebin_posix::fd::OpenFile::local`).
+        let lock = domain::lock_state(self.domain());
         let image = mem::replace(&mut self.state().image, ptr::null_mut());
         let_go_of_image(image, self.program());
+        if let Some(l) = lock {
+            l.unlock();
+        }
+        domain::released(self.domain());
         if let Some(space) = space {
             mmu::free_space(space);
         }

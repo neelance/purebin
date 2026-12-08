@@ -12,8 +12,9 @@
 //!    its own: subsystems and devices, the graph, files and trees, the
 //!    programs, and the processes of the default domain. The idle duty
 //!    does its work under it.
-//! 2. A domain's lock (`domain`): its processes' state, taken by each
-//!    trap of their threads ([`domain::enter`](crate::domain)). Under the
+//! 2. A domain's lock (`domain`): its processes' state and descriptor
+//!    tables, taken by each trap of their threads
+//!    ([`domain::enter`](crate::domain)). Under the
 //!    kernel lock, code may take any domain's (a process's `state()` does);
 //!    without it, only its own thread's.
 //! 3. The thread table's (`thread`): threads, waits and wakes.
@@ -23,7 +24,7 @@
 //! So a trap takes its thread's domain lock, which for the default domain
 //! is the kernel lock. Page faults and the handlers on `local_list.rs`
 //! touch only the calling process (its state, its memory, its futex
-//! waits) and run under that lock alone, while other domains' threads do
+//! waits) and its domain's own open files, and run under that lock alone, while other domains' threads do
 //! the same on other cores. Any other handler takes the kernel lock as
 //! well before it runs, letting go of the domain's while it waits for it
 //! (`domain::upgrade`), and so does a trap that delivers a signal (it may

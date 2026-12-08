@@ -169,9 +169,12 @@ pub mod handlers {
                 return Err(Errno::EINVAL);
             }
             let list = ep.interests.borrow().clone();
+            // The watched files first, before anything changes: one a local
+            // handler can't use has it run again with the kernel lock.
+            let files = list.iter().map(|i| open_or_closed(this.fds.get(i.fd))).collect::<Result<Vec<_>, _>>()?;
             let generation = fd::readiness_generation();
             let mut n = 0;
-            for i in &list {
+            for (i, file) in list.iter().zip(&files) {
                 if n == maxevents as usize {
                     break;
                 }
@@ -179,7 +182,7 @@ pub mod handlers {
                 if i.disabled || i.events & EPOLLET != 0 && i.reported == Some(generation) {
                     continue;
                 }
-                let now = this.fds.get(i.fd).ok().and_then(|f| f.file.readiness()).unwrap_or(0);
+                let now = file.as_ref().and_then(|f| f.file.readiness()).unwrap_or(0);
                 let ready = now & (i.events | EPOLLERR | EPOLLHUP);
                 if ready != 0 {
                     events.add(n).write(ctx, EpollEvent { events: ready, pad: 0, data: i.data })?;
@@ -194,7 +197,7 @@ pub mod handlers {
                 return Ok(n as u64);
             }
             let deadline = (timeout_ms > 0).then(|| uptime_ns() + timeout_ms as u64 * 1_000_000);
-            let host = list.iter().any(|i| this.fds.get(i.fd).is_ok_and(|f| f.file.readied_by_host()));
+            let host = files.iter().flatten().any(|f| f.file.readied_by_host());
             block_until_ready(ctx, deadline, host);
             Ok(0)
         }
@@ -299,6 +302,16 @@ pub mod handlers {
     }
 }
 
+/// A watched descriptor's open file, `None` if it was closed (not
+/// reported). Other errors (the kernel lock needed) stay.
+fn open_or_closed(r: Result<Rc<Open>, Errno>) -> Result<Option<Rc<Open>>, Errno> {
+    match r {
+        Ok(f) => Ok(Some(f)),
+        Err(Errno::EBADF) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 /// `revents` for a closed descriptor.
 const POLLNVAL: u32 = 0x20;
 
@@ -342,6 +355,10 @@ impl OpenFile for EventFd {
         Some(EPOLLOUT | if self.count.get() > 0 { EPOLLIN } else { 0 })
     }
 
+    fn local(&self) -> bool {
+        true
+    }
+
     fn copied(self: Rc<Self>, _: &mut Copies) -> Option<Rc<dyn OpenFile>> {
         Some(Rc::new(EventFd {
             count: self.count.clone(),
@@ -378,6 +395,10 @@ impl OpenFile for Epoll {
     /// Never ready: nothing here watches an epoll instance.
     fn readiness(&self) -> Option<u32> {
         Some(0)
+    }
+
+    fn local(&self) -> bool {
+        true
     }
 
     /// Watches the same descriptor numbers, which are the copy's.

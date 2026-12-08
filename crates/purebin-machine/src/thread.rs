@@ -131,6 +131,11 @@ struct Thread {
     /// slot's frame is newer than the trap frame: a wake may have changed
     /// it.
     frame_saved: bool,
+    /// A wake that came while it blocked in the syscall its core runs, before
+    /// [`save_blocked`]: its registers are still that core's trap frame,
+    /// which [`save_blocked`] changes then. (A domain's local handler may
+    /// wake another domain's thread, as an eventfd write does.)
+    early_wake: Option<Wait>,
     /// Signals raised for it and not yet delivered ([`interrupt`]), and
     /// those blocked while a handler runs. Bit `n - 1` is signal `n`.
     pending: u64,
@@ -164,6 +169,7 @@ const EMPTY: Thread = Thread {
     wait: None,
     restart_deadline: None,
     frame_saved: false,
+    early_wake: None,
     pending: 0,
     blocked: 0,
     on: NOT_ON,
@@ -616,15 +622,10 @@ fn resume(s: &mut Thread, timed_out: bool) {
     s.state = State::Runnable;
     if timed_out {
         // x0 already holds what the handler returned.
+    } else if s.on != NOT_ON && !s.frame_saved {
+        s.early_wake = Some(w);
     } else {
-        match w.on_wake {
-            OnWake::Return(v) => s.frame.x[0] = v,
-            OnWake::Restart => {
-                s.frame.x[0] = w.x0;
-                s.frame.pc -= 4; // back to the SVC
-                s.restart_deadline = Some(w.deadline);
-            }
-        }
+        woken(&mut s.frame, &mut s.restart_deadline, w);
     }
     if syscall::TRACE {
         let name = nr::name(w.nr).unwrap_or("?");
@@ -697,6 +698,19 @@ pub(crate) fn end_process(process: usize) {
     t.core().reschedule = true;
 }
 
+/// What a wake does to the registers of a thread blocked in a syscall: the
+/// syscall's result, or the syscall again.
+fn woken(frame: &mut TrapFrame, restart_deadline: &mut Option<Option<u64>>, w: Wait) {
+    match w.on_wake {
+        OnWake::Return(v) => frame.x[0] = v,
+        OnWake::Restart => {
+            frame.x[0] = w.x0;
+            frame.pc -= 4; // back to the SVC
+            *restart_deadline = Some(w.deadline);
+        }
+    }
+}
+
 /// Called after every syscall handler. A restarted syscall that didn't
 /// block again is done, so its saved deadline no longer applies.
 pub(crate) fn syscall_done() {
@@ -711,14 +725,17 @@ pub(crate) fn syscall_done() {
 /// comes before [`schedule_if_needed`] (a packet that readies its
 /// descriptor) changes them there (`resume`: restart or return value), and
 /// the change isn't overwritten.
-pub(crate) fn save_blocked(frame: &TrapFrame) {
+pub(crate) fn save_blocked(frame: &mut TrapFrame) {
     let _sched = SCHED.guard();
     let t = threads();
     let cur = t.current();
-    if t.slots[cur].state != State::Blocked {
+    let s = &mut t.slots[cur];
+    if let Some(w) = s.early_wake.take() {
+        woken(frame, &mut s.restart_deadline, w);
+    }
+    if s.state != State::Blocked {
         return;
     }
-    let s = &mut t.slots[cur];
     s.frame = *frame;
     simd::save_program(&mut s.fp);
     s.tpidr = read_tpidr();

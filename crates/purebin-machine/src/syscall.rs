@@ -243,11 +243,18 @@ impl Ctx<'_> {
     /// ctx.kernel_lock()?;
     /// ```
     pub fn kernel_lock(&self) -> Result<(), Errno> {
-        if cores::held() {
-            Ok(())
-        } else {
-            Err(Errno::NEEDS_KERNEL_LOCK)
-        }
+        kernel_lock()
+    }
+}
+
+/// [`Ctx::kernel_lock`] for code a handler calls that has no `Ctx`
+/// (`purebin_posix::fd::Fds::get`, for a file a local handler can't use).
+/// Outside a trap the caller holds the kernel lock: `Ok`.
+pub fn kernel_lock() -> Result<(), Errno> {
+    if cores::held() {
+        Ok(())
+    } else {
+        Err(Errno::NEEDS_KERNEL_LOCK)
     }
 }
 

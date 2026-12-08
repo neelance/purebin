@@ -24,20 +24,23 @@ temporary change to xtask's `-smp`; kernels use every core QEMU gives
 | 2 | 2.88–2.91 s | 2–3 |
 | 4 | 1.48–1.50 s | 4 |
 | 8 | 0.83–0.85 s | 8 |
-| 18 | 0.68–0.75 s | 16 |
+| 18 | 0.61–0.62 s | 16 |
 
 A run's page faults and memory, thread and clock syscalls run under its
-domain's lock, beside the other runs'; a fault takes no other lock but
+domain's lock, beside the other runs', and so do its syscalls on its own
+eventfds, epoll instances and stdio (`OpenFile::local`); a fault takes no other lock but
 rarely memory's (each core keeps frames of its own). So up to 8 at
 once, a run takes about 31 ms, as alone: 200 runs of 31 ms, 8 at a
 time, is 0.78 s.
 
-At 16 at once a run takes about 48 ms, and the map isn't twice as fast:
-the one kernel lock is held about 0.46 s of the map's 0.68 s, and the
-runs' syscalls that take it (`close`, `epoll_pwait`, `read`, `write`,
-`openat`, `fstat`) wait for it about 2.5 s in all. The idle duty holds
-it about 0.27 s for the graph's steps, in calls of up to 0.5 ms before
-it lets a waiting core go first:
+At 16 at once the map isn't twice as fast: the runs' syscalls that
+take the one kernel lock wait for it about 1.8 s in all: `read` of
+descriptor 3 and of the input files (0.45 s), a thread's `exit`
+(0.36 s), `openat` (0.18 s), `close` of input files, `exit_group`,
+`mkdirat`, the page's `write` and `statx`; the harness's own processes
+(the cache proxy) wait 0.33 s. The idle duty holds it about 0.26 s for
+the graph's steps, in calls of up to 0.5 ms before it lets a waiting
+core go first:
 
 - starting runs from the snapshot: mostly taking on its read sets
   (0.25 ms a run). Its page tables are shared, not copied

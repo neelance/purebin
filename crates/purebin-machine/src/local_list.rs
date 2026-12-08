@@ -2,7 +2,8 @@
 // kernel lock (`syscall::LOCAL`): `f!` a plain handler's path, `m!` a
 // bound handler's module, type and method (its closure, in the module's
 // `handlers`). Each touches only the calling process's state and memory,
-// the thread table (futex waits) and the clocks. A handler with a path
+// its domain's own open files (`purebin_posix::fd::OpenFile::local`), the
+// thread table (futex and readiness waits) and the clocks. A handler with a path
 // that needs more asks for the kernel lock there (`Ctx::kernel_lock`).
 // Included by `syscall.rs` (the names `core::any::type_name` gives) and
 // by `crates/purebin-all` (which checks that every path names a handler).
@@ -15,6 +16,19 @@
     f!(purebin_posix::mem::mremap_copy),
     m!(purebin_posix::fd, Fds, mmap),
     f!(purebin_posix::ignore),
+    // Descriptors: a domain's own files (`OpenFile::local`); `Fds::get`
+    // asks for the kernel lock for any other.
+    m!(purebin_posix::fd, Fds, read),
+    m!(purebin_posix::fd, Fds, write),
+    m!(purebin_posix::fd, Fds, readv),
+    m!(purebin_posix::fd, Fds, writev),
+    m!(purebin_posix::fd, Fds, close),
+    m!(purebin_posix::fd, Fds, fstat),
+    m!(purebin_posix::fd, Fds, fcntl),
+    m!(purebin_posix::poll, Poll, eventfd2),
+    m!(purebin_posix::poll, Poll, epoll_create1),
+    m!(purebin_posix::poll, Poll, epoll_ctl),
+    m!(purebin_posix::poll, Poll, epoll_pwait),
     f!(purebin_posix::unavailable),
     // Threads.
     f!(purebin_posix::thread::futex),

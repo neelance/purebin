@@ -40,7 +40,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 use purebin_machine::args::{FdNum, UserPtr};
 use purebin_machine::subsystem::Subsystem;
-use purebin_machine::syscall::{Ctx, Errno};
+use purebin_machine::syscall::{self, Ctx, Errno};
 use purebin_machine::thread::OnWake;
 use purebin_machine::{
     Bytes, Process, SysResult, console, handler, mmu, process, subsystem, thread, uart,
@@ -140,6 +140,17 @@ pub trait OpenFile: Any {
     /// write.
     fn contents(&self) -> Option<Bytes> {
         None
+    }
+    /// True if only its process's domain reaches it: a program's own
+    /// eventfd, epoll instance or pipe, or its stdio. A local handler
+    /// (`purebin_machine`'s `local_list.rs`) then uses it under the
+    /// domain's lock alone; [`Fds::get`] asks for the kernel lock for any
+    /// other file, which kernel code or other domains may share (a tree's
+    /// files, sockets, a run's output). Its methods touch nothing outside
+    /// it but the thread table, or ask for the kernel lock themselves
+    /// ([`Ctx::kernel_lock`]), as stdout's `write` does. Default: false.
+    fn local(&self) -> bool {
+        false
     }
 }
 
@@ -585,14 +596,20 @@ impl Fds {
         self.entry(fd).map(|e| e.file)
     }
 
+    /// Its entry, if open. Without the kernel lock (a local handler) only
+    /// a [`local`](OpenFile::local) file's: for another, the error that has
+    /// the handler run again with it.
     fn entry(&self, fd: u64) -> Result<Entry, Errno> {
         self.check();
-        self.table
-            .borrow()
+        let t = self.table.borrow();
+        let e = t
             .get(fd as usize)
-            .cloned()
-            .flatten()
-            .ok_or(Errno::EBADF)
+            .and_then(|e| e.as_ref())
+            .ok_or(Errno::EBADF)?;
+        if !e.file.file.local() {
+            syscall::kernel_lock()?;
+        }
+        Ok(e.clone())
     }
 
     /// Puts `file` at the lowest free descriptor number, like Linux.
@@ -616,7 +633,7 @@ impl Fds {
 
     /// Closes `fd`. The open file goes away with its last descriptor.
     pub fn remove(&self, fd: u64) -> Result<(), Errno> {
-        self.check();
+        self.entry(fd)?; // open, and usable here
         let old = self
             .table
             .borrow_mut()
@@ -1290,13 +1307,17 @@ impl OpenFile for Stdin {
     fn readiness(&self) -> Option<u32> {
         Some(EPOLLIN)
     }
+    fn local(&self) -> bool {
+        true
+    }
 }
 
 /// fd 1: the UART (QEMU stdout).
 struct Stdout(Rc<Terminal>);
 
 impl OpenFile for Stdout {
-    fn write(&self, _ctx: &mut Ctx<'_>, buf: &[u8], _off: usize) -> Result<usize, Errno> {
+    fn write(&self, ctx: &mut Ctx<'_>, buf: &[u8], _off: usize) -> Result<usize, Errno> {
+        ctx.kernel_lock()?; // the echo is kernel code's
         uart::write_bytes(buf);
         self.0.wrote(buf);
         Ok(buf.len())
@@ -1307,13 +1328,17 @@ impl OpenFile for Stdout {
     fn readiness(&self) -> Option<u32> {
         Some(EPOLLOUT)
     }
+    fn local(&self) -> bool {
+        true
+    }
 }
 
 /// fd 2: the second UART (QEMU stderr).
 struct Stderr(Rc<Terminal>);
 
 impl OpenFile for Stderr {
-    fn write(&self, _ctx: &mut Ctx<'_>, buf: &[u8], _off: usize) -> Result<usize, Errno> {
+    fn write(&self, ctx: &mut Ctx<'_>, buf: &[u8], _off: usize) -> Result<usize, Errno> {
+        ctx.kernel_lock()?; // the echo is kernel code's
         console::write_stderr(buf);
         self.0.wrote(buf);
         Ok(buf.len())
@@ -1323,5 +1348,8 @@ impl OpenFile for Stderr {
     }
     fn readiness(&self) -> Option<u32> {
         Some(EPOLLOUT)
+    }
+    fn local(&self) -> bool {
+        true
     }
 }
