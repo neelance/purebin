@@ -379,3 +379,25 @@ fn a_change_between_slices_asks_every_node_again() {
     assert_eq!(e.step_for(1, &|| false), Some(Step::Waits));
     assert_eq!(*l.borrow(), ["a", "b", "c", "a", "b", "c"]);
 }
+
+#[test]
+fn a_goal_made_between_slices_is_walked_into_the_round() {
+    let l = log();
+    let [a, b, c] = ["a", "b", "c"].map(|n| {
+        let t = node(n, l, &[]);
+        t.answer.set(Step::Waits);
+        t
+    });
+    let e: Evaluator = Evaluator::new();
+    e.goal(a);
+    e.goal(b);
+    let always = || true;
+    assert_eq!(e.step_for(0, &always), None); // a
+    // Without a new goal the round goes on over its walk; with one, the
+    // goals are walked again and every node is asked.
+    e.goal(c);
+    assert_eq!(e.step_for(0, &always), None); // b
+    assert_eq!(e.step_for(0, &always), None); // c
+    assert_eq!(e.step_for(0, &always), Some(Step::Waits)); // a, again
+    assert_eq!(*l.borrow(), ["a", "b", "c", "a"]);
+}

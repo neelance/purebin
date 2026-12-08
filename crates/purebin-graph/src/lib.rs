@@ -383,8 +383,10 @@ pub struct Evaluator {
 struct Round {
     at: usize,
     left: usize,
-    /// The list's length and the count of changes when it was cut.
+    /// The list's length, the number of goals it was walked from, and the
+    /// count of changes when it was cut.
     len: usize,
+    goals: usize,
     changes: u64,
     moved: bool,
     outside: bool,
@@ -430,6 +432,16 @@ impl Evaluator {
         r
     }
 
+    /// Calls `f` with the list the last walk made, without walking again,
+    /// in a pass of its own.
+    fn with_listed<R>(&self, f: impl FnOnce(&[&'static dyn Node]) -> R) -> R {
+        let _pass = Pass::begin();
+        let list = self.needed.take();
+        let r = f(&list);
+        self.needed.set(list);
+        r
+    }
+
     /// One [`step`] over what the goals need. A step that moved nothing
     /// sets [`waits_outside`](Evaluator::waits_outside).
     pub fn step(&self) -> Step {
@@ -441,67 +453,95 @@ impl Evaluator {
     /// from there. So the kernel can poll devices while a step over a big
     /// graph takes long. The step is a round over the needed list, and it
     /// ends as [`step`] does: at the first node that moved, or once it has
-    /// asked every node. `changes` counts what may have changed readiness
-    /// from outside the graph (a thread ran, a device answered). When it
-    /// isn't what it was at the cut (or the list's length isn't), the round
-    /// goes on from there to ask every node again, so a step says that
-    /// nothing moved only if no node could move after it was asked.
+    /// asked every node. A round cut short goes on over the list its walk
+    /// made (as one step's would), unless goals were added meanwhile, so
+    /// the walk isn't repeated at each call. `changes` counts what may have
+    /// changed readiness from outside the graph (a thread ran, a device
+    /// answered). When it isn't what it was at the cut, the round goes on
+    /// from there to ask every node again, so a step says that nothing
+    /// moved only if no node could move after it was asked.
     pub fn step_for(&self, changes: u64, out_of_time: &dyn Fn() -> bool) -> Option<Step> {
-        let step = self.with_needed(|needed| {
-            let len = needed.len();
-            let mut r = match self.round.take() {
-                Some(r) if r.len == len && r.changes == changes => r,
-                Some(r) if len > 0 => Round {
-                    at: r.at % len,
-                    left: len,
-                    len,
-                    changes,
-                    moved: r.moved,
-                    outside: false,
-                },
-                _ => Round {
-                    at: 0,
-                    left: len,
-                    len,
-                    changes,
-                    moved: false,
-                    outside: false,
-                },
-            };
-            while r.left > 0 {
-                let node = needed[r.at];
-                r.at = (r.at + 1) % len;
-                r.left -= 1;
-                if !node.ready() && inputs_ready(node) {
-                    Pass::advanced();
-                    let step = node.advance();
-                    Pass::advanced();
-                    match step {
-                        Step::Moved => return Some(Step::Moved),
-                        Step::MovedQuietly | Step::Settled => r.moved = true,
-                        Step::Waits => {}
-                        Step::WaitsOutside => r.outside = true,
-                    }
-                }
-                if r.left > 0 && out_of_time() {
-                    self.round.set(Some(r));
-                    return None;
-                }
+        let goals = self.goals.borrow().len();
+        let cut = self.round.take();
+        let listed = || {
+            let list = self.needed.take();
+            let len = list.len();
+            self.needed.set(list);
+            len
+        };
+        let step = match cut {
+            Some(r) if r.goals == goals && r.len == listed() => {
+                self.with_listed(|needed| self.ask(needed, cut, goals, changes, out_of_time))
             }
-            Some(if r.moved {
-                Step::Moved
-            } else if r.outside {
-                Step::WaitsOutside
-            } else {
-                Step::Waits
-            })
-        });
+            _ => self.with_needed(|needed| self.ask(needed, cut, goals, changes, out_of_time)),
+        };
         if let Some(step) = step
             && step != Step::Moved
         {
             self.waits_outside.set(step == Step::WaitsOutside);
         }
         step
+    }
+
+    /// The round of [`step_for`](Self::step_for) over `needed`: the one cut
+    /// short, if any, else a new one.
+    fn ask(
+        &self,
+        needed: &[&'static dyn Node],
+        cut: Option<Round>,
+        goals: usize,
+        changes: u64,
+        out_of_time: &dyn Fn() -> bool,
+    ) -> Option<Step> {
+        let len = needed.len();
+        let mut r = match cut {
+            Some(r) if r.len == len && r.goals == goals && r.changes == changes => r,
+            Some(r) if len > 0 => Round {
+                at: r.at % len,
+                left: len,
+                len,
+                goals,
+                changes,
+                moved: r.moved,
+                outside: false,
+            },
+            _ => Round {
+                at: 0,
+                left: len,
+                len,
+                goals,
+                changes,
+                moved: false,
+                outside: false,
+            },
+        };
+        while r.left > 0 {
+            let node = needed[r.at];
+            r.at = (r.at + 1) % len;
+            r.left -= 1;
+            if !node.ready() && inputs_ready(node) {
+                Pass::advanced();
+                let step = node.advance();
+                Pass::advanced();
+                match step {
+                    Step::Moved => return Some(Step::Moved),
+                    Step::MovedQuietly | Step::Settled => r.moved = true,
+                    Step::Waits => {}
+                    Step::WaitsOutside => r.outside = true,
+                }
+            }
+            if r.left > 0 && out_of_time() {
+                self.round.set(Some(r));
+                return None;
+            }
+        }
+        Some(if r.moved {
+            Step::Moved
+        } else if r.outside {
+            Step::WaitsOutside
+        } else {
+            Step::Waits
+        })
     }
 
     /// True if, in the last step that moved nothing, a needed node waited

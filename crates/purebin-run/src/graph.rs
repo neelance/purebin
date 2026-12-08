@@ -32,11 +32,14 @@ impl Subsystem for Graph {
     /// cut after [`SLICE_NS`] and goes on at the next call
     /// ([`Evaluator::step_for`]), so the kernel polls its devices meanwhile.
     fn idle(&self) -> bool {
-        let start = clock::uptime_ns();
-        let (until, yield_after) = (start + SLICE_NS, start + YIELD_NS);
+        // From the first node asked: the walk before it isn't cut.
+        let first = Cell::new(None);
         let step = self.0.step_for(subsystem::changes(), &|| {
             let now = clock::uptime_ns();
-            now >= until || (now >= yield_after && cores::contended())
+            let start = first.get().unwrap_or(now);
+            first.set(Some(start));
+            let since = now - start;
+            since >= SLICE_NS || (since >= YIELD_NS && cores::contended())
         });
         !matches!(step, Some(Step::Waits | Step::WaitsOutside))
     }
