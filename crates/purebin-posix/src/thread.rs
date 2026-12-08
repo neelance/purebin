@@ -141,7 +141,10 @@ handler! {
     /// word is zeroed and futex-woken. The last thread to exit ends the
     /// program with its status. `exit_group` is
     /// [`purebin_posix::process::exit`](crate::process::exit).
-    pub fn exit_thread(_ctx, status: i32) -> SysResult {
+    pub fn exit_thread(ctx, status: i32) -> SysResult {
+        if thread::is_last() {
+            ctx.kernel_lock()?; // the process ends: its subsystems' hooks
+        }
         thread::exit_current((status & 0xff) as u32);
         Ok(0)
     }

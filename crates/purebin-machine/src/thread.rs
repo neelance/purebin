@@ -654,6 +654,20 @@ fn resume(s: &mut Thread, timed_out: bool) {
     }
 }
 
+/// True if the running thread is its process's only one left: its exit
+/// ([`exit_current`]) ends the process. That can't change before the
+/// thread's trap ends, since its domain's traps take turns.
+pub fn is_last() -> bool {
+    let _sched = SCHED.guard();
+    let t = threads();
+    let cur = t.current();
+    let process = t.slots[cur].process;
+    !t.slots
+        .iter()
+        .enumerate()
+        .any(|(i, s)| i != cur && s.state != State::Free && s.process == process)
+}
+
 /// The running thread exits (`exit`, not `exit_group`). Its clear-child-tid
 /// word is zeroed and futex-woken. When it was its process's last thread,
 /// the process ends with `status`.

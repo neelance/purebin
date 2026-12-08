@@ -32,6 +32,7 @@
     f!(purebin_posix::unavailable),
     // Threads.
     f!(purebin_posix::thread::futex),
+    f!(purebin_posix::thread::exit_thread),
     f!(purebin_posix::thread::gettid),
     f!(purebin_posix::thread::sched_yield),
     f!(purebin_posix::thread::set_robust_list),
