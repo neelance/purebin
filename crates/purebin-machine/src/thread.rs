@@ -1000,14 +1000,20 @@ fn idle_duty(
     if elsewhere {
         static SEEN: AtomicU64 = AtomicU64::new(u64::MAX);
         static LAST: AtomicU64 = AtomicU64::new(0);
+        // It started something: the next look comes at once.
+        static AGAIN: AtomicBool = AtomicBool::new(false);
         let events = cores::events();
-        if events != SEEN.load(Relaxed) || now >= LAST.load(Relaxed) + IDLE_PAUSE_NS {
+        if events != SEEN.load(Relaxed)
+            || AGAIN.swap(false, Relaxed)
+            || now >= LAST.load(Relaxed) + IDLE_PAUSE_NS
+        {
             SEEN.store(events, Relaxed);
             LAST.store(now, Relaxed);
             let work = cores::work();
             subsystem::poll_devices();
             goals::idle();
             if cores::work() != work {
+                AGAIN.store(true, Relaxed);
                 return None; // it started something: maybe more
             }
         }

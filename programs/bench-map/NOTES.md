@@ -20,29 +20,34 @@ temporary change to xtask's `-smp`; kernels use every core QEMU gives
 
 | cores | time for 200 runs | at most at once |
 |---|---|---|
-| 1 | 5.71–5.77 s | 1 |
-| 2 | 2.81–2.85 s | 2 |
-| 4 | 1.62–1.72 s | 4 |
-| 8 | 1.14–1.19 s | 8 |
-| 18 | 1.18–1.21 s | 8 |
+| 1 | 5.49–5.61 s | 1 |
+| 2 | 2.93–3.08 s | 2 |
+| 4 | 1.50–1.57 s | 4 |
+| 8 | 0.85–0.90 s | 8 |
+| 18 | 0.88–0.90 s | 8 |
 
 A run's page faults and memory, thread and clock syscalls run under its
-domain's lock, beside the other runs'. More cores stop helping at about
-8, where `max_executions` caps it, and what is left under the one
-kernel lock is serial. Of the map's 1.2 s, the idle duty holds that
-lock about 0.2 s for the graph's steps:
+domain's lock, beside the other runs'; a fault takes no other lock but
+rarely memory's (each core keeps frames of its own). So a run takes
+about 31 ms with 8 at once, as alone, and more cores stop helping at 8,
+where `max_executions` caps it: 200 runs of 31 ms, 8 at a time, is
+0.78 s.
 
-- starting runs from the snapshot: about 70 ms, mostly taking on its
-  read sets (0.25 ms a run). Its page tables are shared, not copied
+The rest is the one kernel lock. The idle duty holds it about 0.3 s of
+the map's 0.9 s for the graph's steps, in calls of up to 0.5 ms before
+it lets a waiting core go first:
+
+- starting runs from the snapshot: mostly taking on its read sets
+  (0.25 ms a run). Its page tables are shared, not copied
   (`mmu::share_space`): each run copies the 40 or so it writes under
   later, under its own domain's lock;
-- walking the graph before each step: about 50 ms (0.1 ms a walk over
-  its 206 nodes).
+- walking the graph before each step: 0.1 ms a walk over its 206
+  nodes.
 
 Checking the snapshot's reads against a run's inputs is done once for
-the map, since every run has the same input trees. The runs' `exit_group`
-takes about 75 ms, and their other syscalls (files, epoll, writes) wait
-behind these.
+the map, since every run has the same input trees. The runs'
+`exit_group` holds it about 75 ms, and their other syscalls (files,
+epoll, writes) wait behind these.
 
 No `expected.txt`: the output is timings, so this isn't part of
 `xtask test`.
