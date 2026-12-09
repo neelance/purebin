@@ -754,6 +754,67 @@ impl Tree {
         self.at_bytes(path.as_bytes())
     }
 
+    /// The identity of the tree at `path` (bytes) if that tree is named:
+    /// as `self.at_bytes(path)`'s, without making it. Through an overlay
+    /// that makes a tree per layer with the path, thousands for a map's
+    /// outputs; this goes down one layer at each, the one that supplies
+    /// the path, as read tracking asks at every lookup.
+    pub(super) fn named_at(&self, path: &[u8]) -> Option<String> {
+        let path = Path::parse(path).unwrap_or_else(|_| panic!("tree: path too long"));
+        let p = path.as_bytes();
+        let named = match &self.id {
+            Id::Named(n) if p.is_empty() => Some(alloc::format!("name:{}", n.name)),
+            _ if p.is_empty() => None,
+            // As `at_bytes`: what comes later is unnamed.
+            _ if self.later.is_some()
+                && !matches!(&self.id, Id::Overlay(o) if !o.upper.pending()) =>
+            {
+                None
+            }
+            Id::Merkle => None,
+            Id::Named(n) => Some(alloc::format!(
+                "name:{}/{}",
+                n.name,
+                String::from_utf8_lossy(p)
+            )),
+            Id::Overlay(o) => {
+                let mut cur = o.upper.root();
+                for name in components(p) {
+                    cur = match cur {
+                        Some(Entry::Dir(d)) => d.get(&name),
+                        Some(_) => return None, // hidden by a file or link above
+                        None => break,
+                    };
+                }
+                match cur {
+                    None => o.lower.named_at(p),
+                    // Both layers' directories, overlaid: unnamed, unless an
+                    // empty one over a directory is the lower one itself
+                    // (`Tree::overlaid`).
+                    Some(Entry::Dir(d))
+                        if matches!(o.upper.id, Id::Merkle)
+                            && Entry::Dir(d.clone()).hash() == Tree::empty().hash() =>
+                    {
+                        let at = self.at_bytes(p);
+                        at.name().is_some().then(|| at.identity())
+                    }
+                    Some(Entry::Dir(_)) => None,
+                    Some(_) => o.upper.named_at(p),
+                }
+            }
+        };
+        debug_assert_eq!(
+            named,
+            {
+                let at = self.at_bytes(p);
+                at.name().is_some().then(|| at.identity())
+            },
+            "tree: named_at differs from at_bytes at {}",
+            String::from_utf8_lossy(p)
+        );
+        named
+    }
+
     /// [`at`](Self::at), for a path of bytes.
     pub(super) fn at_bytes(&self, path: &[u8]) -> Tree {
         let path = Path::parse(path).unwrap_or_else(|_| panic!("tree: path too long"));

@@ -213,7 +213,7 @@ impl Reads {
         let Some(tree) = self.shows.map(|s| s.tree()).filter(|t| !t.by_contents()) else {
             return false;
         };
-        let Some(id) = named_at(&tree, path) else {
+        let Some(id) = tree.named_at(path) else {
             return false;
         };
         self.note(path, id, |s| &mut s.id);
@@ -520,13 +520,6 @@ fn identity_digest(tree: &Tree) -> [u8; 32] {
     sha256(tree.identity().as_bytes())
 }
 
-/// The identity of the tree at `path` of `tree`, if it's named. For an
-/// overlay, if the tree supplying `path` is.
-fn named_at(tree: &Tree, path: &[u8]) -> Option<String> {
-    let at = tree.at_bytes(path);
-    at.name().is_some().then(|| at.identity())
-}
-
 /// `path` as `fs`, a view of `tree` if there is one, has it now, in the
 /// ways `was` observed it; by the tree's identity if it was observed so.
 /// `lasting` is `fs` itself if it lives for the run: then its files
@@ -542,7 +535,7 @@ fn observe(
         return Seen {
             id: tree
                 .filter(|t| !t.by_contents())
-                .and_then(|t| named_at(t, path)),
+                .and_then(|t| t.named_at(path)),
             ..Seen::default()
         };
     }
