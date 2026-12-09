@@ -501,6 +501,7 @@ impl Tool {
             last: RefCell::new(Execution::new(ExecutionState::Waiting, None)),
             read: RefCell::new(alloc::vec![None; inputs.len()]),
             started_with: RefCell::default(),
+            started_ms: Cell::new(0),
         }));
         let _ = run.me.set(run);
         self.runs.borrow_mut().insert(id, run);
@@ -767,6 +768,13 @@ impl Worker {
         let label = run.label();
         let ended = process.ended().expect("an exited execution");
         let terminal = run.last.borrow().terminal.clone();
+        let ms = crate::now_ms() - run.started_ms.get();
+        purebin_machine::klog!(
+            "tool {}: `{label}` ended ({ended:?}) after {}.{} s",
+            self.tool.name,
+            ms / 1000,
+            ms % 1000 / 100
+        );
         let (status, state) = match ended {
             Ended::Exited(status) => (status, ExecutionState::Exited(status)),
             Ended::Killed(signal) => (128 + signal, ExecutionState::Exited(128 + signal)),

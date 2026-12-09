@@ -208,6 +208,8 @@ pub struct Run {
     /// The inputs' hashes when the current (or last) execution started:
     /// its [`identity`](Run::identity) while it runs.
     started_with: RefCell<Vec<[u8; 32]>>,
+    /// When its current (or last) execution started (ms since boot).
+    started_ms: Cell<u64>,
 }
 
 impl Run {
@@ -562,6 +564,7 @@ impl Run {
         let mut started = None;
         let mut start = || {
             purebin_machine::klog!("tool {}: running `{label}`", self.tool.name);
+            self.started_ms.set(now_ms());
             let me = *self.me.get().expect("a run knows itself");
             *self.started_with.borrow_mut() = self.hashes();
             for i in inputs {
