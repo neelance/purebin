@@ -314,6 +314,8 @@ const KIND_NAMES: [&str; 16] = [
 
 const EC_SVC64: u64 = 0x15;
 
+/// Every exception: a program's synchronous exception or interrupt goes on
+/// to [`program_trap`], anything else is fatal ([`fatal_trap`]).
 #[unsafe(no_mangle)]
 extern "C" fn __purebin_trap(kind: u64, frame: &mut TrapFrame) {
     let esr: u64;
@@ -324,12 +326,39 @@ extern "C" fn __purebin_trap(kind: u64, frame: &mut TrapFrame) {
         asm!("mrs {}, esr_el1", out(reg) esr, options(nomem, nostack));
         asm!("mrs {}, far_el1", out(reg) far, options(nomem, nostack));
     }
-    if kind != 4 {
-        // Its domain's lock: the kernel lock for the default domain. A
-        // handler that needs the kernel lock as well takes it
-        // (`syscall::dispatch`).
-        domain::enter(thread::current_domain());
+    match kind {
+        8 | 9 => program_trap(kind, esr, far, frame),
+        _ => fatal_trap(kind, esr, far, frame),
     }
+}
+
+/// An exception taken in the kernel, or one a program can't cause but
+/// did (FIQ, SError, AArch32): reported, then the kernel exits. It takes
+/// no lock: the core may hold any (a fault in kernel code), and waiting
+/// for one it holds would hang instead of reporting.
+fn fatal_trap(kind: u64, esr: u64, far: u64, frame: &mut TrapFrame) -> ! {
+    if kind == 4 {
+        // The frame's sp is the program's (SP_EL0): report the kernel's.
+        let mut f = *frame;
+        // SAFETY: the vectors' kernel-fault path stored the kernel's sp
+        // in `__purebin_fault_sp` before calling here.
+        f.sp = unsafe { (&raw const __purebin_fault_sp[cores::index()]).read_volatile() };
+        report_fault("KERNEL FAULT", esr, far, &f);
+    } else {
+        klog!(
+            "unexpected exception: {} (esr {esr:#x})",
+            KIND_NAMES[kind as usize & 15]
+        );
+    }
+    exit(crate::KERNEL_PANIC_EXIT_CODE)
+}
+
+/// A program's synchronous exception (8: a syscall, a fault) or interrupt
+/// (9), under its domain's lock: the kernel lock for the default domain.
+/// A handler that needs the kernel lock as well takes it
+/// (`syscall::dispatch`).
+fn program_trap(kind: u64, esr: u64, far: u64, frame: &mut TrapFrame) {
+    domain::enter(thread::current_domain());
     let mut fault = false;
     match kind {
         // Its process ended meanwhile, by another core: on to another
@@ -345,23 +374,7 @@ extern "C" fn __purebin_trap(kind: u64, frame: &mut TrapFrame) {
             exit(code)
         }
         // An interrupt while a program ran (the kernel runs with them masked).
-        9 => irq::handle(frame),
-        4 => {
-            // The frame's sp is the program's (SP_EL0): report the kernel's.
-            let mut f = *frame;
-            // SAFETY: the vectors' kernel-fault path stored the kernel's sp
-            // in `__purebin_fault_sp` before calling here.
-            f.sp = unsafe { (&raw const __purebin_fault_sp[cores::index()]).read_volatile() };
-            report_fault("KERNEL FAULT", esr, far, &f);
-            exit(crate::KERNEL_PANIC_EXIT_CODE)
-        }
-        _ => {
-            klog!(
-                "unexpected exception: {} (esr {esr:#x})",
-                KIND_NAMES[kind as usize & 15]
-            );
-            exit(crate::KERNEL_PANIC_EXIT_CODE)
-        }
+        _ => irq::handle(frame),
     }
     // Waiting for the kernel lock may have taken the timer's interrupt
     // (`irq::drain`): armed again for every way back to the program, but
