@@ -1,3 +1,4 @@
 limited to 2: ran 4x, at most 2 at once
 limited to 4: ran 4x, at most 4 at once
+wrote in /work: 4 and 4 of 4
 exit 0

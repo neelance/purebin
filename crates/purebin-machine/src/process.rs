@@ -582,8 +582,11 @@ impl Process {
                 }
             }
             None => {
-                self.state().image = Image::alloc(true);
+                let image = Image::alloc(true);
+                self.state().image = image;
                 set_up(set_up_image, self);
+                // SAFETY: its new image, which only it has.
+                unsafe { (*image).cwd = self.cwd().into() };
             }
         }
     }

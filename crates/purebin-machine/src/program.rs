@@ -1,5 +1,6 @@
 //! [`Program`], and the images its processes let go of for the next ones.
 
+use alloc::boxed::Box;
 use core::cell::Cell;
 use core::ptr::addr_of_mut;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64};
@@ -112,6 +113,10 @@ pub(crate) struct Image {
     /// that process lets go of it. A harness program's first image isn't:
     /// its instances are the program's, also after an `execve`.
     pub(crate) pooled: bool,
+    /// The working directory its setup left its first process in
+    /// ([`Process::set_cwd`]): where a run of [`Program::spawn`] that
+    /// reuses it starts too.
+    pub(crate) cwd: Box<[u8]>,
 }
 
 impl Image {
@@ -126,6 +131,7 @@ impl Image {
             }
             addr_of_mut!((*i).own).write(Table::new());
             addr_of_mut!((*i).pooled).write(pooled);
+            addr_of_mut!((*i).cwd).write(Box::default());
         }
         i
     }
@@ -205,6 +211,9 @@ impl Program {
     ) -> &'static Process {
         let p = self.new_process(argv, domain::new(), None).0;
         p.take_image(self, set_up_image);
+        // Where its setup put it, also with an image set up before.
+        // SAFETY: its image, which only it has.
+        p.set_cwd(unsafe { &(*p.state().image).cwd });
         start(p);
         p.launch();
         p
