@@ -85,7 +85,7 @@
     r!(nr::UNAME, purebin_posix::process::uname, "Linux purebin 6.1.0-purebin #1 aarch64"),
     r!(nr::PRLIMIT64, purebin_posix::process::prlimit64, "unlimited except RLIMIT_NOFILE (fd table size) and RLIMIT_STACK; setting does nothing"),
     r!(nr::CAPGET, purebin_posix::process::capget_none, "no capabilities (all sets empty), like an ordinary user's process"),
-    r!(nr::SYSINFO, purebin_posix::process::sysinfo, "the kernel's RAM (8 GiB total, actual free), uptime, no swap, load 0"),
+    r!(nr::SYSINFO, purebin_posix::process::sysinfo, "the kernel's RAM (24 GiB total, actual free), uptime, no swap, load 0"),
     r!(nr::SET_TID_ADDRESS, purebin_posix::process::set_tid_address, "returns the thread id; the address is cleared and woken at thread exit"),
     r!(nr::SCHED_GETAFFINITY, purebin_posix::process::sched_getaffinity_one_cpu, "one CPU"),
     r!(nr::SCHED_GETPARAM, purebin_posix::process::sched_getparam_other, "priority 0 (SCHED_OTHER)"),

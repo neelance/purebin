@@ -343,7 +343,7 @@ fn qemu(
     }
     // GICv3 in both modes; emulated, QEMU would pick v2
     // (`purebin_machine::irq`).
-    cmd.args(["-machine", "virt,gic-version=3", "-m", "8G"]) // purebin_machine::mmu::RAM_SIZE
+    cmd.args(["-machine", "virt,gic-version=3", "-m", "24G"]) // purebin_machine::mmu::RAM_SIZE
         // Every core the host has: the kernel uses them all (`purebin_machine::cores`).
         .args(["-smp", &host_cores().to_string()])
         .args(["-display", "none", "-monitor", "none", "-serial", "stdio"])

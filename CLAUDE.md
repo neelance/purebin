@@ -193,7 +193,7 @@ decide a change:
 - Program memory is reached only through `Ctx::user_bytes` and
   `user_bytes_mut`, which validate and copy shared pages before a write
   (`mmu` module docs).
-- RAM is `mmu::RAM_SIZE` (8 GiB), which must match xtask's `-m 8G`.
+- RAM is `mmu::RAM_SIZE` (24 GiB), which must match xtask's `-m 24G`.
 - The kernel has one 256 KiB stack per core, with a guard page
   (`trap::TrapStack`).
   Don't build big structs on it; initialize them in place.

@@ -26,7 +26,7 @@
 //! | Virtual range               | Contents                                 |
 //! |-----------------------------|------------------------------------------|
 //! | `0x0800_0000..0x0A20_0000`  | devices (GIC, UART, ...), kernel only    |
-//! | `0x4000_0000..0x2_4000_0000`| RAM identity map (8 GiB), kernel only    |
+//! | `0x4000_0000..0x6_4000_0000`| RAM identity map (24 GiB), kernel only   |
 //! | anything else below 2^48    | free for the program (EL0 pages)         |
 
 use core::arch::asm;
@@ -46,7 +46,7 @@ pub const RAM_START: usize = 0x4000_0000;
 /// Must match `-m` in xtask's QEMU command line. Whole GiBs, below the
 /// programs' addresses (`process::PIE_BASE`). QEMU and the host give a
 /// page RAM only once it's touched, and frames freed are reused first.
-pub const RAM_SIZE: usize = 8 << 30;
+pub const RAM_SIZE: usize = 24 << 30;
 /// Kernel identity-mapped RAM (an L1 entry per GiB).
 pub const KERNEL_REGION: Range<usize> = RAM_START..RAM_START + RAM_SIZE;
 /// Device MMIO, mapped with 2 MiB blocks.
