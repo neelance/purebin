@@ -348,7 +348,7 @@ fn a_step_cut_short_goes_on_where_it_stopped() {
         e.goal(t);
     }
     // Out of time after each node: a slice asks one.
-    let always = || true;
+    let always = |_| true;
     assert_eq!(e.step_for(0, &always), None);
     assert_eq!(e.step_for(0, &always), None);
     assert_eq!(e.step_for(0, &always), Some(Step::Waits));
@@ -367,7 +367,7 @@ fn a_change_between_slices_asks_every_node_again() {
     for t in nodes {
         e.goal(t);
     }
-    let always = || true;
+    let always = |_| true;
     assert_eq!(e.step_for(0, &always), None); // a
     // A process ended: a, asked before, may move now.
     nodes[0].answer.set(Step::Moved);
@@ -376,7 +376,7 @@ fn a_change_between_slices_asks_every_node_again() {
     assert_eq!(e.step_for(1, &always), Some(Step::Moved)); // a, again
     assert_eq!(*l.borrow(), ["a", "b", "c", "a"]);
     // The next step starts a round at the first node.
-    assert_eq!(e.step_for(1, &|| false), Some(Step::Waits));
+    assert_eq!(e.step_for(1, &|_| false), Some(Step::Waits));
     assert_eq!(*l.borrow(), ["a", "b", "c", "a", "b", "c"]);
 }
 
@@ -391,7 +391,7 @@ fn a_goal_made_between_slices_is_walked_into_the_round() {
     let e: Evaluator = Evaluator::new();
     e.goal(a);
     e.goal(b);
-    let always = || true;
+    let always = |_| true;
     assert_eq!(e.step_for(0, &always), None); // a
     // Without a new goal the round goes on over its walk; with one, the
     // goals are walked again and every node is asked.
@@ -400,4 +400,25 @@ fn a_goal_made_between_slices_is_walked_into_the_round() {
     assert_eq!(e.step_for(0, &always), None); // c
     assert_eq!(e.step_for(0, &always), Some(Step::Waits)); // a, again
     assert_eq!(*l.borrow(), ["a", "b", "c", "a"]);
+}
+
+#[test]
+fn a_slice_is_told_which_nodes_moved() {
+    let l = log();
+    let [a, b, c] = ["a", "b", "c"].map(|n| node(n, l, &[]));
+    a.answer.set(Step::MovedQuietly);
+    b.answer.set(Step::Waits);
+    c.answer.set(Step::Settled);
+    let e: Evaluator = Evaluator::new();
+    for t in [a, b, c] {
+        e.goal(t);
+    }
+    // Asked after each node but the last: a moved, b didn't.
+    let told = RefCell::new(Vec::new());
+    let record = |moved| {
+        told.borrow_mut().push(moved);
+        false
+    };
+    assert_eq!(e.step_for(0, &record), Some(Step::Moved));
+    assert_eq!(*told.borrow(), [true, false]);
 }

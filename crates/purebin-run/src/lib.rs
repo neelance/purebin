@@ -724,15 +724,19 @@ impl Node for Run {
 }
 
 impl Run {
-    /// The step `advance` reports after asking the engine. Still waiting
-    /// changes nothing other nodes see (it wasn't ready and still isn't),
-    /// and a hit needs nothing new: either way the scheduler's step goes
-    /// on.
+    /// The step `advance` reports after asking the engine. Waiting, or
+    /// executing (started, or waiting for its inputs' contents and room),
+    /// changes nothing other nodes see: it wasn't ready and still isn't,
+    /// and the room its tool has left is asked anew by the next run. A hit
+    /// needs nothing new. Either way the scheduler's step goes on: one
+    /// that ended at a started execution would, with every core busy, be
+    /// taken only when an execution ends, and start just the next run of a
+    /// map, never reaching the goals after it.
     fn moved(&self) -> Step {
         match *self.state.borrow() {
-            State::Waiting(_) => Step::MovedQuietly,
+            State::Waiting(_) | State::Fetching | State::Running(_) => Step::MovedQuietly,
             State::Ended(..) => Step::Settled,
-            _ => Step::Moved,
+            State::Asking => Step::Moved,
         }
     }
 

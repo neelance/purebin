@@ -32,14 +32,21 @@ impl Subsystem for Graph {
     /// cut after [`SLICE_NS`] and goes on at the next call
     /// ([`Evaluator::step_for`]), so the kernel polls its devices meanwhile.
     fn idle(&self) -> bool {
-        // From the first node asked: the walk before it isn't cut.
+        // From the first node asked: the walk before it isn't cut. The
+        // yield to a waiting core counts from the last node that moved: a
+        // run started takes about that long, and the step goes on to start
+        // the runs after it (another goal's, beside a map's).
         let first = Cell::new(None);
-        let step = self.0.step_for(subsystem::changes(), &|| {
+        let moved = Cell::new(None);
+        let step = self.0.step_for(subsystem::changes(), &|went_on| {
             let now = clock::uptime_ns();
             let start = first.get().unwrap_or(now);
             first.set(Some(start));
-            let since = now - start;
-            since >= SLICE_NS || (since >= YIELD_NS && cores::contended())
+            if went_on {
+                moved.set(Some(now));
+            }
+            let since_move = now - moved.get().unwrap_or(start);
+            now - start >= SLICE_NS || (since_move >= YIELD_NS && cores::contended())
         });
         !matches!(step, Some(Step::Waits | Step::WaitsOutside))
     }
@@ -62,11 +69,11 @@ impl Subsystem for Graph {
 const SLICE_NS: u64 = 2_000_000;
 
 /// How long (ns) one call of the scheduler goes on, past the node it is
-/// at, before it stops for another core waiting for the kernel lock. With
-/// several programs running, one nearly always waits: stopping at once,
-/// a call would rarely get past the walk to the run it could start, and
-/// the next call comes only after the idle pause. Starting a run takes
-/// about this long.
+/// at or the last that moved, before it stops for another core waiting
+/// for the kernel lock. With several programs running, one nearly always
+/// waits: stopping at once, a call would rarely get past the walk to the
+/// run it could start, and the next call comes only after the idle pause.
+/// Starting a run takes about this long.
 const YIELD_NS: u64 = 500_000;
 
 struct Slot(Cell<Option<&'static Graph>>);

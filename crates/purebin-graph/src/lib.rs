@@ -74,9 +74,9 @@ pub enum Step {
     Moved,
     /// It moved, and nothing another node sees changed: it isn't ready,
     /// before or after, and its only new inputs are new nodes (a run asking
-    /// the action cache again while its lookup goes on). The step goes on
-    /// past it and the new nodes are walked in the next one, so the work
-    /// per move doesn't grow with the graph.
+    /// the action cache again while its lookup goes on, or starting its
+    /// execution). The step goes on past it and the new nodes are walked in
+    /// the next one, so the work per move doesn't grow with the graph.
     MovedQuietly,
     /// It moved and lists no node it didn't before (a run answered from the
     /// action cache, ready now). What the walk listed still holds, so the
@@ -445,12 +445,14 @@ impl Evaluator {
     /// One [`step`] over what the goals need. A step that moved nothing
     /// sets [`waits_outside`](Evaluator::waits_outside).
     pub fn step(&self) -> Step {
-        self.step_for(0, &|| false).unwrap()
+        self.step_for(0, &|_| false).unwrap()
     }
 
     /// [`step`](Evaluator::step) in slices: it stops after a node once
     /// `out_of_time` says so, and returns `None`; the next call goes on
-    /// from there. So the kernel can poll devices while a step over a big
+    /// from there. `out_of_time` is told whether that node moved and the
+    /// step went on past it ([`Step::MovedQuietly`], [`Step::Settled`]),
+    /// so a slice can count from the last move. So the kernel can poll devices while a step over a big
     /// graph takes long. The step is a round over the needed list, and it
     /// ends as [`step`] does: at the first node that moved, or once it has
     /// asked every node. A round cut short goes on over the list its walk
@@ -460,7 +462,7 @@ impl Evaluator {
     /// answered). When it isn't what it was at the cut, the round goes on
     /// from there to ask every node again, so a step says that nothing
     /// moved only if no node could move after it was asked.
-    pub fn step_for(&self, changes: u64, out_of_time: &dyn Fn() -> bool) -> Option<Step> {
+    pub fn step_for(&self, changes: u64, out_of_time: &dyn Fn(bool) -> bool) -> Option<Step> {
         let goals = self.goals.borrow().len();
         let cut = self.round.take();
         let listed = || {
@@ -491,7 +493,7 @@ impl Evaluator {
         cut: Option<Round>,
         goals: usize,
         changes: u64,
-        out_of_time: &dyn Fn() -> bool,
+        out_of_time: &dyn Fn(bool) -> bool,
     ) -> Option<Step> {
         let len = needed.len();
         let mut r = match cut {
@@ -519,18 +521,22 @@ impl Evaluator {
             let node = needed[r.at];
             r.at = (r.at + 1) % len;
             r.left -= 1;
+            let mut went_on = false;
             if !node.ready() && inputs_ready(node) {
                 Pass::advanced();
                 let step = node.advance();
                 Pass::advanced();
                 match step {
                     Step::Moved => return Some(Step::Moved),
-                    Step::MovedQuietly | Step::Settled => r.moved = true,
+                    Step::MovedQuietly | Step::Settled => {
+                        r.moved = true;
+                        went_on = true;
+                    }
                     Step::Waits => {}
                     Step::WaitsOutside => r.outside = true,
                 }
             }
-            if r.left > 0 && out_of_time() {
+            if r.left > 0 && out_of_time(went_on) {
                 self.round.set(Some(r));
                 return None;
             }
