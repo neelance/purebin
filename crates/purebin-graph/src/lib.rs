@@ -322,7 +322,7 @@ impl Pass {
         Pass::begin_with(None)
     }
     fn begin_with(changes: Option<u64>) -> Pass {
-        Pass::new();
+        Pass::start_new();
         PASS_DEPTH.fetch_add(1, Ordering::Relaxed);
         Pass(changes)
     }
@@ -341,8 +341,8 @@ impl Pass {
         }
         Pass::begin()
     }
-    /// A pass no node has seen.
-    fn new() {
+    /// Starts a pass no node has seen.
+    fn start_new() {
         let p = PASSES.fetch_add(1, Ordering::Relaxed) + 1;
         PASS.store(p, Ordering::Relaxed);
     }
@@ -352,7 +352,7 @@ impl Pass {
     /// begins: what was ready may not be, and the other way.
     fn advance(node: &dyn Node) -> Step {
         let (before, moves) = (PASS.load(Ordering::Relaxed), MOVES.load(Ordering::Relaxed));
-        Pass::new();
+        Pass::start_new();
         let step = node.advance();
         if matches!(step, Step::Waits | Step::WaitsOutside)
             && MOVES.load(Ordering::Relaxed) == moves
@@ -360,7 +360,7 @@ impl Pass {
             PASS.store(before, Ordering::Relaxed);
         } else {
             MOVES.fetch_add(1, Ordering::Relaxed);
-            Pass::new();
+            Pass::start_new();
         }
         step
     }
@@ -375,7 +375,7 @@ impl Drop for Pass {
             LAST[1].store(MOVES.load(Ordering::Relaxed), Ordering::Relaxed);
             LAST[2].store(changes, Ordering::Relaxed);
         }
-        Pass::new();
+        Pass::start_new();
     }
 }
 
