@@ -16,7 +16,7 @@ use core::ptr;
 use core::sync::atomic::AtomicBool;
 use core::sync::atomic::Ordering::Relaxed;
 
-use crate::cores::{self, MAX_CORES};
+use crate::cores::{self, MAX_CORES, Padded};
 use crate::thread;
 use crate::trap::TrapFrame;
 
@@ -157,7 +157,8 @@ pub fn timer_at(ns: u64) {
 
 /// Per core: the timer is as the scheduler armed it last
 /// ([`timer_kept`]).
-static KEPT: [AtomicBool; MAX_CORES] = [const { AtomicBool::new(false) }; MAX_CORES];
+static KEPT: [Padded<AtomicBool>; MAX_CORES] =
+    [const { Padded(AtomicBool::new(false)) }; MAX_CORES];
 
 /// The scheduler armed the calling core's timer (`thread::arm_timer`).
 pub(crate) fn timer_armed() {

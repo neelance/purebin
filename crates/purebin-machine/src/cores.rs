@@ -51,6 +51,20 @@ use crate::{clock, irq};
 /// Most cores the kernel uses (one bit each in [`SLEEPING`]).
 pub const MAX_CORES: usize = 64;
 
+/// A value alone in its cache line (128 bytes: Apple's, twice the usual):
+/// for what one core changes while others read or change something else.
+/// Two such things sharing a line would make every write of one cost the
+/// others a miss, how much depending on where the linker put them.
+#[repr(align(128))]
+pub(crate) struct Padded<T>(pub(crate) T);
+
+impl<T> core::ops::Deref for Padded<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
 /// The calling core's index: 0 is the boot core. Kept in `TPIDR_EL1`
 /// from boot on.
 #[inline]
@@ -73,11 +87,12 @@ pub(crate) fn set_count(n: usize) {
 }
 
 // The kernel lock: a ticket lock, so cores get it in the order they asked.
-static NEXT: AtomicU32 = AtomicU32::new(0);
-static SERVING: AtomicU32 = AtomicU32::new(0);
+static NEXT: Padded<AtomicU32> = Padded(AtomicU32::new(0));
+static SERVING: Padded<AtomicU32> = Padded(AtomicU32::new(0));
 /// The core (plus one) asleep waiting for each ticket, by ticket modulo
 /// [`MAX_CORES`]: no more tickets are out at once than there are cores.
-static WAITING: [AtomicUsize; MAX_CORES] = [const { AtomicUsize::new(0) }; MAX_CORES];
+static WAITING: [Padded<AtomicUsize>; MAX_CORES] =
+    [const { Padded(AtomicUsize::new(0)) }; MAX_CORES];
 
 /// How long (ns) a core spins for the kernel lock before it sleeps until
 /// the core before it lets go. Most holds are a syscall's, far shorter;
@@ -90,7 +105,7 @@ const SPIN_NS: u64 = 50_000;
 const LOCK_SLEEP_NS: u64 = 1_000_000;
 
 /// The core holding the kernel lock, plus one (0: none).
-static HOLDER: AtomicUsize = AtomicUsize::new(0);
+static HOLDER: Padded<AtomicUsize> = Padded(AtomicUsize::new(0));
 
 /// True if the calling core holds the kernel lock.
 pub(crate) fn held() -> bool {
@@ -134,7 +149,7 @@ fn take_ticket() {
 }
 
 /// Cores waiting for the kernel lock.
-static WANTING: AtomicUsize = AtomicUsize::new(0);
+static WANTING: Padded<AtomicUsize> = Padded(AtomicUsize::new(0));
 
 /// Takes the kernel lock if no core holds it or waits for it.
 pub(crate) fn try_lock() -> bool {
@@ -172,11 +187,11 @@ pub fn contended() -> bool {
 
 /// Counts offers of work ([`offer`]): a sleeping core goes on when it
 /// changed.
-static WORK: AtomicU64 = AtomicU64::new(0);
+static WORK: Padded<AtomicU64> = Padded(AtomicU64::new(0));
 /// The cores asleep in [`sleep_until`], a bit each.
-static SLEEPING: AtomicU64 = AtomicU64::new(0);
+static SLEEPING: Padded<AtomicU64> = Padded(AtomicU64::new(0));
 /// The core with the idle duty, plus one (0: none).
-static DUTY: AtomicUsize = AtomicUsize::new(0);
+static DUTY: Padded<AtomicUsize> = Padded(AtomicUsize::new(0));
 
 /// The count of offers so far, for [`sleep_until`].
 pub(crate) fn work() -> u64 {
@@ -230,7 +245,7 @@ pub(crate) fn take_duty() -> bool {
 /// Counts what the subsystems' idle work may act on (a process ended, a
 /// device poll woke a thread): while threads run on other cores, the idle
 /// duty does that work when it changed ([`event`]).
-static EVENTS: AtomicU64 = AtomicU64::new(0);
+static EVENTS: Padded<AtomicU64> = Padded(AtomicU64::new(0));
 
 /// The count of [`event`]s so far.
 pub(crate) fn events() -> u64 {
@@ -251,7 +266,7 @@ pub(crate) fn event() {
 }
 
 /// Until when (ns since boot) the core with the idle duty waits.
-static DUTY_UNTIL: AtomicU64 = AtomicU64::new(0);
+static DUTY_UNTIL: Padded<AtomicU64> = Padded(AtomicU64::new(0));
 
 /// The core with the idle duty waits until `until`.
 pub(crate) fn duty_waits_until(until: u64) {

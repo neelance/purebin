@@ -30,7 +30,7 @@ use core::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed, Release};
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64};
 use core::{fmt, hint};
 
-use crate::cores::{self, MAX_CORES};
+use crate::cores::{self, MAX_CORES, Padded};
 use crate::lock::Lock;
 use crate::{clock, thread};
 
@@ -60,6 +60,7 @@ pub fn current() -> Option<Domain> {
     entered()
 }
 
+#[repr(align(128))] // its lock is taken on its cores only
 struct Slot {
     /// The next process or thread id.
     next_id: AtomicU64,
@@ -181,7 +182,7 @@ pub(crate) fn try_lock_state(d: Domain) -> Option<Option<&'static Lock>> {
 
 /// The domain whose lock each core holds for its thread, plus one (0:
 /// none), from [`enter`] to [`leave`].
-static THREAD: [AtomicU32; MAX_CORES] = [const { AtomicU32::new(0) }; MAX_CORES];
+static THREAD: [Padded<AtomicU32>; MAX_CORES] = [const { Padded(AtomicU32::new(0)) }; MAX_CORES];
 
 /// The calling core's thread runs kernel code (a trap) under its
 /// domain's lock: the kernel lock for the default domain.

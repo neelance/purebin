@@ -49,7 +49,7 @@ use core::sync::atomic::Ordering::{Acquire, Relaxed, Release};
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64};
 use core::{mem, ptr, slice};
 
-use crate::cores::{self, MAX_CORES};
+use crate::cores::{self, MAX_CORES, Padded};
 use crate::domain::{self, Domain, Tid};
 use crate::lock::{Locked, LockedGuard};
 use crate::process::{Addr, Label, LabelOf, Process};
@@ -337,7 +337,7 @@ impl DerefMut for Slots {
 /// kernel lock, never before (`cores`' module docs): code holding it calls
 /// nothing that takes those (process state, subsystems, `pick`'s idle
 /// work).
-static SCHED: Locked<Threads> = Locked::new(Threads {
+static SCHED: Padded<Locked<Threads>> = Padded(Locked::new(Threads {
     slots: Slots {
         ptr: (&raw mut FIRST).cast(),
         regs: (&raw mut FIRST_REGS).cast(),
@@ -352,7 +352,7 @@ static SCHED: Locked<Threads> = Locked::new(Threads {
     }; MAX_CORES],
     seq: 0,
     offer: false,
-});
+}));
 
 /// A hold of [`SCHED`]: the thread table. Code under it passes `&mut
 /// Threads` on, never takes it again. When it ends, the threads that
@@ -389,11 +389,12 @@ impl Drop for Sched {
 /// Per core, what each trap asks of its thread, so a trap that touches
 /// only its process (a page fault) needs no [`SCHED`]: its domain (plus
 /// one; 0 before the first thread), set when the core takes a thread.
-static DOMAIN: [AtomicU32; MAX_CORES] = [const { AtomicU32::new(0) }; MAX_CORES];
+static DOMAIN: [Padded<AtomicU32>; MAX_CORES] = [const { Padded(AtomicU32::new(0)) }; MAX_CORES];
 /// Per core: its thread ended while it ran (by its process's end, on any
 /// core). Set under the thread's domain's lock, as `end_process` and
 /// `exit_current` run, and cleared when the core takes another thread.
-static GONE: [AtomicBool; MAX_CORES] = [const { AtomicBool::new(false) }; MAX_CORES];
+static GONE: [Padded<AtomicBool>; MAX_CORES] =
+    [const { Padded(AtomicBool::new(false)) }; MAX_CORES];
 
 /// The calling core runs thread `next` from now on (under `SCHED`).
 fn now_runs(t: &mut Threads, next: usize) {

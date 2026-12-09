@@ -47,7 +47,7 @@ use core::{mem, ptr};
 
 use bitmap_allocator::{BitAlloc, BitAlloc16M};
 
-use crate::cores::{self, MAX_CORES};
+use crate::cores::{self, MAX_CORES, Padded};
 use crate::lock::{Guard, Lock};
 use crate::trap;
 
@@ -91,7 +91,7 @@ const USER_PAGE: u64 = VALID | TABLE_OR_PAGE | ATTR_NORMAL | AP_EL0 | SH_INNER |
 
 static NEXT_FRAME: AtomicUsize = AtomicUsize::new(0);
 /// Each core's current address space's root (level-0) table.
-static ROOT: [AtomicUsize; MAX_CORES] = [const { AtomicUsize::new(0) }; MAX_CORES];
+static ROOT: [Padded<AtomicUsize>; MAX_CORES] = [const { Padded(AtomicUsize::new(0)) }; MAX_CORES];
 
 /// The calling core's current root table.
 fn loaded_root() -> usize {
@@ -116,7 +116,7 @@ pub const fn align_up(x: usize, a: usize) -> usize {
 
 /// The lock of the frame allocator ([`FREED`], `NEXT_FRAME`), the
 /// address spaces' table and the kernel heap (`heap`).
-pub(crate) static MEM: Lock = Lock::new();
+pub(crate) static MEM: Padded<Lock> = Padded(Lock::new());
 
 /// Set once the MMU is on ([`init`]). Before, only the boot core runs, and
 /// the exclusive accesses a lock needs aren't allowed.
@@ -253,6 +253,7 @@ const CACHE: usize = 64;
 ///
 /// Only its core changes it, through [`cache`], whose methods hold no
 /// reference into it when they return; other cores read just `len`.
+#[repr(align(128))] // a line of its own: each core writes its own
 struct Cache {
     frames: UnsafeCell<[usize; CACHE]>,
     len: AtomicUsize,
