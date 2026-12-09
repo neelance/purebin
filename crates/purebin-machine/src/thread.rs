@@ -1194,10 +1194,14 @@ fn idle_duty(
     // Unless a deadline is about to pass, subsystems may act (start a
     // process); they are asked again every IDLE_POLL_NS. They're asked at
     // least that often also when deadlines keep coming soon: a program
-    // with a short timer in a loop would starve them.
+    // with a short timer in a loop would starve them. Not again before
+    // then if they found nothing and no event came since: a thread that
+    // waits a moment for the host (a file, at every open) would otherwise
+    // set off a step over the whole graph, under the kernel lock its next
+    // syscall needs.
     static LAST_IDLE: AtomicU64 = AtomicU64::new(0);
     let overdue = now >= LAST_IDLE.load(Relaxed) + goals::IDLE_POLL_NS;
-    if earliest.is_none_or(|d| d > now + IDLE_SOON_NS) || overdue {
+    if (earliest.is_none_or(|d| d > now + IDLE_SOON_NS) && !goals::settled()) || overdue {
         LAST_IDLE.store(now, Relaxed);
         if goals::idle() {
             // More steps before the devices are polled, so what they queue

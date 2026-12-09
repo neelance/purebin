@@ -61,6 +61,13 @@ pub const IDLE_POLL_NS: u64 = 100_000_000;
 /// other cores the idle duty asks after every pause, under the kernel
 /// lock.
 pub(crate) fn idle() -> bool {
+    let events = cores::events();
+    let did = act();
+    SETTLED_AT.store(if did { u64::MAX } else { events }, Relaxed);
+    did
+}
+
+fn act() -> bool {
     // SAFETY: the kernel lock; hooks are only added, never removed.
     for hook in unsafe { (*addr_of!(IDLE_HOOKS)).iter().flatten() } {
         hook();
@@ -77,6 +84,18 @@ pub(crate) fn idle() -> bool {
     CHECKED_AT.store(events, Relaxed);
     exit_code_known()
 }
+
+/// True if the subsystems last found nothing to do ([`idle`]) and no
+/// event came since: asked again, they'd find nothing again, since what
+/// their work waits for comes as an event (or with time: they're asked at
+/// least every [`IDLE_POLL_NS`] regardless).
+pub(crate) fn settled() -> bool {
+    SETTLED_AT.load(Relaxed) == cores::events()
+}
+
+/// The count of events when the subsystems last found nothing to do;
+/// `u64::MAX` after they did something.
+static SETTLED_AT: AtomicU64 = AtomicU64::new(u64::MAX);
 
 /// A subsystem acted since the exit code was last asked for.
 static ACTED: AtomicBool = AtomicBool::new(true);
