@@ -270,7 +270,7 @@ impl Map {
                 .iter()
                 .map(|r| r.outcome().expect("map: a run with its result").1)
                 .collect();
-            Ok(merge(outputs.iter()))
+            Ok(merge(&outputs))
         } else {
             Err(failed.join(", "))
         };
@@ -284,9 +284,20 @@ impl Map {
 }
 
 /// The runs' outputs in one tree, each overlaid on the ones before
-/// ([`Tree::overlay`]). Their files are shared, not fetched.
-fn merge<'a>(outputs: impl Iterator<Item = &'a Tree>) -> Tree {
-    outputs.fold(Tree::empty(), |merged, out| merged.overlay(out))
+/// ([`Tree::overlay`]). Their files are shared, not fetched. Merged in
+/// halves, each half's over the one before: overlaying is associative, so
+/// the files are the same as one after the other, but the overlays nest
+/// only log₂ n deep. Looking into an overlay by path goes through each one
+/// below it, and a chain of a thousand outputs overflows the kernel's stack.
+fn merge(outputs: &[Tree]) -> Tree {
+    match outputs {
+        [] => Tree::empty(),
+        [one] => Tree::empty().overlay(one),
+        _ => {
+            let (lower, upper) = outputs.split_at(outputs.len() / 2);
+            merge(lower).overlay(&merge(upper))
+        }
+    }
 }
 
 impl Node for Map {
