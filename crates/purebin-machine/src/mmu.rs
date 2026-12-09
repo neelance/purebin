@@ -75,7 +75,7 @@ const AF: u64 = 1 << 10;
 const AP_RO: u64 = 1 << 7;
 const PXN: u64 = 1 << 53;
 /// Software bit (ignored by the MMU): this read-only page shares a frame
-/// with embedded data; the first write copies it ([`make_writable`]).
+/// with embedded data; the first write copies it ([`copy_on_write`]).
 const SHARED: u64 = 1 << 55;
 /// APTable[1] of a table descriptor: no writes to anything under it, at
 /// any level. With [`SHARED`] (ignored by the hardware in a table
@@ -396,7 +396,7 @@ pub fn hold_frame(frame: usize) {
 /// Takes a holder from `frame` and returns its count after: `u16::MAX`
 /// for a frame of the kernel image, which is never freed. The caller frees
 /// it at zero.
-pub fn unhold_frame(frame: usize) -> u16 {
+fn unhold_frame(frame: usize) -> u16 {
     match count_of(frame) {
         Some(c) => {
             let old = c.fetch_sub(1, Ordering::AcqRel);
@@ -407,7 +407,36 @@ pub fn unhold_frame(frame: usize) -> u16 {
     }
 }
 
-/// Holders of `frame` (`u16::MAX` for the kernel image's).
+/// Takes a holder from each frame of the block `addr..addr+bytes` (from
+/// [`alloc_contiguous`]) and frees those it took the last from: the
+/// block at once if that's all of them. Only a holder's own release
+/// decides that a frame is free: [`holders`] read afterwards may already
+/// count another's release, or a new use of a frame freed meanwhile.
+pub fn release_block(addr: usize, bytes: usize) {
+    let (start, end) = (
+        align_down(addr, PAGE_SIZE),
+        align_up(addr + bytes.max(1), PAGE_SIZE),
+    );
+    let mut all = true;
+    for f in (start..end).step_by(PAGE_SIZE) {
+        let last = unhold_frame(f) == 0;
+        if all && !last {
+            all = false;
+            for g in (start..f).step_by(PAGE_SIZE) {
+                free_frame(g);
+            }
+        } else if !all && last {
+            free_frame(f);
+        }
+    }
+    if all {
+        free_contiguous(start, end - start);
+    }
+}
+
+/// Holders of `frame` (`u16::MAX` for the kernel image's). Only for
+/// whether the caller, a holder, is the only one (no other can add one
+/// then): never to decide that a frame is free ([`release_block`]).
 pub fn holders(frame: usize) -> u16 {
     count_of(frame).map_or(u16::MAX, |c| c.load(Ordering::Acquire))
 }
@@ -1031,12 +1060,10 @@ pub fn switch_space(idx: usize) {
 pub fn write_user_u32(space: usize, va: usize, value: u32) -> bool {
     let previous = current_space();
     switch_space(space);
-    fault_in_range(va, 4);
-    let ok = va.is_multiple_of(4) && is_user_range_mapped(va, 4);
+    let ok = va.is_multiple_of(4) && user_range(va, 4, true);
     if ok {
-        make_writable(va, 4);
-        // SAFETY: `va` is aligned, mapped in `space` (checked above) and
-        // writable (just made so); `space` is the current one.
+        // SAFETY: `va` is aligned, mapped and writable in `space` (made
+        // so just above); `space` is the current one.
         unsafe { ptr::write_volatile(va as *mut u32, value) };
     }
     switch_space(previous);
@@ -1105,7 +1132,7 @@ pub fn map_user_page(va: usize) {
 /// program's code, a library). It's embedded in the kernel image, or a
 /// frame of [`Bytes`](crate::Bytes), which the mapping holds until it goes.
 /// The first write to the page, by the program or the kernel, gives it a
-/// private copy ([`make_writable`]). Replaces whatever `va` mapped before.
+/// private copy ([`copy_on_write`]). Replaces whatever `va` mapped before.
 /// Callers must [`sync`] afterwards, as with [`map_user_page`].
 pub fn map_user_shared(va: usize, pa: usize) {
     assert!(
@@ -1229,20 +1256,6 @@ pub fn is_shared(va: usize) -> bool {
     pte(va).is_some_and(|e| e & SHARED != 0)
 }
 
-/// Gives every shared page in `va..va+len` a private, writable copy
-/// (copy-on-write), so the kernel can write there. Other pages are left
-/// alone.
-pub fn make_writable(va: usize, len: usize) {
-    let Some(end) = va.checked_add(len) else {
-        return;
-    };
-    let mut page = align_down(va, PAGE_SIZE);
-    while page < end {
-        copy_on_write(page);
-        page += PAGE_SIZE;
-    }
-}
-
 /// If `va`'s page is shared, replaces it with a private copy and returns
 /// true: a faulting write can be retried. Also true if it's private and
 /// writable already: another thread of the space copied it since the
@@ -1280,7 +1293,7 @@ pub fn replace_with_zero_page(va: usize) {
 
 /// Demand-zero regions: user address ranges that are reserved but get their
 /// pages only when first touched (by the program, or by the kernel through
-/// [`fault_in_range`]). Anonymous `mmap` uses these, so a program can reserve
+/// [`user_range`]). Anonymous `mmap` uses these, so a program can reserve
 /// far more address space than there is RAM (Go reserves ~600 MiB at startup).
 /// Each address space has its own.
 const MAX_LAZY: usize = 64;
@@ -1344,48 +1357,48 @@ pub fn fault_in(va: usize) -> bool {
     true
 }
 
-/// Maps every not-yet-touched demand-zero page in `va..va+len`, so the
-/// kernel can access the range directly. Pages outside demand-zero regions
-/// are left alone; a later check reports them as unmapped.
-pub fn fault_in_range(va: usize, len: usize) {
-    let Some(end) = va.checked_add(len) else {
-        return;
-    };
-    let mut page = align_down(va, PAGE_SIZE);
-    let mut mapped = false;
-    while page < end {
-        if !is_user_mapped(page) && is_lazy(page) {
-            map_user_page(page);
-            mapped = true;
-        }
-        page += PAGE_SIZE;
-    }
-    if mapped {
-        sync();
-    }
-}
-
 /// True if the page containing `va` is mapped for the program.
 pub fn is_user_mapped(va: usize) -> bool {
     pte(va).is_some_and(|e| e & AP_EL0 != 0)
 }
 
-/// True if every byte of `va..va+len` is mapped for the program.
-pub fn is_user_range_mapped(va: usize, len: usize) -> bool {
-    let Some(end) = va.checked_add(len) else {
-        return false;
-    };
+/// Readies `va..va+len` of the current space for the kernel to access
+/// directly, page by page in one walk: a demand-zero page not touched yet
+/// is mapped, and with `write` a shared page gets its private copy
+/// ([`copy_on_write`]). False at the first page that is neither mapped nor
+/// demand-zero, or outside the program's addresses; the pages before it
+/// stay ready. So no range costs more than the pages it really has.
+pub fn user_range(va: usize, len: usize, write: bool) -> bool {
     if len == 0 {
         return true;
     }
+    let Some(end) = va.checked_add(len).filter(|&end| end <= VA_LIMIT) else {
+        return false;
+    };
     let mut page = align_down(va, PAGE_SIZE);
-    while page < end {
+    let mut mapped = false;
+    let ready = loop {
+        if page >= end {
+            break true;
+        }
+        if !is_user_va(page) {
+            break false;
+        }
         if !is_user_mapped(page) {
-            return false;
+            if !is_lazy(page) {
+                break false;
+            }
+            map_user_page(page);
+            mapped = true;
+        } else if write {
+            copy_on_write(page);
         }
         page += PAGE_SIZE;
+    };
+    if mapped {
+        sync();
     }
-    true
+    ready
 }
 
 /// Makes page-table writes visible to the table walker.

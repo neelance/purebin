@@ -3,10 +3,13 @@
 // the same time (taking turns on one core, each pass would wait for the
 // timer's slice). Then eight threads at once touch the same pages first
 // (demand-zero faults), write the same shared pages of the binary's data
-// (copy-on-write), and map, write and unmap memory of their own.
+// (copy-on-write), and map, write and unmap memory of their own. Last, a
+// buffer longer than any address space is refused at once (EFAULT).
+#include <errno.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <sys/mman.h>
+#include <sys/uio.h>
 
 #define ROUNDS 20000
 #define THREADS 8
@@ -98,5 +101,10 @@ int main(void) {
     printf("demand-zero pages with every thread's write: %d of %d\n", zero_ok, ZERO_PAGES);
     printf("copy-on-write pages with every thread's write: %d of %d\n", data_ok, DATA_PAGES);
     printf("threads whose own mappings held their writes: %d of %d\n", THREADS - bad, THREADS);
+    fflush(stdout);
+
+    struct iovec huge = {.iov_base = data, .iov_len = (size_t)1 << 60};
+    ssize_t n = writev(1, &huge, 1);
+    printf("writev of 2^60 bytes: %s\n", n == -1 && errno == EFAULT ? "EFAULT" : "something else");
     return 0;
 }

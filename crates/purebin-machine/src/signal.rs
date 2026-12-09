@@ -161,12 +161,10 @@ fn get(frame: &[u8], at: usize) -> u64 {
 
 /// User memory `va..va+len`, writable, in the running process's space.
 fn user_mut(va: u64, len: usize) -> Option<&'static mut [u8]> {
-    mmu::fault_in_range(va as usize, len);
-    mmu::make_writable(va as usize, len);
-    mmu::is_user_range_mapped(va as usize, len)
+    mmu::user_range(va as usize, len, true)
         // SAFETY: the range is mapped and writable in the current space
-        // (checked just above, after faulting it in and copying shared
-        // pages), and nothing else refers to it while the slice lives.
+        // (made so just above, shared pages copied), and nothing else
+        // refers to it while the slice lives.
         .then(|| unsafe { slice::from_raw_parts_mut(va as *mut u8, len) })
 }
 

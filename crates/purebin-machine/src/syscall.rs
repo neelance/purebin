@@ -135,13 +135,11 @@ impl Ctx<'_> {
         if len == 0 {
             return Ok(&[]);
         }
-        mmu::fault_in_range(ptr as usize, len as usize);
-        if !mmu::is_user_range_mapped(ptr as usize, len as usize) {
+        if !mmu::user_range(ptr as usize, len as usize, false) {
             return Err(Errno::EFAULT);
         }
-        // SAFETY: the range is mapped in the current space (checked just
-        // above, after faulting it in), and nothing else refers to it while
-        // the slice lives.
+        // SAFETY: the range is mapped in the current space (made so just
+        // above), and nothing else refers to it while the slice lives.
         Ok(unsafe { slice::from_raw_parts(ptr as *const u8, len as usize) })
     }
 
@@ -151,14 +149,12 @@ impl Ctx<'_> {
         if len == 0 {
             return Ok(&mut []);
         }
-        mmu::fault_in_range(ptr as usize, len as usize);
-        mmu::make_writable(ptr as usize, len as usize);
-        if !mmu::is_user_range_mapped(ptr as usize, len as usize) {
+        if !mmu::user_range(ptr as usize, len as usize, true) {
             return Err(Errno::EFAULT);
         }
         // SAFETY: the range is mapped and writable in the current space
-        // (checked just above, after faulting it in and copying shared
-        // pages), and nothing else refers to it while the slice lives.
+        // (made so just above, shared pages copied), and nothing else
+        // refers to it while the slice lives.
         Ok(unsafe { slice::from_raw_parts_mut(ptr as *mut u8, len as usize) })
     }
 

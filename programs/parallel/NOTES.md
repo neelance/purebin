@@ -21,6 +21,9 @@ process's threads on several cores at once.
     their TLBs before freeing the frames).
 
   The main thread then checks every page holds every thread's word.
+- **A huge buffer.** `writev` of 2^60 bytes is `EFAULT` at once: the
+  range is checked page by page as it's prepared, stopping at the first
+  page that isn't there (`mmu::user_range`), not walked whole.
 
 ## Shortcuts taken
 

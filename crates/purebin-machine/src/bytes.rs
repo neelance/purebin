@@ -240,26 +240,8 @@ impl Drop for Bytes {
     /// Lets go of its frames: those left without a holder are freed, as
     /// one block when it was the whole of it.
     fn drop(&mut self) {
-        let Repr::Frames { addr, cap, .. } = self.0 else {
-            return;
-        };
-        let (start, end) = (
-            align_down(addr, PAGE_SIZE),
-            align_up(addr + cap.max(1), PAGE_SIZE),
-        );
-        let mut all = true;
-        for f in (start..end).step_by(PAGE_SIZE) {
-            all &= mmu::unhold_frame(f) == 0;
-        }
-        if all {
-            mmu::free_contiguous(start, end - start);
-        } else {
-            for f in (start..end)
-                .step_by(PAGE_SIZE)
-                .filter(|&f| mmu::holders(f) == 0)
-            {
-                mmu::free_frame(f);
-            }
+        if let Repr::Frames { addr, cap, .. } = self.0 {
+            mmu::release_block(addr, cap);
         }
     }
 }

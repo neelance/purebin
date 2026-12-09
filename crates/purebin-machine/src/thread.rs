@@ -130,15 +130,17 @@ struct Thread {
     /// Set when woken with [`OnWake::Restart`]: the deadline of the wait,
     /// reused if the restarted syscall blocks again.
     restart_deadline: Option<Option<u64>>,
-    /// Its registers were saved when it blocked ([`save_blocked`]), so the
-    /// slot's frame is newer than the trap frame: a wake may have changed
-    /// it.
+    /// Its registers were saved when it blocked ([`save_blocked`]): the
+    /// slot's frame is the newer one, the trap frame isn't saved again.
     frame_saved: bool,
-    /// A wake that came while it blocked in the syscall its core runs, before
-    /// [`save_blocked`]: its registers are still that core's trap frame,
-    /// which [`save_blocked`] changes then. (A domain's local handler may
-    /// wake another domain's thread, as an eventfd write does.)
-    early_wake: Option<Wait>,
+    /// The wake that ended its wait, not yet applied to its registers
+    /// ([`woken`]: the syscall's result, or the syscall again). A waker
+    /// never writes registers, wherever they are (a trap frame of the core
+    /// running it, or its slot): the core that runs the thread applies it,
+    /// at the end of the syscall that blocked ([`save_blocked`]) or when
+    /// the thread is switched in (`now_runs`). (A domain's local handler
+    /// may wake another domain's thread, as an eventfd write does.)
+    woken: Option<Wait>,
     /// Signals raised for it and not yet delivered ([`interrupt`]), and
     /// those blocked while a handler runs. Bit `n - 1` is signal `n`.
     pending: u64,
@@ -175,7 +177,7 @@ const EMPTY: Thread = Thread {
     wait: None,
     restart_deadline: None,
     frame_saved: false,
-    early_wake: None,
+    woken: None,
     pending: 0,
     blocked: 0,
     on: NOT_ON,
@@ -285,6 +287,10 @@ static GONE: [AtomicBool; MAX_CORES] = [const { AtomicBool::new(false) }; MAX_CO
 /// The calling core runs thread `next` from now on (under `SCHED`).
 fn now_runs(t: &mut Threads, next: usize) {
     let me = cores::index();
+    let s = &mut t.slots[next];
+    if let Some(w) = s.woken.take() {
+        woken(&mut s.frame, &mut s.restart_deadline, w);
+    }
     t.cores[me].current = next;
     DOMAIN[me].store(process::domain_of(t.slots[next].process).0 + 1, Relaxed);
     GONE[me].store(false, Relaxed);
@@ -295,6 +301,7 @@ fn now_runs(t: &mut Threads, next: usize) {
 fn ended(s: &mut Thread) {
     s.state = State::Free;
     s.wait = None;
+    s.woken = None;
     s.frozen = false;
     if s.on != NOT_ON {
         GONE[s.on as usize].store(true, Release);
@@ -751,16 +758,13 @@ pub fn requeue(from: u64, to: u64, max: usize) -> usize {
 }
 
 /// Makes a blocked thread runnable, by [`wake`] or because its deadline
-/// passed.
+/// passed (then x0 holds what the handler returned already). The wake
+/// waits in its slot for the core that runs it (`woken`).
 fn resume(s: &mut Thread, timed_out: bool) {
     let w = s.wait.take().expect("blocked thread without a wait");
     s.state = State::Runnable;
-    if timed_out {
-        // x0 already holds what the handler returned.
-    } else if s.on != NOT_ON && !s.frame_saved {
-        s.early_wake = Some(w);
-    } else {
-        woken(&mut s.frame, &mut s.restart_deadline, w);
+    if !timed_out {
+        s.woken = Some(w);
     }
     if syscall::TRACE {
         let name = nr::name(w.nr).unwrap_or("?");
@@ -771,7 +775,10 @@ fn resume(s: &mut Thread, timed_out: bool) {
         } else {
             "woken"
         };
-        let x0 = s.frame.x[0] as i64;
+        let x0 = match w.on_wake {
+            OnWake::Return(v) if !timed_out => v as i64,
+            _ => s.frame.x[0] as i64,
+        };
         let label = LabelOf(s.process);
         let tid = Tid(process::domain_of(s.process), s.tid);
         if w.on_wake == OnWake::Restart && !timed_out {
@@ -813,9 +820,8 @@ pub fn exit_current(status: u32) {
         let cur = t.current();
         let process = t.slots[cur].process;
         let ctid = t.slots[cur].clear_child_tid;
-        if ctid != 0 && mmu::is_user_range_mapped(ctid as usize, 4) {
-            mmu::make_writable(ctid as usize, 4);
-            // SAFETY: mapped (checked above) and made writable; the
+        if ctid != 0 && mmu::user_range(ctid as usize, 4, true) {
+            // SAFETY: mapped and writable (made so just above); the
             // program's own address, in the current space.
             unsafe { (ctid as *mut u32).write_volatile(0) };
             wake(ctid, usize::MAX);
@@ -869,17 +875,16 @@ pub(crate) fn syscall_done() {
     t.slots[cur].restart_deadline = None;
 }
 
-/// Called after a syscall handler, before devices are polled. A thread that
-/// blocked keeps its registers in its slot from now on. So a wake that
-/// comes before [`schedule_if_needed`] (a packet that readies its
-/// descriptor) changes them there (`resume`: restart or return value), and
-/// the change isn't overwritten.
+/// Called after a syscall handler, before devices are polled. A wake that
+/// came meanwhile (`woken`) is applied to the trap frame. A thread still
+/// blocked keeps its registers in its slot from now on, where a later
+/// wake is applied when it's switched in (`now_runs`).
 pub(crate) fn save_blocked(frame: &mut TrapFrame) {
     let _sched = SCHED.guard();
     let t = threads();
     let cur = t.current();
     let s = &mut t.slots[cur];
-    if let Some(w) = s.early_wake.take() {
+    if let Some(w) = s.woken.take() {
         woken(frame, &mut s.restart_deadline, w);
     }
     if s.state != State::Blocked {
@@ -941,17 +946,13 @@ pub(crate) fn interrupt(process: usize, pid: u64, bits: u64) {
     else {
         return;
     };
-    let current = t.slots[i].on as usize == cores::index();
     let s = &mut t.slots[i];
     s.pending |= bits;
-    // A thread blocking in the syscall running now has its registers in
-    // the trap frame, not its slot: it gets them once its wait ends.
-    if s.state == State::Blocked && bits & !s.blocked != 0 && (!current || s.frame_saved) {
-        let restart = s.wait.is_some_and(|w| w.on_wake == OnWake::Restart);
-        resume(s, !restart);
-        if !restart {
-            s.frame.x[0] = (-(Errno::EINTR.0 as i64)) as u64;
+    if s.state == State::Blocked && bits & !s.blocked != 0 {
+        if let Some(w) = s.wait.as_mut().filter(|w| w.on_wake != OnWake::Restart) {
+            w.on_wake = OnWake::Return((-(Errno::EINTR.0 as i64)) as u64);
         }
+        resume(s, false);
         offer_unclaimed(t);
     }
 }
@@ -1101,6 +1102,54 @@ fn earliest_of(t: &Threads, me: usize) -> Option<u64> {
         .min()
 }
 
+/// The threads as a core without one sees them, all read under one hold
+/// of [`SCHED`] (a `&Threads`): what decides whether the kernel goes on is
+/// never put together from moments apart.
+struct View {
+    /// The earliest deadline of a blocked thread.
+    earliest: Option<u64>,
+    /// That of the threads this core ran last, whose deadlines it sees to
+    /// (`arm_timer`).
+    mine: Option<u64>,
+    /// Another core runs a thread.
+    elsewhere: bool,
+    /// A thread is runnable (a core is waking to take it).
+    runnable: bool,
+    /// A thread waits for the host (`Ctx::block_for_host`): what wakes it
+    /// comes from a device poll.
+    host_waits: bool,
+    /// One that isn't a helper's (its subsystem says if it expects work).
+    program_waits_for_host: bool,
+}
+
+fn view(t: &Threads, me: usize) -> View {
+    let deadline = |s: &Thread| match s.state {
+        State::Blocked => s.wait.and_then(|w| w.deadline),
+        _ => None,
+    };
+    let for_host = |s: &Thread| s.state == State::Blocked && s.wait.is_some_and(|w| w.host);
+    View {
+        earliest: t.slots.iter().filter_map(deadline).min(),
+        mine: earliest_of(t, me),
+        elsewhere: t
+            .slots
+            .iter()
+            .any(|s| s.on != NOT_ON && s.on as usize != me),
+        runnable: t.slots.iter().any(|s| s.state == State::Runnable),
+        host_waits: t.slots.iter().any(for_host),
+        program_waits_for_host: t
+            .slots
+            .iter()
+            .any(|s| for_host(s) && !process::helper_of(s.process)),
+    }
+}
+
+/// The view under its own hold of [`SCHED`].
+fn view_now(me: usize) -> View {
+    let _sched = SCHED.guard();
+    view(threads(), me)
+}
+
 /// Chooses the next thread for the calling core to run: round-robin after
 /// `cur` among the threads it may take ([`takeable`]), which it then runs
 /// (`on`). If there is none, it waits for the earliest deadline, or for
@@ -1111,7 +1160,7 @@ fn pick(cur: usize) -> usize {
     let mut nudged = false;
     loop {
         let now = clock::uptime_ns();
-        let (earliest, mine, elsewhere) = {
+        let v = {
             let _sched = SCHED.guard();
             let t = threads();
             wake_expired(t, now);
@@ -1125,31 +1174,20 @@ fn pick(cur: usize) -> usize {
                 cores::drop_duty();
                 return idx;
             }
-            let earliest = t
-                .slots
-                .iter()
-                .filter(|s| s.state == State::Blocked)
-                .filter_map(|s| s.wait.and_then(|w| w.deadline))
-                .min();
-            // The deadlines this core sees to: its threads' (`arm_timer`).
-            let elsewhere = t
-                .slots
-                .iter()
-                .any(|s| s.on != NOT_ON && s.on as usize != me);
-            (earliest, earliest_of(t, me), elsewhere)
+            view(t, me)
         };
         // Another idle core does what's done while idle: this one waits for
         // a thread.
         if !cores::take_duty() {
             if !mem::replace(&mut nudged, true) {
-                cores::nudge_duty(earliest, !elsewhere);
+                cores::nudge_duty(v.earliest, !v.elsewhere);
             }
             let poll = now + goals::IDLE_POLL_NS;
-            wait(mine.map_or(poll, |d| d.min(poll)), false);
+            wait(v.mine.map_or(poll, |d| d.min(poll)), false);
             continue;
         }
         cores::lock();
-        let then = idle_duty(me, now, earliest, mine, elsewhere);
+        let then = idle_duty(me, now);
         cores::unlock();
         if let Some((until, poll)) = then {
             wait(until, poll);
@@ -1166,18 +1204,16 @@ fn any_takeable(me: usize) -> bool {
 
 /// What the core with the idle duty does while it has no thread, under the
 /// kernel lock: it polls the devices and lets the subsystems act, and
-/// decides whether the kernel goes on. `earliest` is the threads' earliest
-/// deadline, `mine` that of the threads it ran last, `elsewhere` whether
-/// another core runs a thread. Returns until when it then waits (and
-/// whether it polls the devices meanwhile), or `None` to look for a thread
-/// again at once.
-fn idle_duty(
-    me: usize,
-    now: u64,
-    earliest: Option<u64>,
-    mine: Option<u64>,
-    elsewhere: bool,
-) -> Option<(u64, bool)> {
+/// decides whether the kernel goes on ([`decide`]). Returns until when it
+/// then waits (and whether it polls the devices meanwhile), or `None` to
+/// look for a thread again at once.
+fn idle_duty(me: usize, now: u64) -> Option<(u64, bool)> {
+    let View {
+        earliest,
+        mine,
+        elsewhere,
+        ..
+    } = view_now(me);
     // While threads run on other cores, the subsystems' work holds the
     // kernel lock those threads' syscalls may need. So the devices are
     // polled every IDLE_PAUSE_NS, and the subsystems act when something
@@ -1224,10 +1260,7 @@ fn idle_duty(
             r if r > now && events != SEEN.load(Relaxed) => pause.min(r),
             _ => pause,
         };
-        let host_waits = {
-            let _sched = SCHED.guard();
-            waits_for_host(threads())
-        };
+        let host_waits = view_now(me).host_waits;
         return Some((mine.map_or(pause, |d| d.min(pause)), host_waits));
     }
     // Idle. Devices first (a packet may wake a thread).
@@ -1260,42 +1293,25 @@ fn idle_duty(
             return None;
         }
     }
-    // The one place the kernel decides to go on, exit or report a deadlock.
-    // It goes on while a thread runs on another core or is runnable there
-    // (that core is waking to take it), a thread waits for the host (not a
-    // helper's: its subsystem says if it expects work) or a subsystem
-    // expects work from outside.
-    let (elsewhere, runnable, host_waits) = {
-        let _sched = SCHED.guard();
-        let t = threads();
-        (
-            t.slots
-                .iter()
-                .any(|s| s.on != NOT_ON && s.on as usize != me),
-            t.slots.iter().any(|s| s.state == State::Runnable),
-            t.slots.iter().any(|s| {
-                s.state == State::Blocked
-                    && s.wait.is_some_and(|w| w.host)
-                    && !process::helper_of(s.process)
-            }),
-        )
-    };
-    let live = elsewhere || runnable || host_waits || goals::kept_alive();
-    let poll = now + goals::IDLE_POLL_NS;
-    let until = match (earliest, live) {
-        (Some(_), false) => mine.unwrap_or(poll),
-        (Some(_), true) | (None, true) => mine.map_or(poll, |d| d.min(poll)),
-        (None, false) => finish(),
-    };
-    Some((until, true))
+    // Kept alive only changes under the kernel lock, held here.
+    let kept_alive = goals::kept_alive();
+    Some((decide(&view_now(me), now, kept_alive), true))
 }
 
-/// Whether a thread waits for the host (`Ctx::block_for_host`): what wakes
-/// it comes from a device poll.
-fn waits_for_host(t: &Threads) -> bool {
-    t.slots
-        .iter()
-        .any(|s| s.state == State::Blocked && s.wait.is_some_and(|w| w.host))
+/// The one place the kernel decides to go on, exit or report a deadlock,
+/// from one [`View`]: until when the idle duty waits, else the end. It
+/// goes on while a thread runs on another core or is runnable, a thread
+/// waits for the host (not a helper's: its subsystem says if it expects
+/// work), a subsystem expects work from outside (`kept_alive`), or a
+/// thread has a deadline.
+fn decide(v: &View, now: u64, kept_alive: bool) -> u64 {
+    let live = v.elsewhere || v.runnable || v.program_waits_for_host || kept_alive;
+    let poll = now + goals::IDLE_POLL_NS;
+    match (v.earliest, live) {
+        (Some(_), false) => v.mine.unwrap_or(poll),
+        (Some(_), true) | (None, true) => v.mine.map_or(poll, |d| d.min(poll)),
+        (None, false) => finish(),
+    }
 }
 
 /// How often (ns) the idle duty polls the devices while it waits polling:

@@ -194,7 +194,7 @@ fn map_segment(file: &Bytes, start: usize, offset: usize, filesz: usize, end: us
         } else {
             mmu::map_user_page(page);
             mmu::sync();
-            mmu::make_writable(page, PAGE_SIZE);
+            mmu::copy_on_write(page);
             let (from, to) = (page.max(start), (page + PAGE_SIZE).min(file_end));
             if from < to {
                 let src = &elf[offset + (from - start)..offset + (to - start)];
@@ -435,7 +435,10 @@ pub(crate) fn load_program(p: &'static Process, file: &Bytes) -> TrapFrame {
     // argc, argv..., NULL, envp..., NULL, auxv pairs; sp must be 16-byte aligned.
     let words = 1 + argv.len() + 1 + envp.len() + 1 + 2 * auxv.len();
     let sp = align_down(stack.sp - words * 8, 16);
-    mmu::fault_in_range(sp, stack.sp - sp);
+    assert!(
+        mmu::user_range(sp, stack.sp - sp, false),
+        "the stack is mapped"
+    );
     let mut w = sp as *mut u64;
     // SAFETY: the `words` words from `sp` are below the stack's top,
     // faulted in just above, and in the program's fresh stack, which
@@ -583,7 +586,10 @@ struct StackWriter {
 impl StackWriter {
     fn push_bytes(&mut self, bytes: &[u8]) -> usize {
         self.sp -= bytes.len();
-        mmu::fault_in_range(self.sp, bytes.len());
+        assert!(
+            mmu::user_range(self.sp, bytes.len(), false),
+            "the stack is mapped"
+        );
         // SAFETY: the bytes below the old sp are the program's stack,
         // faulted in just above; `bytes` are the kernel's, so they don't
         // overlap.
