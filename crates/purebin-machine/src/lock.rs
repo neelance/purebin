@@ -5,6 +5,7 @@
 
 use core::cell::UnsafeCell;
 use core::hint;
+use core::ops::{Deref, DerefMut};
 use core::sync::atomic::AtomicUsize;
 use core::sync::atomic::Ordering::{Acquire, Relaxed, Release};
 
@@ -108,5 +109,77 @@ pub(crate) struct Guard<'a>(&'a Lock);
 impl Drop for Guard<'_> {
     fn drop(&mut self) {
         self.0.unlock();
+    }
+}
+
+/// A spin lock that owns its data `T`: the guard is the only way to it,
+/// so no two references to it exist at once. Unlike [`Lock`], the core
+/// holding it may not take it again (a panic, not a second `&mut T`):
+/// code under it passes the guard's `&mut T` on instead.
+pub(crate) struct Locked<T> {
+    /// The core holding it, plus one (0: none).
+    owner: AtomicUsize,
+    data: UnsafeCell<T>,
+}
+
+// SAFETY: the data is reached only through the guard, which one core holds
+// at a time. (`T` may hold raw pointers to memory only it uses.)
+unsafe impl<T> Sync for Locked<T> {}
+
+impl<T> Locked<T> {
+    pub(crate) const fn new(data: T) -> Locked<T> {
+        Locked {
+            owner: AtomicUsize::new(0),
+            data: UnsafeCell::new(data),
+        }
+    }
+
+    /// Waits for the lock and takes it, until the guard is dropped.
+    #[track_caller]
+    pub(crate) fn lock(&self) -> LockedGuard<'_, T> {
+        let me = cores::index() + 1;
+        assert!(
+            self.owner.load(Relaxed) != me,
+            "a lock taken again by the core holding it (kernel bug)"
+        );
+        while self
+            .owner
+            .compare_exchange_weak(0, me, Acquire, Relaxed)
+            .is_err()
+        {
+            while self.owner.load(Relaxed) != 0 {
+                hint::spin_loop();
+            }
+        }
+        LockedGuard(self)
+    }
+
+    /// True if the calling core holds it.
+    pub(crate) fn held(&self) -> bool {
+        self.owner.load(Relaxed) == cores::index() + 1
+    }
+}
+
+/// A held [`Locked`]: its data, let go of when dropped.
+pub(crate) struct LockedGuard<'a, T>(&'a Locked<T>);
+
+impl<T> Deref for LockedGuard<'_, T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        // SAFETY: held by this core, and this guard is the only way in.
+        unsafe { &*self.0.data.get() }
+    }
+}
+
+impl<T> DerefMut for LockedGuard<'_, T> {
+    fn deref_mut(&mut self) -> &mut T {
+        // SAFETY: as `deref`.
+        unsafe { &mut *self.0.data.get() }
+    }
+}
+
+impl<T> Drop for LockedGuard<'_, T> {
+    fn drop(&mut self) {
+        self.0.owner.store(0, Release);
     }
 }

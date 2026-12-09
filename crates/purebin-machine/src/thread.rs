@@ -51,7 +51,7 @@ use core::{hint, mem, ptr, slice};
 
 use crate::cores::{self, MAX_CORES};
 use crate::domain::{self, Domain, Tid};
-use crate::lock::Lock;
+use crate::lock::{Locked, LockedGuard};
 use crate::process::{Addr, Label, LabelOf, Process};
 use crate::syscall::Errno;
 use crate::trap::TrapFrame;
@@ -202,6 +202,9 @@ struct Threads {
     slots: Slots,
     cores: [Core; MAX_CORES],
     seq: u64,
+    /// A thread became runnable, or a core left one, under this hold of
+    /// [`SCHED`]: the hold offers it to the cores when it ends ([`Sched`]).
+    offer: bool,
 }
 
 /// The thread table's slots: [`FIRST_SLOTS`] in the kernel image, then a
@@ -256,7 +259,11 @@ impl DerefMut for Slots {
     }
 }
 
-static mut THREADS: Threads = Threads {
+/// The thread table and its lock. It is taken after a domain's and the
+/// kernel lock, never before (`cores`' module docs): code holding it calls
+/// nothing that takes those (process state, subsystems, `pick`'s idle
+/// work).
+static SCHED: Locked<Threads> = Locked::new(Threads {
     slots: Slots {
         ptr: (&raw mut FIRST).cast(),
         len: FIRST_SLOTS,
@@ -267,13 +274,40 @@ static mut THREADS: Threads = Threads {
         running_since: 0,
     }; MAX_CORES],
     seq: 0,
-};
+    offer: false,
+});
 
-/// The lock of [`THREADS`]. It is taken after a domain's and the kernel
-/// lock, never before (`cores`' module docs): code holding it calls
-/// nothing that takes those (process state, subsystems, `pick`'s idle
-/// work).
-static SCHED: Lock = Lock::new();
+/// A hold of [`SCHED`]: the thread table. Code under it passes `&mut
+/// Threads` on, never takes it again. When it ends, the threads that
+/// became runnable under it are offered to the cores (`offer_unclaimed`),
+/// so no change that makes one runnable can leave the idle cores asleep.
+struct Sched(LockedGuard<'static, Threads>);
+
+#[track_caller]
+fn sched() -> Sched {
+    Sched(SCHED.lock())
+}
+
+impl Deref for Sched {
+    type Target = Threads;
+    fn deref(&self) -> &Threads {
+        &self.0
+    }
+}
+
+impl DerefMut for Sched {
+    fn deref_mut(&mut self) -> &mut Threads {
+        &mut self.0
+    }
+}
+
+impl Drop for Sched {
+    fn drop(&mut self) {
+        if mem::take(&mut self.0.offer) {
+            offer_unclaimed(&self.0);
+        }
+    }
+}
 
 /// Per core, what each trap asks of its thread, so a trap that touches
 /// only its process (a page fault) needs no [`SCHED`]: its domain (plus
@@ -292,6 +326,8 @@ fn now_runs(t: &mut Threads, next: usize) {
         woken(&mut s.frame, &mut s.restart_deadline, w);
     }
     t.cores[me].current = next;
+    // Busy now: the threads it ran last are any core's to take.
+    t.offer = true;
     DOMAIN[me].store(process::domain_of(t.slots[next].process).0 + 1, Relaxed);
     GONE[me].store(false, Relaxed);
 }
@@ -306,14 +342,6 @@ fn ended(s: &mut Thread) {
     if s.on != NOT_ON {
         GONE[s.on as usize].store(true, Release);
     }
-}
-
-#[allow(static_mut_refs)]
-fn threads() -> &'static mut Threads {
-    debug_assert!(SCHED.held());
-    // SAFETY: `SCHED`, and no caller keeps the reference beyond holding
-    // it.
-    unsafe { &mut THREADS }
 }
 
 impl Threads {
@@ -331,16 +359,16 @@ impl Threads {
 /// The running thread's id, in its process's domain. The main thread's is
 /// its process's pid.
 pub fn current_tid() -> u64 {
-    let _sched = SCHED.guard();
-    let t = threads();
+    let mut sched = sched();
+    let t = &mut *sched;
     t.slots[t.current()].tid
 }
 
 /// The running thread, for reports: `t2`, or `d3 t2` outside the default
 /// domain.
 pub(crate) fn current_label() -> Tid {
-    let _sched = SCHED.guard();
-    let t = threads();
+    let mut sched = sched();
+    let t = &mut *sched;
     let s = &t.slots[t.current()];
     Tid(process::domain_of(s.process), s.tid)
 }
@@ -399,8 +427,7 @@ fn offer_unclaimed(t: &Threads) {
 
 /// Number of threads alive.
 pub fn count() -> usize {
-    let _sched = SCHED.guard();
-    threads()
+    sched()
         .slots
         .iter()
         .filter(|s| s.state != State::Free)
@@ -424,9 +451,9 @@ fn free_slot(t: &mut Threads) -> Option<usize> {
 
 /// A new runnable thread `tid` of process `process` (index) starting with
 /// registers `frame`, in a free slot. `None` if there's no memory for one.
-fn new_thread(process: usize, tid: u64, frame: TrapFrame) -> Option<&'static mut Thread> {
-    let t = threads();
+fn new_thread(t: &mut Threads, process: usize, tid: u64, frame: TrapFrame) -> Option<&mut Thread> {
     let slot = free_slot(t)?;
+    t.offer = true;
     let s = &mut t.slots[slot];
     *s = Thread {
         tid,
@@ -444,18 +471,15 @@ fn new_thread(process: usize, tid: u64, frame: TrapFrame) -> Option<&'static mut
 /// to enter it, its FP/SIMD registers and TLS loaded, holding its domain's
 /// lock (`domain::leave` lets go). Called without locks.
 pub(crate) fn first_runnable() -> TrapFrame {
-    let cur = {
-        let _sched = SCHED.guard();
-        threads().current()
-    };
+    let cur = { sched().current() };
     let next = loop {
         let next = pick(cur);
         if take(next) {
             break next;
         }
     };
-    let _sched = SCHED.guard();
-    let t = threads();
+    let mut sched = sched();
+    let t = &mut *sched;
     now_runs(t, next);
     t.core().running_since = clock::uptime_ns();
     process::switch_process(t.slots[next].process);
@@ -463,8 +487,7 @@ pub(crate) fn first_runnable() -> TrapFrame {
     simd::load_program(&s.fp);
     write_tpidr(s.tpidr);
     let frame = s.frame;
-    offer_unclaimed(t);
-    arm_timer();
+    arm_timer_in(t);
     frame
 }
 
@@ -472,22 +495,20 @@ pub(crate) fn first_runnable() -> TrapFrame {
 /// starts with registers `frame`, zeroed FP/SIMD registers and TLS, and
 /// runs once the running thread blocks, yields or exits.
 pub(crate) fn spawn_main(frame: TrapFrame, process: usize, tid: u64) {
-    let _sched = SCHED.guard();
-    new_thread(process, tid, frame).expect("out of memory for a thread");
-    offer_unclaimed(threads());
+    new_thread(&mut sched(), process, tid, frame).expect("out of memory for a thread");
 }
 
 /// Creates a thread that starts with registers `frame` (typically a copy of
 /// the caller's, with x0 = 0 and a new sp), the caller's FP/SIMD
 /// registers, and `TPIDR_EL0` = `tls` (or the caller's). It belongs to the
-/// caller's process and runs once the current thread blocks or yields.
+/// caller's process and runs on any core, at once if one is idle.
 /// Returns its id, or `None` if there's no memory for it.
 pub fn spawn(frame: TrapFrame, tls: Option<u64>, clear_child_tid: u64) -> Option<u64> {
-    let _sched = SCHED.guard();
-    let t = threads();
+    let mut sched = sched();
+    let t = &mut *sched;
     let process = t.slots[t.current()].process;
     let tid = domain::new_id(process::domain_of(process));
-    let s = new_thread(process, tid, frame)?;
+    let s = new_thread(t, process, tid, frame)?;
     simd::save_program(&mut s.fp); // the creating thread's
     s.tpidr = tls.unwrap_or_else(read_tpidr);
     s.clear_child_tid = clear_child_tid;
@@ -499,8 +520,8 @@ pub fn spawn(frame: TrapFrame, tls: Option<u64>, clear_child_tid: u64) -> Option
 /// (`process::Process::fork_vm`). It starts with registers `frame` and the
 /// caller's FP/SIMD registers and TLS.
 pub(crate) fn spawn_into(process: usize, tid: u64, frame: TrapFrame) {
-    let _sched = SCHED.guard();
-    let s = new_thread(process, tid, frame).expect("out of memory for a thread");
+    let mut sched = sched();
+    let s = new_thread(&mut sched, process, tid, frame).expect("out of memory for a thread");
     simd::save_program(&mut s.fp);
     s.tpidr = read_tpidr();
 }
@@ -535,8 +556,8 @@ pub(crate) enum TakeOut {
 /// descriptors; that's a spurious wake, which such a syscall allows. A
 /// wait for a futex (an address in the process) stays, with its deadline.
 pub(crate) fn take_out(process: usize) -> TakeOut {
-    let _sched = SCHED.guard();
-    let t = threads();
+    let mut sched = sched();
+    let t = &mut *sched;
     let mut saved = Vec::new();
     let me = cores::index() as u8;
     let of_process = |s: &Thread| s.process == process && s.state != State::Free;
@@ -571,7 +592,7 @@ pub(crate) fn take_out(process: usize) -> TakeOut {
         copy.on = NOT_ON;
         copy.frozen = false; // its copies run
         if copy.state == State::Blocked && copy.wait.is_some_and(|w| w.on_wake == OnWake::Restart) {
-            resume(&mut copy, false);
+            resume_slot(&mut copy, false);
         }
         saved.push(Saved(copy));
         ended(s);
@@ -583,29 +604,29 @@ pub(crate) fn take_out(process: usize) -> TakeOut {
 /// Lets the threads of process `process` (index), frozen by a stop that
 /// didn't happen ([`take_out`]), run again.
 pub(crate) fn thaw(process: usize) {
-    let _sched = SCHED.guard();
-    let t = threads();
+    let mut sched = sched();
+    let t = &mut *sched;
     for s in t.slots.iter_mut().filter(|s| s.process == process) {
         s.frozen = false;
     }
-    offer_unclaimed(t);
+    t.offer = true;
 }
 
 /// Starts copies of `saved` as the threads of process `process` (index),
 /// with the same ids, registers, TLS and waits.
 pub(crate) fn adopt(process: usize, saved: &[Saved]) {
-    let _sched = SCHED.guard();
+    let mut sched = sched();
     for s in saved {
-        let slot = new_thread(process, s.0.tid, s.0.frame).expect("out of memory for a thread");
+        let slot = new_thread(&mut sched, process, s.0.tid, s.0.frame)
+            .expect("out of memory for a thread");
         *slot = Thread { process, ..s.0 };
     }
-    offer_unclaimed(threads());
 }
 
 /// Sets the running thread's clear-child-tid address (`set_tid_address`).
 pub fn set_clear_child_tid(addr: u64) {
-    let _sched = SCHED.guard();
-    let t = threads();
+    let mut sched = sched();
+    let t = &mut *sched;
     let cur = t.current();
     t.slots[cur].clear_child_tid = addr;
 }
@@ -615,8 +636,8 @@ pub fn set_clear_child_tid(addr: u64) {
 #[doc(hidden)]
 pub fn set_clear_child_tid_of(child: &Process, addr: u64) {
     let (index, pid) = (child.index(), child.pid());
-    let _sched = SCHED.guard();
-    let t = threads();
+    let mut sched = sched();
+    let t = &mut *sched;
     if let Some(s) = t
         .slots
         .iter_mut()
@@ -636,8 +657,8 @@ pub(crate) fn block(
     nr: usize,
     x0: u64,
 ) {
-    let _sched = SCHED.guard();
-    let t = threads();
+    let mut sched = sched();
+    let t = &mut *sched;
     t.seq += 1;
     let cur = t.current();
     let deadline = t.slots[cur].restart_deadline.take().unwrap_or(deadline);
@@ -655,15 +676,14 @@ pub(crate) fn block(
 }
 
 pub(crate) fn current_blocked() -> bool {
-    let _sched = SCHED.guard();
-    let t = threads();
+    let mut sched = sched();
+    let t = &mut *sched;
     t.slots[t.current()].state == State::Blocked
 }
 
 /// Lets other runnable threads run before the current one continues.
 pub fn yield_now() {
-    let _sched = SCHED.guard();
-    threads().core().reschedule = true;
+    sched().core().reschedule = true;
 }
 
 /// True if `s` waits on `key` as seen from the running thread. A key that
@@ -680,11 +700,14 @@ fn waits_on(t: &Threads, s: &Thread, key: u64) -> bool {
 /// Wakes up to `max` threads blocked on `key`, longest waiter first. Returns
 /// how many woke.
 pub fn wake(key: u64, max: usize) -> usize {
+    wake_in(&mut sched(), key, max)
+}
+
+/// [`wake`] under a hold of [`SCHED`].
+fn wake_in(t: &mut Threads, key: u64, max: usize) -> usize {
     if max == usize::MAX {
-        return wake_all_in(key..key + 1);
+        return wake_keys(t, key..key + 1);
     }
-    let _sched = SCHED.guard();
-    let t = threads();
     let mut woken = 0;
     while woken < max {
         let next = t
@@ -695,11 +718,8 @@ pub fn wake(key: u64, max: usize) -> usize {
             .min_by_key(|(_, s)| s.wait.unwrap().seq)
             .map(|(i, _)| i);
         let Some(i) = next else { break };
-        resume(&mut t.slots[i], false);
+        resume(t, i, false);
         woken += 1;
-    }
-    if woken > 0 {
-        offer_unclaimed(t);
     }
     woken
 }
@@ -711,8 +731,11 @@ pub fn wake_all_in(keys: core::ops::Range<u64>) -> usize {
     debug_assert!(
         mmu::KERNEL_REGION.contains(&(keys.start as usize)) || keys.end - keys.start == 1
     );
-    let _sched = SCHED.guard();
-    let t = threads();
+    wake_keys(&mut sched(), keys)
+}
+
+/// [`wake_all_in`] under a hold of [`SCHED`].
+fn wake_keys(t: &mut Threads, keys: core::ops::Range<u64>) -> usize {
     let mut woken = 0;
     for i in 0..t.slots.len() {
         let s = &t.slots[i];
@@ -720,12 +743,9 @@ pub fn wake_all_in(keys: core::ops::Range<u64>) -> usize {
             && s.wait.is_some_and(|w| keys.contains(&w.key))
             && (keys.end - keys.start > 1 || waits_on(t, s, keys.start));
         if hit {
-            resume(&mut t.slots[i], false);
+            resume(t, i, false);
             woken += 1;
         }
-    }
-    if woken > 0 {
-        offer_unclaimed(t);
     }
     woken
 }
@@ -733,8 +753,8 @@ pub fn wake_all_in(keys: core::ops::Range<u64>) -> usize {
 /// Moves up to `max` threads blocked on `from` to wait on `to` instead,
 /// longest waiters first, without waking them. Returns how many moved.
 pub fn requeue(from: u64, to: u64, max: usize) -> usize {
-    let _sched = SCHED.guard();
-    let t = threads();
+    let mut sched = sched();
+    let t = &mut *sched;
     if from == to {
         return t
             .slots
@@ -760,7 +780,14 @@ pub fn requeue(from: u64, to: u64, max: usize) -> usize {
 /// Makes a blocked thread runnable, by [`wake`] or because its deadline
 /// passed (then x0 holds what the handler returned already). The wake
 /// waits in its slot for the core that runs it (`woken`).
-fn resume(s: &mut Thread, timed_out: bool) {
+fn resume(t: &mut Threads, i: usize, timed_out: bool) {
+    resume_slot(&mut t.slots[i], timed_out);
+    t.offer = true;
+}
+
+/// [`resume`] for a thread outside the table (a stopped process's,
+/// [`take_out`]).
+fn resume_slot(s: &mut Thread, timed_out: bool) {
     let w = s.wait.take().expect("blocked thread without a wait");
     s.state = State::Runnable;
     if !timed_out {
@@ -800,8 +827,8 @@ fn resume(s: &mut Thread, timed_out: bool) {
 /// ([`exit_current`]) ends the process. That can't change before the
 /// thread's trap ends, since its domain's traps take turns.
 pub fn is_last() -> bool {
-    let _sched = SCHED.guard();
-    let t = threads();
+    let mut sched = sched();
+    let t = &mut *sched;
     let cur = t.current();
     let process = t.slots[cur].process;
     !t.slots
@@ -815,8 +842,8 @@ pub fn is_last() -> bool {
 /// the process ends with `status`.
 pub fn exit_current(status: u32) {
     let last = {
-        let _sched = SCHED.guard();
-        let t = threads();
+        let mut sched = sched();
+        let t = &mut *sched;
         let cur = t.current();
         let process = t.slots[cur].process;
         let ctid = t.slots[cur].clear_child_tid;
@@ -824,7 +851,7 @@ pub fn exit_current(status: u32) {
             // SAFETY: mapped and writable (made so just above); the
             // program's own address, in the current space.
             unsafe { (ctid as *mut u32).write_volatile(0) };
-            wake(ctid, usize::MAX);
+            wake_in(t, ctid, usize::MAX);
         }
         ended(&mut t.slots[cur]);
         t.core().reschedule = true;
@@ -841,8 +868,8 @@ pub fn exit_current(status: u32) {
 /// another core runs until that core's next trap, which then runs another
 /// thread (`current_gone`).
 pub(crate) fn end_process(process: usize) {
-    let _sched = SCHED.guard();
-    let t = threads();
+    let mut sched = sched();
+    let t = &mut *sched;
     for s in t
         .slots
         .iter_mut()
@@ -869,8 +896,8 @@ fn woken(frame: &mut TrapFrame, restart_deadline: &mut Option<Option<u64>>, w: W
 /// Called after every syscall handler. A restarted syscall that didn't
 /// block again is done, so its saved deadline no longer applies.
 pub(crate) fn syscall_done() {
-    let _sched = SCHED.guard();
-    let t = threads();
+    let mut sched = sched();
+    let t = &mut *sched;
     let cur = t.current();
     t.slots[cur].restart_deadline = None;
 }
@@ -880,8 +907,8 @@ pub(crate) fn syscall_done() {
 /// blocked keeps its registers in its slot from now on, where a later
 /// wake is applied when it's switched in (`now_runs`).
 pub(crate) fn save_blocked(frame: &mut TrapFrame) {
-    let _sched = SCHED.guard();
-    let t = threads();
+    let mut sched = sched();
+    let t = &mut *sched;
     let cur = t.current();
     let s = &mut t.slots[cur];
     if let Some(w) = s.woken.take() {
@@ -905,8 +932,8 @@ pub(crate) fn schedule_if_needed(frame: &mut TrapFrame) {
         switch_if_needed(frame);
         // A signal for the thread that runs now: its handler first.
         let (cur, sig, blocked) = {
-            let _sched = SCHED.guard();
-            let t = threads();
+            let mut sched = sched();
+            let t = &mut *sched;
             let cur = t.current();
             let ready = t.slots[cur].pending & !t.slots[cur].blocked;
             if t.slots[cur].state != State::Runnable || ready == 0 {
@@ -915,7 +942,7 @@ pub(crate) fn schedule_if_needed(frame: &mut TrapFrame) {
             // Delivering it may end the process, whose hooks need the
             // kernel lock: taken first, which may wait (then look again).
             if !cores::held() {
-                drop(_sched);
+                drop(sched);
                 domain::upgrade();
                 continue;
             }
@@ -925,8 +952,7 @@ pub(crate) fn schedule_if_needed(frame: &mut TrapFrame) {
         };
         // None: the process ended, switch again.
         if let Some(b) = signal::deliver(frame, sig, blocked) {
-            let _sched = SCHED.guard();
-            threads().slots[cur].blocked = b;
+            sched().slots[cur].blocked = b;
         }
     }
 }
@@ -937,8 +963,8 @@ pub(crate) fn schedule_if_needed(frame: &mut TrapFrame) {
 /// syscall restarting on a wake runs again after the handler; any other
 /// returns `EINTR`.
 pub(crate) fn interrupt(process: usize, pid: u64, bits: u64) {
-    let _sched = SCHED.guard();
-    let t = threads();
+    let mut sched = sched();
+    let t = &mut *sched;
     let mine = |s: &Thread| s.process == process && s.state != State::Free;
     let Some(i) = (0..t.slots.len())
         .find(|&i| mine(&t.slots[i]) && t.slots[i].tid == pid)
@@ -952,30 +978,25 @@ pub(crate) fn interrupt(process: usize, pid: u64, bits: u64) {
         if let Some(w) = s.wait.as_mut().filter(|w| w.on_wake != OnWake::Restart) {
             w.on_wake = OnWake::Return((-(Errno::EINTR.0 as i64)) as u64);
         }
-        resume(s, false);
-        offer_unclaimed(t);
+        resume(t, i, false);
     }
 }
 
 /// The running thread's blocked signals become `mask` (`rt_sigreturn`).
 pub(crate) fn set_blocked(mask: u64) {
-    let _sched = SCHED.guard();
-    let t = threads();
+    let mut sched = sched();
+    let t = &mut *sched;
     let cur = t.current();
     t.slots[cur].blocked = mask;
 }
 
 fn wake_expired(t: &mut Threads, now: u64) {
-    let mut woken = false;
-    for s in t.slots.iter_mut() {
+    for i in 0..t.slots.len() {
+        let s = &t.slots[i];
         if s.state == State::Blocked && s.wait.is_some_and(|w| w.deadline.is_some_and(|d| d <= now))
         {
-            resume(s, true);
-            woken = true;
+            resume(t, i, true);
         }
-    }
-    if woken {
-        offer_unclaimed(t);
     }
 }
 
@@ -986,8 +1007,7 @@ fn wake_expired(t: &mut Threads, now: u64) {
 /// from starving the others.
 pub(crate) fn preempt(frame: &mut TrapFrame) {
     {
-        let _sched = SCHED.guard();
-        wake_expired(threads(), clock::uptime_ns());
+        wake_expired(&mut sched(), clock::uptime_ns());
     }
     subsystem::poll_devices_if_due();
     schedule_if_needed(frame);
@@ -996,8 +1016,11 @@ pub(crate) fn preempt(frame: &mut TrapFrame) {
 /// Arms the timer for the next preemption point: the end of the running
 /// thread's slice, or a sleeping thread's deadline if that comes first.
 pub(crate) fn arm_timer() {
-    let _sched = SCHED.guard();
-    let t = threads();
+    arm_timer_in(&mut sched());
+}
+
+/// [`arm_timer`] under a hold of [`SCHED`].
+fn arm_timer_in(t: &mut Threads) {
     let slice_end = t.core().running_since + SLICE_NS;
     let mine = earliest_of(t, cores::index());
     irq::timer_at(mine.map_or(slice_end, |d| d.min(slice_end)));
@@ -1006,8 +1029,8 @@ pub(crate) fn arm_timer() {
 
 fn switch_if_needed(frame: &mut TrapFrame) {
     let (cur, ended) = {
-        let _sched = SCHED.guard();
-        let t = threads();
+        let mut sched = sched();
+        let t = &mut *sched;
         let me = cores::index();
         let cur = t.current();
         // Ended while it ran, by another core.
@@ -1066,8 +1089,8 @@ fn switch_if_needed(frame: &mut TrapFrame) {
     // What other cores did meanwhile is in the slots now. The thread's
     // registers come from its slot, also when it continues (a wake may
     // have changed them, another core may have run it).
-    let _sched = SCHED.guard();
-    let t = threads();
+    let mut sched = sched();
+    let t = &mut *sched;
     t.core().running_since = clock::uptime_ns();
     now_runs(t, next);
     process::switch_process(t.slots[next].process);
@@ -1075,8 +1098,6 @@ fn switch_if_needed(frame: &mut TrapFrame) {
     *frame = s.frame;
     simd::load_program(&s.fp);
     write_tpidr(s.tpidr);
-    // What this core left may be another's to run.
-    offer_unclaimed(t);
 }
 
 /// The longest (ns) the subsystems act in a row while no thread can run,
@@ -1146,8 +1167,7 @@ fn view(t: &Threads, me: usize) -> View {
 
 /// The view under its own hold of [`SCHED`].
 fn view_now(me: usize) -> View {
-    let _sched = SCHED.guard();
-    view(threads(), me)
+    view(&sched(), me)
 }
 
 /// Chooses the next thread for the calling core to run: round-robin after
@@ -1161,8 +1181,8 @@ fn pick(cur: usize) -> usize {
     loop {
         let now = clock::uptime_ns();
         let v = {
-            let _sched = SCHED.guard();
-            let t = threads();
+            let mut sched = sched();
+            let t = &mut *sched;
             wake_expired(t, now);
             let len = t.slots.len();
             if let Some(idx) = (1..=len)
@@ -1197,8 +1217,8 @@ fn pick(cur: usize) -> usize {
 
 /// True if core `me` may take a thread now.
 fn any_takeable(me: usize) -> bool {
-    let _sched = SCHED.guard();
-    let t = threads();
+    let mut sched = sched();
+    let t = &mut *sched;
     (0..t.slots.len()).any(|i| takeable(t, me, i))
 }
 
@@ -1358,8 +1378,7 @@ fn wait(until: u64, poll: bool) {
 /// kernel lock.
 fn finish() -> ! {
     let all_free = {
-        let _sched = SCHED.guard();
-        threads()
+        sched()
             .slots
             .iter()
             .all(|s| s.state == State::Free || process::helper_of(s.process))
@@ -1387,10 +1406,7 @@ fn deadlock() -> ! {
     klog!("DEADLOCK: every thread is blocked and none has a timeout");
     for i in 0.. {
         // A copy: reporting it reads its process, not under `SCHED`.
-        let Some(s) = ({
-            let _sched = SCHED.guard();
-            threads().slots.get(i).copied()
-        }) else {
+        let Some(s) = ({ sched().slots.get(i).copied() }) else {
             break;
         };
         if s.state != State::Blocked {
@@ -1428,18 +1444,15 @@ pub(crate) fn current_domain() -> Domain {
 /// domain's lock (`domain::enter`). False if its process ended meanwhile
 /// (from another core): the core lets go of it and picks again.
 fn take(next: usize) -> bool {
-    let d = {
-        let _sched = SCHED.guard();
-        process::domain_of(threads().slots[next].process)
-    };
+    let d = { process::domain_of(sched().slots[next].process) };
     domain::enter(d);
-    let _sched = SCHED.guard();
-    let s = &mut threads().slots[next];
+    let mut sched = sched();
+    let s = &mut sched.slots[next];
     if s.state != State::Free && process::domain_of(s.process) == d {
         return true;
     }
     s.on = NOT_ON;
-    drop(_sched);
+    drop(sched);
     domain::leave();
     false
 }
