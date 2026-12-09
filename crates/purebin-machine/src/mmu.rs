@@ -1089,13 +1089,15 @@ fn set_pte(va: usize, entry: u64) {
 /// 2 MiB at a time where no page table exists. Demand-zero reservations
 /// stay: touching an unmapped page again gives a zero page.
 ///
-/// The first [`FLUSH_PAGES`] pages' translations are dropped one by one;
-/// past that, the whole TLB is flushed once at the end. A program
-/// leaving unmaps thousands of pages (Node: about 8,000), and the
-/// barriers of a flush per page cost more than refilling the TLB.
+/// The pages' translations are dropped together at the end: the entries
+/// written, one barrier, an invalidation per page, one barrier to
+/// complete them. Past [`FLUSH_PAGES`] pages the whole TLB is flushed
+/// instead: a program leaving unmaps thousands of pages (Node: about
+/// 8,000), and refilling the TLB costs less than invalidating each.
 pub fn unmap_range(start: usize, end: usize) -> usize {
     const BLOCK: usize = PAGE_SIZE * 512;
     let mut freed = 0;
+    let mut dropped = [0usize; FLUSH_PAGES];
     let mut va = start;
     while va < end {
         if !is_user_va(va) {
@@ -1111,22 +1113,28 @@ pub fn unmap_range(start: usize, end: usize) -> usize {
         let old = mem::replace(slot, 0);
         if old & VALID != 0 {
             if freed < FLUSH_PAGES {
-                // SAFETY: TLB maintenance only: drops a stale translation
-                // for `va`.
-                unsafe {
-                    asm!("dsb ishst", "tlbi vaae1, {}", "dsb ish", "isb", in(reg) (va >> 12) as u64, options(nostack))
-                };
+                dropped[freed] = va;
             }
-            // Freed before the flush below: until it, only the program
-            // could still reach the frame through a stale translation, and
-            // the program doesn't run before it (the kernel reaches frames
-            // through its own mapping).
+            // Freed before the invalidation below: until it, only the
+            // program could still reach the frame through a stale
+            // translation, and the program doesn't run before it (the
+            // kernel reaches frames through its own mapping).
             drop_page(old);
             freed += 1;
         }
         va += PAGE_SIZE;
     }
-    if freed > FLUSH_PAGES {
+    if (1..=FLUSH_PAGES).contains(&freed) {
+        // SAFETY: TLB maintenance only: the entries' writes are seen by
+        // the table walker, then their stale translations are dropped.
+        unsafe {
+            asm!("dsb ishst", options(nostack));
+            for &va in &dropped[..freed] {
+                asm!("tlbi vaae1, {}", in(reg) (va >> 12) as u64, options(nostack));
+            }
+            asm!("dsb ish", "isb", options(nostack));
+        }
+    } else if freed > FLUSH_PAGES {
         // SAFETY: TLB maintenance only: drops every stale translation.
         unsafe {
             asm!(
