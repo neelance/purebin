@@ -1047,9 +1047,17 @@ pub fn copy_space(src: usize) -> usize {
 /// Loads root table `root` into TTBR0. There are no ASIDs, so it forgets
 /// the old table's translations and any instructions cached for its
 /// addresses.
+///
+/// The instruction cache is invalidated here even where it is physically
+/// tagged (an `ic iallu`: ~50 ns accelerated, beside the TLB's refill):
+/// code the kernel copies without [`sync_icache`] (a fork's pages, an
+/// `mremap`'s) is then fetched afresh by any core that runs it, with no
+/// rule for each copy to follow.
 fn switch_to_table(root: usize) {
     // A space freed elsewhere while this core had it loaded (`free_space`)
-    // is released by the core that loads another, under the same lock.
+    // is released by the core that loads another, under the same lock:
+    // without it, `free_space` could see the space still loaded here and
+    // mark it doomed just after this core looked for doomed ones.
     let _mem = mem_lock();
     let old = ROOT[cores::index()].swap(root, Ordering::Relaxed);
     // SAFETY: `root` is a space's table, a copy of the kernel's template
