@@ -135,6 +135,9 @@ pub struct Map {
     made_from: RefCell<Vec<Made>>,
     publishes: Cell<u32>,
     reader: OnceCell<&'static Reader>,
+    /// Whether it was ready in a graph pass ([`purebin_graph::pass`]):
+    /// asking looks at every run.
+    ready_in: Cell<Option<(u64, bool)>>,
 }
 
 /// What a result was made from: each merged run's exit status and output
@@ -166,6 +169,7 @@ impl Map {
             result: RefCell::new(None),
             made_from: RefCell::default(),
             publishes: Cell::new(0),
+            ready_in: Cell::new(None),
             reader: OnceCell::new(),
         }));
         let _ = map.reader.set(Box::leak(Box::new(Reader(map))));
@@ -290,14 +294,25 @@ impl Node for Map {
     /// from its runs as they are: a tree with every run ready, or no tree
     /// while the same runs have failed. Its reader is ready only with a
     /// tree.
+    /// Kept for the graph pass under way, as a run's is.
     fn ready(&self) -> bool {
-        self.evaluated()
+        let pass = purebin_graph::pass();
+        if let (Some(p), Some((q, ready))) = (pass, self.ready_in.get())
+            && p == q
+        {
+            return ready;
+        }
+        let ready = self.evaluated()
             && match &*self.result.borrow() {
                 Some(Ok(_)) => self.runs.borrow().values().all(|r| r.ready()),
                 Some(Err(_)) => true,
                 None => false,
             }
-            && self.outcomes().as_ref() == Some(&*self.made_from.borrow())
+            && self.outcomes().as_ref() == Some(&*self.made_from.borrow());
+        if let Some(p) = pass {
+            self.ready_in.set(Some((p, ready)));
+        }
+        ready
     }
 
     /// Its input and, once the evaluation is for it, its runs, so it

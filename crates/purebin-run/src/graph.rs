@@ -114,8 +114,11 @@ impl Job for Evaluated {
     fn begin(&self) {
         goal(self.0);
     }
+    /// In a pass ([`purebin_graph::in_pass`]), the last step's when nothing
+    /// changed since: a map's status asks each of its runs, several times,
+    /// and the kernel asks after every step that moved nothing.
     fn status(&self) -> Option<u32> {
-        self.0.status()
+        purebin_graph::in_pass(subsystem::changes(), || self.0.status())
     }
 }
 

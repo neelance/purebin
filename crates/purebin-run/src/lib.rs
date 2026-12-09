@@ -463,6 +463,18 @@ impl Run {
 
     /// Each input's tree version now. A named tree's comes from its name,
     /// so fetching its contents doesn't change it.
+    /// True if [`hashes`](Self::hashes) is what it saw: asked of every run
+    /// at each step, so it allocates nothing.
+    fn saw_inputs_as_they_are(&self) -> bool {
+        self.seen.borrow().as_ref().is_some_and(|seen| {
+            seen.len() == self.inputs.len()
+                && seen
+                    .iter()
+                    .zip(&self.inputs)
+                    .all(|(h, i)| *h == i.var().tree().version())
+        })
+    }
+
     fn hashes(&self) -> Vec<[u8; 32]> {
         self.inputs
             .iter()
@@ -622,7 +634,7 @@ impl Node for Run {
             return ready;
         }
         let ready = matches!(*self.state.borrow(), State::Ended(..))
-            && self.seen.borrow().as_ref() == Some(&self.hashes())
+            && self.saw_inputs_as_they_are()
             && !self.retry_due()
             && self.inputs_ready();
         if let Some(p) = pass {

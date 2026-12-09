@@ -1142,28 +1142,50 @@ fn idle_duty(
     // something), after each pause while they still do something (a step
     // cut short goes on), at once after they started a thread, and at
     // least every IDLE_POLL_NS. Once they settle, the threads' syscalls
-    // don't wake them: what they wait for comes as an event.
+    // don't wake them: what they wait for comes as an event. When they
+    // found nothing to do, events wait until twice as long as that took has
+    // passed: a step over a big graph, asked at every packet of a transfer,
+    // would otherwise hold the lock most of the time. While a thread
+    // waits for the host, the devices are polled throughout the pause (its
+    // answer would otherwise wait for it, and a pause can last several
+    // times as long as asked).
     if elsewhere {
         static SEEN: AtomicU64 = AtomicU64::new(u64::MAX);
         static LAST: AtomicU64 = AtomicU64::new(0);
         // They did something: they look again after the pause.
         static MORE: AtomicBool = AtomicBool::new(false);
+        // Before this, events wait (they found nothing to do).
+        static RESTED: AtomicU64 = AtomicU64::new(0);
         subsystem::poll_devices();
         let events = cores::events();
-        if events != SEEN.load(Relaxed)
+        let rested = RESTED.load(Relaxed);
+        if (events != SEEN.load(Relaxed) && now >= rested)
             || MORE.swap(false, Relaxed)
             || now >= LAST.load(Relaxed) + goals::IDLE_POLL_NS
         {
             SEEN.store(events, Relaxed);
             LAST.store(now, Relaxed);
             let work = cores::work();
-            MORE.store(goals::idle(), Relaxed);
+            let more = goals::idle();
+            MORE.store(more, Relaxed);
+            if !more {
+                let took = clock::uptime_ns() - now;
+                RESTED.store(now + 3 * took, Relaxed);
+            }
             if cores::work() != work {
                 return None; // it started something: maybe more at once
             }
         }
         let pause = now + IDLE_PAUSE_NS;
-        return Some((mine.map_or(pause, |d| d.min(pause)), false));
+        let pause = match RESTED.load(Relaxed) {
+            r if r > now && events != SEEN.load(Relaxed) => pause.min(r),
+            _ => pause,
+        };
+        let host_waits = {
+            let _sched = SCHED.guard();
+            waits_for_host(threads())
+        };
+        return Some((mine.map_or(pause, |d| d.min(pause)), host_waits));
     }
     // Idle. Devices first (a packet may wake a thread).
     if subsystem::poll_devices() {
@@ -1203,9 +1225,7 @@ fn idle_duty(
                 .iter()
                 .any(|s| s.on != NOT_ON && s.on as usize != me),
             t.slots.iter().any(|s| s.state == State::Runnable),
-            t.slots
-                .iter()
-                .any(|s| s.state == State::Blocked && s.wait.is_some_and(|w| w.host)),
+            waits_for_host(t),
         )
     };
     let live = elsewhere || runnable || host_waits || goals::kept_alive();
@@ -1218,11 +1238,25 @@ fn idle_duty(
     Some((until, true))
 }
 
+/// Whether a thread waits for the host (`Ctx::block_for_host`): what wakes
+/// it comes from a device poll.
+fn waits_for_host(t: &Threads) -> bool {
+    t.slots
+        .iter()
+        .any(|s| s.state == State::Blocked && s.wait.is_some_and(|w| w.host))
+}
+
+/// How often (ns) the idle duty polls the devices while it waits polling:
+/// often enough that an answer from the host isn't kept waiting, seldom
+/// enough that it rarely holds the kernel lock when another core's
+/// syscall needs it.
+const WAIT_POLL_NS: u64 = 10_000;
+
 /// Waits, holding no lock, until `until` (ns since boot), or until another
 /// core offers work (`cores::offer`), or a device poll did something. With
 /// `poll` (the idle duty's, while no other core runs a thread, so none
-/// polls the devices after its syscalls) it polls them meanwhile, as
-/// nothing else can change anything before then; else it sleeps.
+/// polls the devices after its syscalls, or while a thread waits for the
+/// host) it polls them every [`WAIT_POLL_NS`] meanwhile; else it sleeps.
 fn wait(until: u64, poll: bool) {
     if cores::has_duty() {
         cores::duty_waits_until(until);
@@ -1230,13 +1264,15 @@ fn wait(until: u64, poll: bool) {
     mmu::park();
     let seen = cores::work();
     if poll {
+        let mut next = 0;
         while cores::work() == seen && clock::uptime_ns() < until {
-            if cores::try_lock() {
+            if clock::uptime_ns() >= next && cores::try_lock() {
                 let polled = subsystem::poll_devices();
                 cores::unlock();
                 if polled {
                     return;
                 }
+                next = clock::uptime_ns() + WAIT_POLL_NS;
             }
             hint::spin_loop();
         }

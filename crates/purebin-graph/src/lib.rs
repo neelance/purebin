@@ -84,11 +84,13 @@ pub enum Step {
     /// batches, and one walk takes them all.
     Settled,
     /// Nothing to do now: it waits for a thread (a run's execution) or
-    /// another node.
+    /// another node. It changed nothing another node's readiness sees, so
+    /// what the nodes said in the pass still holds ([`pass`]).
     Waits,
     /// Nothing to do now: it waits for something outside the kernel (the
     /// network, a DNS answer, the host). The kernel stays up while nothing
-    /// else moves instead of reporting a deadlock.
+    /// else moves instead of reporting a deadlock. Like [`Step::Waits`], it
+    /// changed nothing another node's readiness sees.
     WaitsOutside,
 }
 
@@ -272,7 +274,8 @@ pub fn inputs_ready(node: &dyn Node) -> bool {
 
 /// The pass of [`step`] under way, if any; with an [`Evaluator`], the pass
 /// starts at the walk before the step. Within a pass only an advance
-/// changes a node's readiness, and an advance starts a new pass. So a node
+/// changes a node's readiness, and an advance that changed something
+/// starts a new pass (one that waits changed nothing: [`Step::Waits`]). So a node
 /// whose [`ready`](Node::ready) asks its inputs (a run) may keep its answer
 /// for the pass. In a graph where nodes share inputs (a chain of runs, each
 /// one's input made of the last one's and its output), each node is then
@@ -282,33 +285,97 @@ pub fn pass() -> Option<u64> {
     (PASS_DEPTH.load(Relaxed) > 0).then(|| PASS.load(Relaxed))
 }
 
-/// The current pass, bumped at each pass's start and end and around each
-/// advance.
+/// `f`, which asks nodes and advances none, in a pass: the nodes keep
+/// their answers as in a step's. An exit code asked outside a step (is it
+/// known yet?) then asks each run once, not once per path to it and per
+/// question about it. `changes` counts what may have changed readiness
+/// from outside the graph, as for [`Evaluator::step_for`]: if neither it
+/// nor any node moved since the last step ended, the pass is that step's,
+/// and what its nodes said holds.
+pub fn in_pass<R>(changes: u64, f: impl FnOnce() -> R) -> R {
+    let _pass = Pass::begin_after(changes);
+    f()
+}
+
+/// The current pass: a new one at each pass's start and end and around
+/// each advance (from [`PASSES`], so none is used twice).
 static PASS: AtomicU64 = AtomicU64::new(0);
+/// The last pass given out.
+static PASSES: AtomicU64 = AtomicU64::new(0);
 /// How many [`step`]s are under way (one inside another's advance too).
 static PASS_DEPTH: AtomicUsize = AtomicUsize::new(0);
+/// Counts advances that changed something (not [`Step::Waits`] or
+/// [`Step::WaitsOutside`]), nested ones too.
+static MOVES: AtomicU64 = AtomicU64::new(0);
 
-/// A pass of [`step`], under way while it lives.
-struct Pass;
+/// The last pass of an [`Evaluator`]'s step, as it ended: its id, and the
+/// counts of moves and of changes from outside then. Zero: none.
+static LAST: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+
+/// A pass of [`step`], under way while it lives. With the count of changes
+/// from outside, if known ([`Evaluator::step_for`]): it's then kept as the
+/// [`LAST`] one when it ends.
+struct Pass(Option<u64>);
 
 impl Pass {
     fn begin() -> Pass {
-        use core::sync::atomic::Ordering::Relaxed;
-        PASS.fetch_add(1, Relaxed);
-        PASS_DEPTH.fetch_add(1, Relaxed);
-        Pass
+        Pass::begin_with(None)
     }
-    /// A node advanced: what was ready may not be, and the other way.
-    fn advanced() {
-        PASS.fetch_add(1, Ordering::Relaxed);
+    fn begin_with(changes: Option<u64>) -> Pass {
+        Pass::new();
+        PASS_DEPTH.fetch_add(1, Ordering::Relaxed);
+        Pass(changes)
+    }
+    /// The [`LAST`] pass again if nothing moved since it ended and
+    /// `changes` is what it was; else a new one.
+    fn begin_after(changes: u64) -> Pass {
+        let last = LAST.each_ref().map(|a| a.load(Ordering::Relaxed));
+        if PASS_DEPTH.load(Ordering::Relaxed) == 0
+            && last[0] != 0
+            && last[1] == MOVES.load(Ordering::Relaxed)
+            && last[2] == changes
+        {
+            PASS.store(last[0], Ordering::Relaxed);
+            PASS_DEPTH.fetch_add(1, Ordering::Relaxed);
+            return Pass(None);
+        }
+        Pass::begin()
+    }
+    /// A pass no node has seen.
+    fn new() {
+        let p = PASSES.fetch_add(1, Ordering::Relaxed) + 1;
+        PASS.store(p, Ordering::Relaxed);
+    }
+    /// Advances `node` in a pass of its own. If it changed nothing (it
+    /// waits), and no step inside it moved anything, the pass before it
+    /// goes on: what the nodes said in it still holds. Else a new one
+    /// begins: what was ready may not be, and the other way.
+    fn advance(node: &dyn Node) -> Step {
+        let (before, moves) = (PASS.load(Ordering::Relaxed), MOVES.load(Ordering::Relaxed));
+        Pass::new();
+        let step = node.advance();
+        if matches!(step, Step::Waits | Step::WaitsOutside)
+            && MOVES.load(Ordering::Relaxed) == moves
+        {
+            PASS.store(before, Ordering::Relaxed);
+        } else {
+            MOVES.fetch_add(1, Ordering::Relaxed);
+            Pass::new();
+        }
+        step
     }
 }
 
 impl Drop for Pass {
     fn drop(&mut self) {
-        use core::sync::atomic::Ordering::Relaxed;
-        PASS_DEPTH.fetch_sub(1, Relaxed);
-        PASS.fetch_add(1, Relaxed);
+        if PASS_DEPTH.fetch_sub(1, Ordering::Relaxed) == 1
+            && let Some(changes) = self.0
+        {
+            LAST[0].store(PASS.load(Ordering::Relaxed), Ordering::Relaxed);
+            LAST[1].store(MOVES.load(Ordering::Relaxed), Ordering::Relaxed);
+            LAST[2].store(changes, Ordering::Relaxed);
+        }
+        Pass::new();
     }
 }
 
@@ -334,9 +401,7 @@ fn step_in_pass(needed: &[&'static dyn Node]) -> Step {
         if node.ready() || !inputs_ready(*node) {
             continue;
         }
-        Pass::advanced();
-        let step = node.advance();
-        Pass::advanced();
+        let step = Pass::advance(*node);
         match step {
             Step::Moved => return Step::Moved,
             Step::MovedQuietly | Step::Settled => moved = true,
@@ -418,8 +483,8 @@ impl Evaluator {
     /// are one [`pass`]: a node whose inputs depend on readiness (a map's on
     /// its runs' outcomes) asks each node once, and the step finds those
     /// answers kept.
-    fn with_needed<R>(&self, f: impl FnOnce(&[&'static dyn Node]) -> R) -> R {
-        let _pass = Pass::begin();
+    fn with_needed<R>(&self, changes: Option<u64>, f: impl FnOnce(&[&'static dyn Node]) -> R) -> R {
+        let _pass = Pass::begin_with(changes);
         let mut list = self.needed.take();
         list.clear();
         let mut i = 0;
@@ -434,8 +499,8 @@ impl Evaluator {
 
     /// Calls `f` with the list the last walk made, without walking again,
     /// in a pass of its own.
-    fn with_listed<R>(&self, f: impl FnOnce(&[&'static dyn Node]) -> R) -> R {
-        let _pass = Pass::begin();
+    fn with_listed<R>(&self, changes: u64, f: impl FnOnce(&[&'static dyn Node]) -> R) -> R {
+        let _pass = Pass::begin_with(Some(changes));
         let list = self.needed.take();
         let r = f(&list);
         self.needed.set(list);
@@ -472,10 +537,13 @@ impl Evaluator {
             len
         };
         let step = match cut {
-            Some(r) if r.goals == goals && r.len == listed() => {
-                self.with_listed(|needed| self.ask(needed, cut, goals, changes, out_of_time))
-            }
-            _ => self.with_needed(|needed| self.ask(needed, cut, goals, changes, out_of_time)),
+            Some(r) if r.goals == goals && r.len == listed() => self
+                .with_listed(changes, |needed| {
+                    self.ask(needed, cut, goals, changes, out_of_time)
+                }),
+            _ => self.with_needed(Some(changes), |needed| {
+                self.ask(needed, cut, goals, changes, out_of_time)
+            }),
         };
         if let Some(step) = step
             && step != Step::Moved
@@ -523,9 +591,7 @@ impl Evaluator {
             r.left -= 1;
             let mut went_on = false;
             if !node.ready() && inputs_ready(node) {
-                Pass::advanced();
-                let step = node.advance();
-                Pass::advanced();
+                let step = Pass::advance(node);
                 match step {
                     Step::Moved => return Some(Step::Moved),
                     Step::MovedQuietly | Step::Settled => {
@@ -558,7 +624,7 @@ impl Evaluator {
 
     /// Tells `each` why each node the goals need failed ([`failures`]).
     pub fn failures(&self, each: &mut dyn FnMut(fmt::Arguments<'_>)) {
-        self.with_needed(|needed| failures(needed, each))
+        self.with_needed(None, |needed| failures(needed, each))
     }
 }
 

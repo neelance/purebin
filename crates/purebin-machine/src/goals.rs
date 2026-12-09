@@ -5,11 +5,13 @@
 //! subsystem (`purebin_run::graph`), like any other work outside syscalls.
 
 use core::ptr::{addr_of, addr_of_mut};
+use core::sync::atomic::Ordering::Relaxed;
+use core::sync::atomic::{AtomicBool, AtomicU64};
 use core::{fmt, ptr};
 
-use crate::exit_code;
 use crate::kernel::get;
 use crate::subsystem::subsystems;
+use crate::{cores, exit_code};
 
 /// Panics at boot if the harness made processes but named no job (no exit
 /// code, nothing served), so nothing would ever run.
@@ -51,13 +53,37 @@ pub const IDLE_POLL_NS: u64 = 100_000_000;
 /// ([`Subsystem::idle`]; the graph's evaluator takes a step). If none does
 /// and the exit code is known, it exits with it. Asking for the exit code
 /// may begin its next phase. True if something was done.
+///
+/// The exit code is asked for only if something may have changed it since
+/// it was last: a subsystem acted, or an event came ([`cores::event`]: a
+/// process ended, a device poll woke a thread). Asking can take long (a
+/// map's status looks at each of its runs), and while threads run on
+/// other cores the idle duty asks after every pause, under the kernel
+/// lock.
 pub(crate) fn idle() -> bool {
     // SAFETY: the kernel lock; hooks are only added, never removed.
     for hook in unsafe { (*addr_of!(IDLE_HOOKS)).iter().flatten() } {
         hook();
     }
-    subsystems().any(|s| s.idle()) || exit_code_known()
+    if subsystems().any(|s| s.idle()) {
+        ACTED.store(true, Relaxed);
+        return true;
+    }
+    let acted = ACTED.swap(false, Relaxed);
+    let events = cores::events();
+    if !acted && CHECKED_AT.swap(events, Relaxed) == events {
+        return false;
+    }
+    CHECKED_AT.store(events, Relaxed);
+    exit_code_known()
 }
+
+/// A subsystem acted since the exit code was last asked for.
+static ACTED: AtomicBool = AtomicBool::new(true);
+
+/// The count of events ([`cores::events`]) when the exit code was last
+/// asked for.
+static CHECKED_AT: AtomicU64 = AtomicU64::new(u64::MAX);
 
 static mut IDLE_HOOKS: [Option<fn()>; 4] = [None; 4];
 
