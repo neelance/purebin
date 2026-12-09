@@ -153,7 +153,9 @@ pub const KERNEL_PANIC_EXIT_CODE: u32 = 101;
 ///   code waits behind a failure, which is named first.
 ///
 /// A process killed by signal n has the status 128 + n, as a shell reports
-/// it ([`Ended`]); a fault in a program is one ([`trap::EXIT_SIGSEGV`]).
+/// it ([`Ended`]); a program's fault kills its process with the signal
+/// Linux would send (139 for `SIGSEGV`), and the kernel exits with that
+/// only if the process's status is its exit code.
 pub fn exit(code: u32) -> ! {
     use core::sync::atomic::{AtomicUsize, Ordering};
     /// The core that exits, plus one.

@@ -257,6 +257,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "crash"
+version = "0.1.0"
+dependencies = [
+ "purebin-machine",
+ "purebin-posix",
+ "purebin-run",
+]
+
+[[package]]
 name = "crypto-common"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"

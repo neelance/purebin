@@ -10,3 +10,4 @@ waitid: reaped it; again: ECHILD
 fork: my copy is still 1
 kill: the handler ran 1 time(s), wrote signal 17
 waitpid: that child, killed 1, signal 9
+a child that crashed: that child, killed 1, signal 11

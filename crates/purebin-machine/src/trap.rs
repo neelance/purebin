@@ -8,11 +8,11 @@ use crate::process::{Addr, Label};
 use crate::simd::FpState;
 use crate::{domain, exit, irq, klog, mmu, process, simd, syscall, thread};
 
-/// Exit codes for faults in the program, mirroring a shell's 128 + signal.
-pub const EXIT_SIGILL: u32 = 128 + 4;
-pub const EXIT_SIGTRAP: u32 = 128 + 5;
-pub const EXIT_SIGBUS: u32 = 128 + 7;
-pub const EXIT_SIGSEGV: u32 = 128 + 11;
+/// The signals a program's fault kills it with, as Linux's.
+const SIGILL: u32 = 4;
+const SIGTRAP: u32 = 5;
+const SIGBUS: u32 = 7;
+const SIGSEGV: u32 = 11;
 
 /// Registers saved on every exception. Layout is shared with the assembly below.
 #[repr(C)]
@@ -369,9 +369,18 @@ fn program_trap(kind: u64, esr: u64, far: u64, frame: &mut TrapFrame) {
         8 if is_translation_fault(esr) && mmu::fault_in(far as usize) => fault = true,
         // First write to a shared page (embedded code or data): copy it and retry.
         8 if is_permission_fault(esr) && mmu::copy_on_write(far as usize) => fault = true,
+        // A fault: its process is killed by the signal Linux would send
+        // (its handlers aren't run). That ends the process only: the
+        // kernel's exit code comes from its jobs, which may be that
+        // process's status, a graph's run that failed, or neither.
         8 => {
-            let code = report_fault("program crashed", esr, far, frame);
-            exit(code)
+            let signal = report_fault("program crashed", esr, far, frame);
+            // Ending a process needs the kernel lock; while this waited
+            // for it, another core may have ended the process already.
+            if domain::upgrade() || !thread::current_gone() {
+                process::current_process().kill(signal);
+            }
+            thread::schedule_if_needed(frame);
         }
         // An interrupt while a program ran (the kernel runs with them masked).
         _ => irq::handle(frame),
@@ -397,7 +406,7 @@ fn is_permission_fault(esr: u64) -> bool {
     ec == 0x24 && (esr & 0x3f) >> 2 == 0b0011
 }
 
-/// Logs a decoded fault and returns the exit code a shell would show.
+/// Logs a decoded fault and returns the signal Linux would send for it.
 fn report_fault(what: &str, esr: u64, far: u64, f: &TrapFrame) -> u32 {
     let ec = (esr >> 26) & 0x3f;
     let iss = esr & 0x1ff_ffff;
@@ -439,11 +448,11 @@ fn report_fault(what: &str, esr: u64, far: u64, f: &TrapFrame) -> u32 {
         klog!("  {}", line.as_str());
     }
     match ec {
-        0x00 | 0x0e | 0x18 => EXIT_SIGILL,
-        0x22 | 0x26 => EXIT_SIGBUS,
-        0x24 | 0x25 if iss & 0x3f == 0x21 => EXIT_SIGBUS,
-        0x3c => EXIT_SIGTRAP,
-        _ => EXIT_SIGSEGV,
+        0x00 | 0x0e | 0x18 => SIGILL,
+        0x22 | 0x26 => SIGBUS,
+        0x24 | 0x25 if iss & 0x3f == 0x21 => SIGBUS,
+        0x3c => SIGTRAP,
+        _ => SIGSEGV,
     }
 }
 

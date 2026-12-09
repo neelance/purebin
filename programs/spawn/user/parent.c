@@ -3,7 +3,8 @@
 // and fork: the child changes its copy of memory, talks with the parent
 // over a socketpair, then execs; the parent waits with waitid. Last, a
 // SIGCHLD handler that writes to a pipe (as libuv's does): a forked child
-// killed, the parent's read of that pipe answered by the handler.
+// killed, the parent's read of that pipe answered by the handler. And a
+// forked child that crashes: killed by SIGSEGV, the parent goes on.
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -95,5 +96,14 @@ int main(void) {
     printf("kill: the handler ran %d time(s), wrote signal %d\n", sigchld, c);
     w = waitpid(pid, &st, 0);
     printf("waitpid: %s, killed %d, signal %d\n", w == pid ? "that child" : "other", WIFSIGNALED(st), WTERMSIG(st));
+
+    pid = fork();
+    if (pid < 0) { perror("fork"); return 1; }
+    if (pid == 0) {
+        *(volatile int *)0 = 1; // a crash
+        _exit(0);
+    }
+    w = waitpid(pid, &st, 0);
+    printf("a child that crashed: %s, killed %d, signal %d\n", w == pid ? "that child" : "other", WIFSIGNALED(st), WTERMSIG(st));
     return 0;
 }
