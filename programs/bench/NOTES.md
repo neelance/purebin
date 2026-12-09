@@ -2,7 +2,10 @@
 
 Micro-benchmarks for comparing CPU emulation and hardware acceleration
 (`cargo xtask run bench --emulate` vs `cargo xtask run bench`): syscall round
-trip, a tight integer loop, and a 32 MiB allocation + memset.
+trip, a tight integer loop, a 32 MiB allocation + memset, and threads:
+a futex ping-pong between two, `sched_yield` while another yields, each
+again with 200 more threads waiting (what the scheduler's looks at its
+threads cost).
 
 Measured 2026-11-21 (Apple Silicon, QEMU 11.1.3), emulated → accelerated:
 a `getpid` round trip 1025 ns → 74 ns (trap, dispatch and register
