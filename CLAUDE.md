@@ -160,6 +160,13 @@ decide a change:
   test's output is observed under its conditions. A result that depends
   on more than its files names that state as an input (`world()`).
 
+## Fixing bugs
+
+For every bug found, ask: is there an architecture change (ideally a
+simplification) that would have made this bug less likely? If there is,
+make that change instead of, or as well as, the local fix, and say in
+the commit message which kind of bug it rules out.
+
 ## Gotchas
 
 - The kernel never touches FP/SIMD registers, and traps don't save them.
