@@ -365,18 +365,20 @@ pub fn names_directory(path: &[u8]) -> bool {
 }
 
 /// Registers on `p` what a dynamically linked glibc program needs whatever
-/// else it does: [`process::startup`], [`fd::heap`] (the loader maps its
-/// libraries) and [`fd::io`]. Also the loader's search for its libraries in
+/// else it does: [`process::startup`] (with `ioctl` on its descriptors:
+/// `fds.ioctl()`), [`fd::heap`] (the loader maps its libraries) and
+/// [`fd::io`]. Also the loader's search for its libraries in
 /// `files` (`openat`, `newfstatat`, `faccessat` for `/etc/ld.so.preload`,
 /// `fstat`), and glibc's start (`set_robust_list`, `rseq` unavailable,
 /// `prlimit64`). What the program can open is what `files` mounts, so a
 /// harness's table adds only what says something about the program.
 /// Shortcut: `mprotect` does nothing, and every page stays accessible.
 pub fn glibc(p: &Process, fds: &'static Fds, files: &'static Files) {
-    process::startup(p);
+    process::start(p);
     fd::heap(p, fds);
     fd::io(p, fds);
     purebin_machine::syscalls!(p, {
+        IOCTL           => fds.ioctl(),
         OPENAT          => files.openat(),
         NEWFSTATAT      => files.newfstatat(),
         FACCESSAT       => files.faccessat(),

@@ -17,10 +17,18 @@ use crate::{console, fd, mem, signal};
 /// about the program: files, writes, pipes, processes, the network, time.
 /// It must list none of theirs, as a syscall registered twice panics.
 pub fn startup(p: &Process) {
+    start(p);
+    purebin_machine::syscalls!(p, {
+        IOCTL => console::ioctl_not_a_tty,
+    });
+}
+
+/// [`startup`] without `ioctl`, for a table that has one on its
+/// descriptors ([`fs::glibc`](crate::fs::glibc)).
+pub(crate) fn start(p: &Process) {
     purebin_machine::syscalls!(p, {
         SET_TID_ADDRESS   => set_tid_address,
         SCHED_GETAFFINITY => sched_getaffinity_one_cpu,
-        IOCTL             => console::ioctl_not_a_tty,
         EXIT_GROUP        => exit,
     });
 }

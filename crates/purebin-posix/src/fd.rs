@@ -1022,6 +1022,25 @@ pub mod handlers {
     }
 
     handler! {
+        /// `ioctl(fd, request, arg)`: `FIONBIO` turns `O_NONBLOCK` on or off
+        /// (`*arg` nonzero: on), as `fcntl(F_SETFL)` does; libuv makes its
+        /// descriptors non-blocking this way. Other requests fail with
+        /// `ENOTTY`, as [`console::ioctl_not_a_tty`](crate::console::ioctl_not_a_tty):
+        /// nothing is a terminal.
+        pub fn ioctl(this: &Fds, ctx, fd: FdNum, request: u32, arg: UserPtr<i32>) -> SysResult {
+            const FIONBIO: u32 = 0x5421;
+            let e = this.entry(fd.raw())?;
+            if request != FIONBIO {
+                return Err(Errno::ENOTTY);
+            }
+            let on = arg.read(ctx)? != 0;
+            let keep = e.file.flags() & !O_NONBLOCK;
+            e.file.flags.set(keep | if on { O_NONBLOCK } else { 0 });
+            Ok(0)
+        }
+    }
+
+    handler! {
         /// `mmap(addr, len, prot, flags, fd, offset)`: anonymous memory (as
         /// [`purebin_posix::mem::mmap`](crate::mem::mmap)), or a copy of a
         /// file's bytes from `offset`. The rest of the last page stays
