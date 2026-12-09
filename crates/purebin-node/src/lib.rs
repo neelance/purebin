@@ -170,6 +170,9 @@ impl Node {
             SCHED_GETPARAM  => process::sched_getparam_other,
             SCHED_GETSCHEDULER => process::sched_getscheduler_other,
             SCHED_YIELD     => thread::sched_yield, // V8's threads, waiting
+            // A thread sleeping a moment (glibc's nanosleep), which npm's
+            // node does only now and then, when its threads meet just so.
+            CLOCK_NANOSLEEP => thread::clock_nanosleep,
             // Shortcut: thread names (pthread_setname_np) aren't kept.
             PRCTL           => purebin_posix::ignore,
             // Its handlers kept: libuv learns that a child ended from
