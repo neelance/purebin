@@ -184,6 +184,12 @@ impl Map {
         *self.reader.get().expect("map: its reader")
     }
 
+    /// The runs its mapping asked for when it last looked at its input, in
+    /// order: for showing them (`purebin_dashboard`'s groups).
+    pub fn runs(&self) -> Vec<&'static Run> {
+        self.runs.borrow().values().copied().collect()
+    }
+
     /// How often an output tree was published.
     pub fn publishes(&self) -> u32 {
         self.publishes.get()

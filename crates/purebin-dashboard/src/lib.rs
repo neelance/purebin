@@ -6,6 +6,7 @@
 //! ```ignore
 //! let dash = purebin_dashboard::serve(k, net);        // a program, port 7000 in `net`
 //! dash.run(npm).run(server);
+//! dash.group("codegen", move || step.runs());         // a map's runs: counts, the executing and failed
 //! let tree = purebin_dashboard_files::serve(k, net);  // a program, port 7001
 //! tree.show("/node_modules", npm);          // browsable, read-only
 //! dash.link("Files", purebin_dashboard_files::PORT);
@@ -21,9 +22,10 @@
 //! for that file as `/api/state` once a second. The HTTP server is the
 //! `user/` crate's library, which the file tree uses too.
 //!
-//! Each run is shown with its last execution ([`Run::last_execution`]), one
-//! that happened or one restored from the action cache: its state, what
-//! started it, its terminal output. Nothing else about it is asked for.
+//! Each run is shown by its command line with its last execution
+//! ([`Run::last_execution`]), one that happened or one restored from the
+//! action cache: its state, what started it, its terminal output. Nothing
+//! else about it is asked for.
 //!
 //! Shortcuts: one response per connection (`Connection: close`), GET
 //! only, one request at a time. A link goes to the same host as the page
@@ -52,8 +54,13 @@ use serde::Serialize;
 pub struct Dashboard {
     net: &'static Net,
     runs: RefCell<Vec<&'static Run>>,
+    groups: RefCell<Vec<(&'static str, Box<dyn Fn() -> Vec<&'static Run>>)>>,
     links: RefCell<Vec<(&'static str, u16)>>,
 }
+
+/// The paths read shown per run, of however many: the state goes out
+/// every second.
+const READS_SHOWN: usize = 50;
 
 /// The dashboard's port in its network namespace.
 pub const PORT: u16 = 7000;
@@ -72,6 +79,7 @@ pub fn serve(k: &mut Kernel, net: &'static Net) -> &'static Dashboard {
     let dash: &'static Dashboard = Box::leak(Box::new(Dashboard {
         net,
         runs: RefCell::default(),
+        groups: RefCell::default(),
         links: RefCell::default(),
     }));
     // All it sees: its state, made at each open.
@@ -113,6 +121,19 @@ impl Dashboard {
         self
     }
 
+    /// Shows the runs `runs` gives (asked at each refresh: a map's, say,
+    /// `move || map.runs()`) as one entry named `name`: how many there are,
+    /// how many executing, waiting and failed, and in full only those
+    /// executing or failed, as a map has thousands.
+    pub fn group(
+        &self,
+        name: &'static str,
+        runs: impl Fn() -> Vec<&'static Run> + 'static,
+    ) -> &Self {
+        self.groups.borrow_mut().push((name, Box::new(runs)));
+        self
+    }
+
     /// Links to the page served on `port` in the same `Net`, labelled
     /// `label` (the file tree program at `purebin_dashboard_files::PORT`,
     /// say).
@@ -123,37 +144,42 @@ impl Dashboard {
 
     /// `/state/state.json`, the page's `/api/state`.
     fn state(&self) -> Vec<u8> {
-        let runs = self
-            .runs
+        let runs = self.runs.borrow().iter().map(|r| view(r)).collect();
+        let groups = self
+            .groups
             .borrow()
             .iter()
-            .map(|r| {
-                let run = r.last_execution();
-                let mut status = match run.state {
-                    ExecutionState::Waiting => String::from("waiting"),
-                    ExecutionState::Running => String::from("running"),
-                    ExecutionState::Exited(code) => format!("exited ({code})"),
-                    ExecutionState::Aborted(why) => format!("aborted: {why} (retried)"),
+            .map(|(name, runs)| {
+                let mut group = GroupView {
+                    name,
+                    runs: 0,
+                    executing: 0,
+                    waiting: 0,
+                    failed: 0,
+                    shown: Vec::new(),
                 };
-                if run.cached {
-                    status += ", from the cache";
+                for r in runs() {
+                    group.runs += 1;
+                    let show = match r.last_execution().state {
+                        ExecutionState::Running => {
+                            group.executing += 1;
+                            true
+                        }
+                        ExecutionState::Waiting => {
+                            group.waiting += 1;
+                            false
+                        }
+                        ExecutionState::Exited(0) => false,
+                        ExecutionState::Exited(_) | ExecutionState::Aborted(_) => {
+                            group.failed += 1;
+                            true
+                        }
+                    };
+                    if show {
+                        group.shown.push(view(r));
+                    }
                 }
-                let mut output = text(&run.terminal);
-                if run.dropped > 0 {
-                    output = format!("[{} bytes before this not kept]\n{output}", run.dropped);
-                }
-                RunView {
-                    tool: r.tool_name(),
-                    status,
-                    executions: r.executions(),
-                    note: format!("{} cache hits, {} cancelled", r.hits(), r.cancels()),
-                    cause: run.cause.map(|(path, at_ms)| Cause {
-                        path: text(&path),
-                        at_ms,
-                    }),
-                    reads: r.last_reads(),
-                    output,
-                }
+                group
             })
             .collect();
         let links = self
@@ -165,8 +191,44 @@ impl Dashboard {
         json(&State {
             uptime_ms: clock::uptime_ns() / 1_000_000,
             runs,
+            groups,
             links,
         })
+    }
+}
+
+/// What the page shows of `r`.
+fn view(r: &Run) -> RunView {
+    let run = r.last_execution();
+    let mut status = match run.state {
+        ExecutionState::Waiting => String::from("waiting"),
+        ExecutionState::Running => String::from("running"),
+        ExecutionState::Exited(code) => format!("exited ({code})"),
+        ExecutionState::Aborted(why) => format!("aborted: {why} (retried)"),
+    };
+    if run.cached {
+        status += ", from the cache";
+    }
+    let mut output = text(&run.terminal);
+    if run.dropped > 0 {
+        output = format!("[{} bytes before this not kept]\n{output}", run.dropped);
+    }
+    let mut reads = r.last_reads();
+    let reads_total = reads.len();
+    reads.truncate(READS_SHOWN);
+    RunView {
+        tool: r.tool_name(),
+        label: r.label(),
+        status,
+        executions: r.executions(),
+        note: format!("{} cache hits, {} cancelled", r.hits(), r.cancels()),
+        cause: run.cause.map(|(path, at_ms)| Cause {
+            path: text(&path),
+            at_ms,
+        }),
+        reads,
+        reads_total,
+        output,
     }
 }
 
@@ -177,7 +239,21 @@ impl Dashboard {
 struct State {
     uptime_ms: u64,
     runs: Vec<RunView>,
+    groups: Vec<GroupView>,
     links: Vec<Link>,
+}
+
+/// A group of runs ([`Dashboard::group`]).
+#[derive(Serialize)]
+struct GroupView {
+    name: &'static str,
+    runs: usize,
+    executing: usize,
+    waiting: usize,
+    /// Exited nonzero, or aborted.
+    failed: usize,
+    /// The runs executing or failed.
+    shown: Vec<RunView>,
 }
 
 /// A page in the same `Net`, at the page's host.
@@ -190,6 +266,8 @@ struct Link {
 #[derive(Serialize)]
 struct RunView {
     tool: &'static str,
+    /// Its arguments, as a command line: what tells a tool's runs apart.
+    label: String,
     /// `running`, `waiting`, `exited (code)` or `aborted: why (retried)`,
     /// followed by `, from the cache` for a restored execution.
     status: String,
@@ -199,8 +277,10 @@ struct RunView {
     /// What made the last execution start: the path whose change
     /// cancelled the one before.
     cause: Option<Cause>,
-    /// What its last execution read so far, a line per path.
+    /// What its last execution read so far, a line per path: the first
+    /// [`READS_SHOWN`] of `reads_total`.
     reads: Vec<String>,
+    reads_total: usize,
     /// The last execution's terminal output (stdout and stderr).
     output: String,
 }
