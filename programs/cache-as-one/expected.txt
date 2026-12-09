@@ -1,7 +1,6 @@
 copied: in
 copied: in
 plain read:
-  /src dir
   /src/in.txt file sha256 ab508036
 cached as one read:
   /src whole cf0288ae

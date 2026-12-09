@@ -932,7 +932,100 @@ impl Files {
     /// directory. A missing last component is not an error (`node: None`);
     /// a missing directory on the way is `ENOENT`, a file on the way
     /// `ENOTDIR`.
+    ///
+    /// Most paths take one lookup instead ([`walk_direct`](Self::walk_direct)):
+    /// a walk is a step per component, each a lookup from the mount's root
+    /// and a recorded read, and programs look up paths by the thousands
+    /// under the kernel lock.
     pub fn walk(&self, path: &[u8], follow_last: bool) -> Result<Walked, Errno> {
+        if let Some(w) = self.walk_direct(path, follow_last)? {
+            return Ok(w);
+        }
+        self.walk_steps(path, follow_last)
+    }
+
+    /// The walk's answer for `path` from one lookup of the whole path, if
+    /// that's what the walk would find: a node that isn't a link to follow,
+    /// or nothing in a directory there. A lookup in one file system never
+    /// passes through a link, so finding the node means there was none on
+    /// the way; the mounts answer as for the walk's last step, and so does
+    /// the layer once nothing it has on the way changes what's below (a
+    /// deleted directory, a link or file in its place). The read recorded is the whole path's (and its directory's,
+    /// for nothing there), which changes whenever a directory on the way
+    /// does. `None` for the rest: `..`, a link at the end, a missing
+    /// directory or a file on the way, which the walk sorts out.
+    fn walk_direct(&self, path: &[u8], follow_last: bool) -> Result<Option<Walked>, Errno> {
+        let dir_hint = names_directory(path);
+        let follow_last = follow_last || dir_hint;
+        let mut full: Vec<u8> = Vec::with_capacity(path.len() + 32);
+        let mut push = |p: &[u8]| -> bool {
+            for c in p
+                .split(|&b| b == b'/')
+                .filter(|c| !c.is_empty() && *c != b".")
+            {
+                if c == b".." {
+                    return false;
+                }
+                if !full.is_empty() {
+                    full.push(b'/');
+                }
+                full.extend_from_slice(c);
+            }
+            true
+        };
+        if !path.starts_with(b"/") {
+            let cwd = purebin_machine::process::try_current_process().map_or(&[][..], |p| p.cwd());
+            if !push(cwd) {
+                return Ok(None);
+            }
+        }
+        if !push(path)
+            || full.is_empty()
+            || full.len() > MAX_PATH
+            || !self.layer().passes_through(&full)
+        {
+            return Ok(None);
+        }
+        let r = self.resolve(&full)?;
+        match r.node {
+            Ok(node) => {
+                let st = r.fs.stat(node);
+                if is_link(&st) && follow_last {
+                    return Ok(None);
+                }
+                if dir_hint && !is_dir(&st) {
+                    return Err(Errno::ENOTDIR);
+                }
+                Ok(Some(Walked {
+                    fs: r.fs,
+                    node: Some(node),
+                    rel: r.rel,
+                    full: Path::parse(&full)?,
+                    under: r.under,
+                }))
+            }
+            Err(Errno::ENOENT) => {
+                let dir = parent(&full);
+                if !dir.is_empty() {
+                    let d = self.resolve(dir)?;
+                    if !d.node.is_ok_and(|n| is_dir(&d.fs.stat(n))) {
+                        return Ok(None);
+                    }
+                }
+                Ok(Some(Walked {
+                    fs: r.fs,
+                    node: None,
+                    rel: r.rel,
+                    full: Path::parse(&full)?,
+                    under: r.under,
+                }))
+            }
+            Err(_) => Ok(None),
+        }
+    }
+
+    /// [`walk`](Self::walk), a step per component.
+    fn walk_steps(&self, path: &[u8], follow_last: bool) -> Result<Walked, Errno> {
         let dir_hint = names_directory(path);
         let follow_last = follow_last || dir_hint;
         let comps = |p: &[u8]| -> Vec<Vec<u8>> {

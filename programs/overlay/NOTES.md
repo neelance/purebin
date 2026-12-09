@@ -2,8 +2,9 @@
 
 `bin/overlay` (C, musl, `user/overlay.c`), a tool, changes its inputs:
 it appends to a file of the tree at `/in`, deletes a file and makes it
-again, deletes a directory and makes it again (empty: nothing of the one
-below shows through), renames a file, maps one shared and writes the
+again, deletes a directory, puts a link in its place (a path through it
+follows the link) and makes the directory again (empty: nothing of the
+one below shows through), renames a file, maps one shared and writes the
 mapping, and tries to write the read-only mount at `/store`. It prints
 what it sees after each change. Everything goes into its layer
 (`fs/overlay.rs`): the second run (`again`, after the first:

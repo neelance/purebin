@@ -15,6 +15,7 @@
 /src/meta.txt file mode 100755 size 13
 /src/missing.js missing
 /src/none missing
+/src/none/x.js missing
 -- 30 checks with nothing changed: re-read 0x
 -- edits:
 nothing: unchanged (0 paths re-read)

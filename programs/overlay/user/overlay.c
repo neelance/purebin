@@ -106,6 +106,9 @@ int main(int argc, char **argv) {
     printf("a directory deleted, then made again (empty)\n");
     printf("  rmdir with a file in it: %s\n", res(rmdir("/in/dir")));
     printf("  unlink dir/x.txt: %s, rmdir: %s\n", res(unlink("/in/dir/x.txt")), res(rmdir("/in/dir")));
+    printf("  a link to sub in its place: %s\n", res(symlink("sub", "/in/dir")));
+    cat("/in/dir/y.txt");
+    printf("  unlink the link: %s\n", res(unlink("/in/dir")));
     printf("  mkdir: %s\n", res(mkdir("/in/dir", 0755)));
     ls("/in/dir");
     cat("/in/dir/x.txt");

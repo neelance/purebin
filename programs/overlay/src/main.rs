@@ -33,6 +33,7 @@ fn setup(k: &mut Kernel) {
             RENAMEAT   => files.renameat(),
             MKDIRAT    => files.mkdirat(),
             UNLINKAT   => files.unlinkat(),
+            SYMLINKAT  => files.symlinkat(),
             GETDENTS64 => fds.getdents64(),
             FCNTL      => fds.fcntl(),
             MMAP       => fds.mmap(),

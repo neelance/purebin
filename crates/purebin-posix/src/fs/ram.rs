@@ -629,6 +629,22 @@ impl Ram {
         }
     }
 
+    /// True if this layer has nothing above `path` (normalized) but
+    /// directories that let what's below show through: no whiteout, link,
+    /// file or opaque directory on the way.
+    pub(super) fn passes_through(&self, path: &[u8]) -> bool {
+        let t = self.table.borrow();
+        path.iter()
+            .enumerate()
+            .filter(|&(_, &b)| b == b'/')
+            .all(|(i, _)| {
+                t.find_any(&path[..i]).is_none_or(|d| {
+                    let f = t.file(d);
+                    f.dir && !f.opaque && !f.whiteout
+                })
+            })
+    }
+
     /// True if a directory of this layer above `path` (normalized) hides
     /// what's below it: an opaque one, made where a whiteout was.
     pub(super) fn hidden(&self, path: &[u8]) -> bool {

@@ -13,6 +13,9 @@ a file deleted, then made again
 a directory deleted, then made again (empty)
   rmdir with a file in it: ENOTEMPTY
   unlink dir/x.txt: ok, rmdir: ok
+  a link to sub in its place: ok
+  /in/dir/y.txt: "y"
+  unlink the link: ok
   mkdir: ok
   ls /in/dir:
   /in/dir/x.txt: ENOENT
