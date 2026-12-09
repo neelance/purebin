@@ -47,7 +47,7 @@ use core::arch::asm;
 use core::ops::{Deref, DerefMut};
 use core::sync::atomic::Ordering::{Acquire, Relaxed, Release};
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64};
-use core::{hint, mem, ptr, slice};
+use core::{mem, ptr, slice};
 
 use crate::cores::{self, MAX_CORES};
 use crate::domain::{self, Domain, Tid};
@@ -1436,17 +1436,23 @@ fn decide(v: &View, now: u64, kept_alive: bool) -> u64 {
     }
 }
 
-/// How often (ns) the idle duty polls the devices while it waits polling:
-/// often enough that an answer from the host isn't kept waiting, seldom
-/// enough that it rarely holds the kernel lock when another core's
-/// syscall needs it.
+/// How often (ns) the idle duty polls the devices while it waits polling,
+/// at first: often enough that an answer from the host isn't kept waiting,
+/// seldom enough that it rarely holds the kernel lock when another core's
+/// syscall needs it. Each poll that finds nothing doubles the pause, up to
+/// [`WAIT_POLL_MAX_NS`]; the core sleeps meanwhile.
 const WAIT_POLL_NS: u64 = 10_000;
+
+/// The longest pause between polls while waiting: how late an answer from
+/// the host may be seen after a long quiet time.
+const WAIT_POLL_MAX_NS: u64 = 250_000;
 
 /// Waits, holding no lock, until `until` (ns since boot), or until another
 /// core offers work (`cores::offer`), or a device poll did something. With
 /// `poll` (the idle duty's, while no other core runs a thread, so none
 /// polls the devices after its syscalls, or while a thread waits for the
-/// host) it polls them every [`WAIT_POLL_NS`] meanwhile; else it sleeps.
+/// host) it polls them meanwhile, sleeping between polls
+/// ([`WAIT_POLL_NS`]); else it sleeps.
 fn wait(until: u64, poll: bool) {
     if cores::has_duty() {
         cores::duty_waits_until(until);
@@ -1454,17 +1460,20 @@ fn wait(until: u64, poll: bool) {
     mmu::park();
     let seen = cores::work();
     if poll {
-        let mut next = 0;
+        let mut pause = WAIT_POLL_NS;
         while cores::work() == seen && clock::uptime_ns() < until {
-            if clock::uptime_ns() >= next && cores::try_lock() {
+            // The kernel lock taken elsewhere: that core polls after its
+            // syscall, or this one again soon.
+            if cores::try_lock() {
                 let polled = subsystem::poll_devices();
                 cores::unlock();
                 if polled {
                     return;
                 }
-                next = clock::uptime_ns() + WAIT_POLL_NS;
             }
-            hint::spin_loop();
+            let next = clock::uptime_ns() + pause;
+            pause = (pause * 2).min(WAIT_POLL_MAX_NS);
+            cores::sleep_until(next.min(until), seen);
         }
     } else {
         while cores::work() == seen && clock::uptime_ns() < until {
