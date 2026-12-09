@@ -1098,6 +1098,7 @@ fn switch_if_needed(frame: &mut TrapFrame) {
     *frame = s.frame;
     simd::load_program(&s.fp);
     write_tpidr(s.tpidr);
+    arm_timer_in(t); // a new slice, and maybe a new deadline
 }
 
 /// The longest (ns) the subsystems act in a row while no thread can run,
