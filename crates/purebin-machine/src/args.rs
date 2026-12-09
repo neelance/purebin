@@ -27,7 +27,6 @@ use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 use core::fmt;
 use core::marker::PhantomData;
-use core::sync::atomic::AtomicBool;
 use core::sync::atomic::Ordering::{Acquire, Release};
 
 use crate::cores::{self, MAX_CORES};
@@ -182,22 +181,22 @@ pub const CHUNK: usize = 64 << 10;
 
 /// Each core's buffer for [`CHUNK`]s, and whether it's in use.
 struct Scratch(UnsafeCell<[[u8; CHUNK]; MAX_CORES]>);
-// SAFETY: each core uses only its own entry, one use at a time (`BUSY`).
+// SAFETY: each core uses only its own entry, one use at a time
+// (`PerCore::scratch_busy`).
 unsafe impl Sync for Scratch {}
 static SCRATCH: Scratch = Scratch(UnsafeCell::new([[0; CHUNK]; MAX_CORES]));
-static BUSY: [AtomicBool; MAX_CORES] = [const { AtomicBool::new(false) }; MAX_CORES];
 
 /// Runs `f` with the calling core's [`CHUNK`] buffer.
 fn with_scratch<R>(f: impl FnOnce(&mut [u8; CHUNK]) -> R) -> R {
     let me = cores::index();
     assert!(
-        !BUSY[me].swap(true, Acquire),
+        !cores::of(me).scratch_busy.swap(true, Acquire),
         "the syscall buffer used twice at once (kernel bug)"
     );
     // SAFETY: the calling core's entry, marked busy just above: no other
     // reference to it exists until it's let go of below.
     let r = f(unsafe { &mut (*SCRATCH.0.get())[me] });
-    BUSY[me].store(false, Release);
+    cores::of(me).scratch_busy.store(false, Release);
     r
 }
 

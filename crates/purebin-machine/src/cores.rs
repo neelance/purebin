@@ -44,7 +44,7 @@
 use core::arch::asm;
 use core::hint;
 use core::sync::atomic::Ordering::{Acquire, Relaxed, SeqCst};
-use core::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize};
 
 use crate::{clock, irq};
 
@@ -63,6 +63,67 @@ impl<T> core::ops::Deref for Padded<T> {
     fn deref(&self) -> &T {
         &self.0
     }
+}
+
+/// What each core keeps about itself, in one place and a cache line of its
+/// own ([`mine`], [`of`]). Atomics, as other cores read some of it (`root`)
+/// or write it (`gone`); the others are its core's alone.
+#[repr(align(128))]
+pub(crate) struct PerCore {
+    /// The domain whose lock it holds for its thread, plus one (0: none),
+    /// from `domain::enter` to `domain::leave`.
+    pub(crate) entered: AtomicU32,
+    /// The domain of the thread it runs or ran last, plus one (0: none
+    /// yet), set when it takes a thread (`thread::now_runs`): what a trap
+    /// enters.
+    pub(crate) domain: AtomicU32,
+    /// That thread's id, for reports.
+    pub(crate) tid: AtomicU64,
+    /// That thread ended while it ran (its process's end, on any core):
+    /// set under its domain's lock, cleared when the core takes another.
+    pub(crate) gone: AtomicBool,
+    /// The index of the process whose code it runs or ran last
+    /// (`process::switch_process`).
+    pub(crate) process: AtomicUsize,
+    /// Its address space (`mmu::switch_space`).
+    pub(crate) space: AtomicUsize,
+    /// The root table it has loaded; other cores look (`mmu`'s
+    /// `loaded_elsewhere`).
+    pub(crate) root: AtomicUsize,
+    /// Its timer is as the scheduler armed it last (`irq::timer_kept`).
+    pub(crate) timer_kept: AtomicBool,
+    /// `syscall::after_this_syscall`'s function (0: none) and argument.
+    pub(crate) after_fn: AtomicUsize,
+    pub(crate) after_arg: AtomicUsize,
+    /// Its syscall buffer is in use (`args`' scratch).
+    pub(crate) scratch_busy: AtomicBool,
+}
+
+static PER_CORE: [PerCore; MAX_CORES] = [const {
+    PerCore {
+        entered: AtomicU32::new(0),
+        domain: AtomicU32::new(0),
+        tid: AtomicU64::new(0),
+        gone: AtomicBool::new(false),
+        process: AtomicUsize::new(0),
+        space: AtomicUsize::new(0),
+        root: AtomicUsize::new(0),
+        timer_kept: AtomicBool::new(false),
+        after_fn: AtomicUsize::new(0),
+        after_arg: AtomicUsize::new(0),
+        scratch_busy: AtomicBool::new(false),
+    }
+}; MAX_CORES];
+
+/// The calling core's [`PerCore`].
+#[inline]
+pub(crate) fn mine() -> &'static PerCore {
+    &PER_CORE[index()]
+}
+
+/// Core `c`'s [`PerCore`].
+pub(crate) fn of(c: usize) -> &'static PerCore {
+    &PER_CORE[c]
 }
 
 /// The calling core's index: 0 is the boot core. Kept in `TPIDR_EL1`

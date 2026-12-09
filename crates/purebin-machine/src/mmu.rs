@@ -90,12 +90,9 @@ const ADDR_MASK: u64 = 0x0000_ffff_ffff_f000;
 const USER_PAGE: u64 = VALID | TABLE_OR_PAGE | ATTR_NORMAL | AP_EL0 | SH_INNER | AF | PXN;
 
 static NEXT_FRAME: AtomicUsize = AtomicUsize::new(0);
-/// Each core's current address space's root (level-0) table.
-static ROOT: [Padded<AtomicUsize>; MAX_CORES] = [const { Padded(AtomicUsize::new(0)) }; MAX_CORES];
-
 /// The calling core's current root table.
 fn loaded_root() -> usize {
-    ROOT[cores::index()].load(Ordering::Relaxed)
+    cores::mine().root.load(Ordering::Relaxed)
 }
 /// The kernel-only root table that new address spaces are copied from.
 /// The kernel's mappings are all under its first entry (the first 512
@@ -522,7 +519,7 @@ fn index(va: usize, level: u32) -> usize {
 pub fn init() {
     let (root, l1) = (alloc_frame(), alloc_frame());
     table(root)[0] = l1 as u64 | VALID | TABLE_OR_PAGE;
-    ROOT[0].store(root, Ordering::Relaxed);
+    cores::of(0).root.store(root, Ordering::Relaxed);
     TEMPLATE.store(root, Ordering::Relaxed);
 
     // Kernel RAM in 2 MiB blocks: an L2 table per GiB, shared by every
@@ -607,7 +604,9 @@ pub(crate) static mut BOOT_REGS: BootRegs = BootRegs([0; 4]);
 /// A core other than the boot core, its MMU on (`boot`): its current table
 /// is the kernel's.
 pub(crate) fn init_core() {
-    ROOT[cores::index()].store(TEMPLATE.load(Ordering::Relaxed), Ordering::Relaxed);
+    cores::mine()
+        .root
+        .store(TEMPLATE.load(Ordering::Relaxed), Ordering::Relaxed);
 }
 
 /// The L1 entries for kernel RAM, under the root's first entry. Their
@@ -677,7 +676,6 @@ static SPACES: [Space; MAX_SPACES] = [const {
     }
 }; MAX_SPACES];
 /// Each core's current address space.
-static mut CURRENT_SPACE: [usize; MAX_CORES] = [0; MAX_CORES];
 /// How many spaces are doomed.
 static DOOMED: AtomicUsize = AtomicUsize::new(0);
 
@@ -697,8 +695,7 @@ fn with_lazy<R>(idx: usize, f: impl FnOnce(&mut LazyRegions) -> R) -> R {
 
 /// The calling core's current address space.
 fn current_space() -> usize {
-    // SAFETY: the calling core's entry, written only by it (`switch_space`).
-    unsafe { (*ptr::addr_of!(CURRENT_SPACE))[cores::index()] }
+    cores::mine().space.load(Ordering::Relaxed)
 }
 
 /// True if another core has address space `idx` loaded: a thread of it
@@ -706,7 +703,7 @@ fn current_space() -> usize {
 pub fn loaded_elsewhere(idx: usize) -> bool {
     let root = root_of(idx);
     let me = cores::index();
-    (0..cores::count()).any(|c| c != me && ROOT[c].load(Ordering::Relaxed) == root)
+    (0..cores::count()).any(|c| c != me && cores::of(c).root.load(Ordering::Relaxed) == root)
 }
 
 /// True if the calling core has address space `idx` loaded.
@@ -717,7 +714,7 @@ pub fn loaded_here(idx: usize) -> bool {
 /// True if a core, maybe the caller, has address space `idx` loaded.
 pub fn loaded_anywhere(idx: usize) -> bool {
     let root = root_of(idx);
-    (0..cores::count()).any(|c| ROOT[c].load(Ordering::Relaxed) == root)
+    (0..cores::count()).any(|c| cores::of(c).root.load(Ordering::Relaxed) == root)
 }
 
 /// After a change to the current space's tables (written, not yet
@@ -1060,7 +1057,7 @@ fn switch_to_table(root: usize) {
     // without it, `free_space` could see the space still loaded here and
     // mark it doomed just after this core looked for doomed ones.
     let _mem = mem_lock();
-    let old = ROOT[cores::index()].swap(root, Ordering::Relaxed);
+    let old = cores::mine().root.swap(root, Ordering::Relaxed);
     // SAFETY: `root` is a space's table, a copy of the kernel's template
     // (`new_space`): the kernel's code, stack and RAM stay mapped.
     unsafe {
@@ -1094,8 +1091,7 @@ fn switch_to_table(root: usize) {
 /// current one: the one whose pages it and the functions here see.
 pub fn switch_space(idx: usize) {
     let root = root_of(idx);
-    // SAFETY: the calling core's entry; the kernel is never preempted.
-    unsafe { (*ptr::addr_of_mut!(CURRENT_SPACE))[cores::index()] = idx };
+    cores::mine().space.store(idx, Ordering::Relaxed);
     if loaded_root() == root {
         return;
     }

@@ -15,7 +15,6 @@ use core::sync::atomic::Ordering::{Acquire, Relaxed, Release};
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize};
 use core::{fmt, mem, ptr};
 
-use crate::cores::{self, MAX_CORES};
 use crate::domain::{self, Domain};
 use crate::goals::at_idle;
 use crate::kernel::{alloc_frames, get};
@@ -25,7 +24,7 @@ use crate::subsystem::{hooks, set_up};
 use crate::syscall::{HandlerFn, registered};
 use crate::thread::Saved;
 use crate::trap::TrapFrame;
-use crate::{mmu, nr, thread};
+use crate::{cores, mmu, nr, thread};
 
 mod load;
 pub use load::{
@@ -683,14 +682,8 @@ impl Process {
     }
 }
 
-/// Index of the process whose code runs or ran last on each core. Set at
-/// start and by thread switches.
-static mut CURRENT: [usize; MAX_CORES] = [0; MAX_CORES];
-
 fn current_index() -> usize {
-    // SAFETY: the calling core's entry, written only by it
-    // (`switch_process`), never during this read.
-    unsafe { (*ptr::addr_of!(CURRENT))[cores::index()] }
+    cores::mine().process.load(Relaxed)
 }
 
 /// The process the calling thread belongs to.
@@ -753,8 +746,7 @@ pub(crate) fn several_processes() -> bool {
 /// [`current_process`] returns. Called at start and by thread switches.
 pub(crate) fn switch_process(index: usize) {
     let p = get().processes.get(index).expect("no such process");
-    // SAFETY: the calling core's entry; the kernel is never preempted.
-    unsafe { (*ptr::addr_of_mut!(CURRENT))[cores::index()] = index };
+    cores::mine().process.store(index, Relaxed);
     mmu::switch_space(p.space());
 }
 

@@ -30,9 +30,8 @@ use core::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed, Release};
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64};
 use core::{fmt, hint};
 
-use crate::cores::{self, MAX_CORES, Padded};
 use crate::lock::Lock;
-use crate::{clock, thread};
+use crate::{clock, cores, thread};
 
 /// A domain ([module docs](self)).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -180,10 +179,6 @@ pub(crate) fn try_lock_state(d: Domain) -> Option<Option<&'static Lock>> {
     l.try_lock().then_some(Some(l))
 }
 
-/// The domain whose lock each core holds for its thread, plus one (0:
-/// none), from [`enter`] to [`leave`].
-static THREAD: [Padded<AtomicU32>; MAX_CORES] = [const { Padded(AtomicU32::new(0)) }; MAX_CORES];
-
 /// The calling core's thread runs kernel code (a trap) under its
 /// domain's lock: the kernel lock for the default domain.
 pub(crate) fn enter(d: Domain) {
@@ -193,13 +188,13 @@ pub(crate) fn enter(d: Domain) {
         debug_assert!(!cores::held() && !holds_domain_lock());
         slot(d).lock.lock();
     }
-    THREAD[cores::index()].store(d.0 + 1, Relaxed);
+    cores::mine().entered.store(d.0 + 1, Relaxed);
 }
 
 /// The trap is done: the calling core lets go of its thread's lock, and of
 /// the kernel lock if it took that too ([`upgrade`]).
 pub(crate) fn leave() {
-    let d = THREAD[cores::index()].swap(0, Relaxed);
+    let d = cores::mine().entered.swap(0, Relaxed);
     if d > 1 {
         slot(Domain(d - 1)).lock.unlock();
     }
@@ -210,7 +205,7 @@ pub(crate) fn leave() {
 
 /// The domain whose lock the calling core holds for its thread, if any.
 pub(crate) fn entered() -> Option<Domain> {
-    match THREAD[cores::index()].load(Relaxed) {
+    match cores::mine().entered.load(Relaxed) {
         0 => None,
         d => Some(Domain(d - 1)),
     }

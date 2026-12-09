@@ -46,7 +46,7 @@ use alloc::vec::Vec;
 use core::arch::asm;
 use core::ops::{Deref, DerefMut};
 use core::sync::atomic::Ordering::{Acquire, Relaxed, Release};
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64};
+use core::sync::atomic::{AtomicBool, AtomicU64};
 use core::{mem, ptr, slice};
 
 use crate::cores::{self, MAX_CORES, Padded};
@@ -386,16 +386,6 @@ impl Drop for Sched {
     }
 }
 
-/// Per core, what each trap asks of its thread, so a trap that touches
-/// only its process (a page fault) needs no [`SCHED`]: its domain (plus
-/// one; 0 before the first thread), set when the core takes a thread.
-static DOMAIN: [Padded<AtomicU32>; MAX_CORES] = [const { Padded(AtomicU32::new(0)) }; MAX_CORES];
-/// Per core: its thread ended while it ran (by its process's end, on any
-/// core). Set under the thread's domain's lock, as `end_process` and
-/// `exit_current` run, and cleared when the core takes another thread.
-static GONE: [Padded<AtomicBool>; MAX_CORES] =
-    [const { Padded(AtomicBool::new(false)) }; MAX_CORES];
-
 /// The calling core runs thread `next` from now on (under `SCHED`).
 fn now_runs(t: &mut Threads, next: usize) {
     let me = cores::index();
@@ -406,8 +396,11 @@ fn now_runs(t: &mut Threads, next: usize) {
     t.cores[me].current = next;
     // Busy now: the threads it ran last are any core's to take.
     t.offer = true;
-    DOMAIN[me].store(process::domain_of(t.slots[next].process).0 + 1, Relaxed);
-    GONE[me].store(false, Relaxed);
+    let c = cores::of(me);
+    c.domain
+        .store(process::domain_of(t.slots[next].process).0 + 1, Relaxed);
+    c.tid.store(t.slots[next].tid, Relaxed);
+    c.gone.store(false, Relaxed);
 }
 
 /// Thread `s` ended (under `SCHED`); the core running it sees so at its
@@ -418,7 +411,7 @@ fn ended(s: &mut Thread) {
     s.woken = None;
     s.frozen = false;
     if s.on != NOT_ON {
-        GONE[s.on as usize].store(true, Release);
+        cores::of(s.on as usize).gone.store(true, Release);
     }
 }
 
@@ -459,17 +452,15 @@ pub fn current_tid() -> u64 {
 /// The running thread, for reports: `t2`, or `d3 t2` outside the default
 /// domain.
 pub(crate) fn current_label() -> Tid {
-    let mut sched = sched();
-    let t = &mut *sched;
-    let s = &t.slots[t.current()];
-    Tid(process::domain_of(s.process), s.tid)
+    let c = cores::mine();
+    Tid(current_domain(), c.tid.load(Relaxed))
 }
 
 /// True if the calling core's thread ended while it ran (its process
 /// ended from another core): its trap is not handled, another thread
 /// runs.
 pub(crate) fn current_gone() -> bool {
-    GONE[cores::index()].load(Acquire)
+    cores::mine().gone.load(Acquire)
 }
 
 /// True if core `c` runs no thread.
@@ -776,12 +767,6 @@ pub(crate) fn block(
     t.core().reschedule = true;
 }
 
-pub(crate) fn current_blocked() -> bool {
-    let mut sched = sched();
-    let t = &mut *sched;
-    t.slots[t.current()].state == State::Blocked
-}
-
 /// Lets other runnable threads run before the current one continues.
 pub fn yield_now() {
     sched().core().reschedule = true;
@@ -995,34 +980,29 @@ fn woken(frame: &mut TrapFrame, restart_deadline: &mut Option<Option<u64>>, w: W
     }
 }
 
-/// Called after every syscall handler. A restarted syscall that didn't
-/// block again is done, so its saved deadline no longer applies.
-pub(crate) fn syscall_done() {
-    let mut sched = sched();
-    let t = &mut *sched;
-    let cur = t.current();
-    t.slots[cur].restart_deadline = None;
-}
-
-/// Called after a syscall handler, before devices are polled. A wake that
-/// came meanwhile (`woken`) is applied to the trap frame. A thread still
-/// blocked keeps its registers in its slot from now on, where a later
-/// wake is applied when it's switched in (`now_runs`).
-pub(crate) fn save_blocked(frame: &mut TrapFrame) {
+/// Called after a syscall handler, with its result in `frame`, under one
+/// hold of [`SCHED`]: the syscall is done (a restart's deadline is
+/// forgotten), a wake that came meanwhile (`woken`) is applied to `frame`,
+/// and a thread still blocked keeps its registers in its slot from now on,
+/// where a later wake is applied when it's switched in (`now_runs`). True
+/// if it blocked.
+pub(crate) fn syscall_done(frame: &mut TrapFrame) -> bool {
     let mut sched = sched();
     let t = &mut *sched;
     let cur = t.current();
     let (s, r) = t.slots.both(cur);
+    s.restart_deadline = None;
     if let Some(w) = s.woken.take() {
         woken(frame, &mut s.restart_deadline, w);
     }
     if s.state != State::Blocked {
-        return;
+        return false;
     }
     r.frame = *frame;
     simd::save_program(&mut r.fp);
     r.tpidr = read_tpidr();
     s.frame_saved = true;
+    true
 }
 
 /// Called after every syscall, and by the timer's interrupt ([`preempt`]).
@@ -1030,8 +1010,8 @@ pub(crate) fn save_blocked(frame: &mut TrapFrame) {
 /// slice is up while another can run (the trap then arms the timer,
 /// [`arm_timer`]). `frame` is the trap frame that will be restored.
 pub(crate) fn schedule_if_needed(frame: &mut TrapFrame) {
-    loop {
-        switch_if_needed(frame);
+    // Mostly one hold of `SCHED`: no switch, and no signal to deliver.
+    while switch_if_needed(frame) {
         // A signal for the thread that runs now: its handler first.
         let (cur, sig, blocked) = {
             let mut sched = sched();
@@ -1129,7 +1109,16 @@ fn arm_timer_in(t: &mut Threads) {
     irq::timer_armed();
 }
 
-fn switch_if_needed(frame: &mut TrapFrame) {
+/// A signal is ready for runnable thread `i`: raised and not blocked.
+fn signal_ready(t: &Threads, i: usize) -> bool {
+    let s = &t.slots[i];
+    s.state == State::Runnable && s.pending & !s.blocked != 0
+}
+
+/// Switches to another thread if the current one blocked, yielded, ended,
+/// is frozen or used up its slice. True if a signal is ready for the
+/// thread that runs now (`schedule_if_needed` delivers it).
+fn switch_if_needed(frame: &mut TrapFrame) -> bool {
     let (cur, ended) = {
         let mut sched = sched();
         let t = &mut *sched;
@@ -1150,7 +1139,7 @@ fn switch_if_needed(frame: &mut TrapFrame) {
         }
         let frozen = t.slots[cur].frozen;
         if !t.core().reschedule && !gone && !frozen {
-            return;
+            return signal_ready(t, cur);
         }
         t.core().reschedule = false;
         if !gone && !mem::take(&mut t.slots[cur].frame_saved) {
@@ -1201,6 +1190,7 @@ fn switch_if_needed(frame: &mut TrapFrame) {
     simd::load_program(&r.fp);
     write_tpidr(r.tpidr);
     arm_timer_in(t); // a new slice, and maybe a new deadline
+    signal_ready(t, next)
 }
 
 /// The longest (ns) the subsystems act in a row while no thread can run,
@@ -1549,7 +1539,7 @@ pub(crate) fn sched_held() -> bool {
 
 /// The domain of the calling core's thread, whose lock its trap takes.
 pub(crate) fn current_domain() -> Domain {
-    match DOMAIN[cores::index()].load(Relaxed) {
+    match cores::mine().domain.load(Relaxed) {
         0 => panic!("a trap on a core that never ran a thread"),
         d => Domain(d - 1),
     }

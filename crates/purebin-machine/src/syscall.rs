@@ -7,11 +7,12 @@ use core::sync::atomic::Ordering::Relaxed;
 use core::{any, mem, ptr, slice};
 
 use crate::args::Plain;
-use crate::cores::{self, MAX_CORES};
 use crate::process::Addr;
 use crate::thread::OnWake;
 use crate::trap::{Line, TrapFrame};
-use crate::{Process, Program, domain, klog, mmu, nr, process, ready, subsystem, thread, trap};
+use crate::{
+    Process, Program, cores, domain, klog, mmu, nr, process, ready, subsystem, thread, trap,
+};
 
 /// Build with the `trace` feature (`cargo xtask trace`) to log every syscall.
 pub const TRACE: bool = cfg!(feature = "trace");
@@ -390,9 +391,14 @@ pub(crate) fn dispatch(frame: &mut TrapFrame) {
         None => stop(nr, call.as_ref().unwrap(), pc, frame.x[30]),
     };
 
+    frame.x[0] = match result {
+        Ok(v) => v,
+        Err(e) => (-(e.0 as i64)) as u64,
+    };
+    let blocked = thread::syscall_done(frame);
     if let Err(e) = result
         && handler.is_some()
-        && !thread::current_blocked()
+        && !blocked
     {
         counts.failed[nr].fetch_add(1, Relaxed);
         counts.failed_errnos[nr].fetch_or(1 << e.0.min(63), Relaxed);
@@ -405,20 +411,18 @@ pub(crate) fn dispatch(frame: &mut TrapFrame) {
         let _ = write!(tid, "[{}] ", thread::current_label());
         let tid = tid.as_str();
         match result {
-            _ if thread::current_blocked() => klog!("{tid}{call} blocks"),
+            _ if blocked => klog!("{tid}{call} blocks"),
             Ok(v) => klog!("{tid}{call} = {v:#x}"),
             Err(e) => klog!("{tid}{call} = -{} ({})", e.0, errno_name(e)),
         }
     }
-    frame.x[0] = match result {
-        Ok(v) => v,
-        Err(e) => (-(e.0 as i64)) as u64,
-    };
-    thread::syscall_done();
-    thread::save_blocked(frame);
     // SAFETY: the calling core's entry, set by its handler.
-    if let Some((f, arg)) = unsafe { ptr::replace(&raw mut AFTER_SYSCALL[cores::index()], None) } {
-        f(arg);
+    let me = cores::mine();
+    let f = me.after_fn.swap(0, Relaxed);
+    if f != 0 {
+        // SAFETY: a `fn(usize)` stored by `after_this_syscall`.
+        let f: fn(usize) = unsafe { mem::transmute::<usize, fn(usize)>(f) };
+        f(me.after_arg.load(Relaxed));
     }
     subsystem::poll_devices_if_due();
     thread::schedule_if_needed(frame);
@@ -431,18 +435,15 @@ fn take_kernel_lock() -> bool {
     domain::upgrade() || !thread::current_gone()
 }
 
-/// Each core's [`after_this_syscall`].
-static mut AFTER_SYSCALL: [Option<(fn(usize), usize)>; MAX_CORES] = [None; MAX_CORES];
-
 /// Calls `f(arg)` once, after the running syscall's handler has returned,
 /// before devices are polled or another thread runs. By then the result is
 /// in the thread's registers, saved in its slot if it blocked, so every
 /// thread of the process has its registers there. That's what
 /// [`Process::stop`](crate::process::Process::stop) needs.
 pub fn after_this_syscall(f: fn(usize), arg: usize) {
-    // SAFETY: the calling core's entry; its trap reads it after the
-    // handler.
-    unsafe { AFTER_SYSCALL[cores::index()] = Some((f, arg)) };
+    let me = cores::mine();
+    me.after_arg.store(arg, Relaxed);
+    me.after_fn.store(f as usize, Relaxed);
 }
 
 /// How a registered handler is written in `p.syscall`: its path. A
