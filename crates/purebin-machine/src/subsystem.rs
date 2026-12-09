@@ -129,6 +129,12 @@ pub fn changes() -> u64 {
     cores::events()
 }
 
+/// Something the subsystems' idle work may act on happened, outside a
+/// process ending or a device: the evaluator takes another step.
+pub fn changed() {
+    cores::event();
+}
+
 /// When devices were last polled (ns since boot).
 static LAST_DEVICE_POLL: AtomicU64 = AtomicU64::new(0);
 

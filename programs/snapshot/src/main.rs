@@ -2,7 +2,8 @@
 //! (`Tool::snapshot`). `snap` (`user/snap.c`) reads `/in/config`, starts a
 //! helper thread waiting in `epoll_wait` on an eventfd, then reads its
 //! run's entry from descriptor 3, where the snapshot is taken. Three runs
-//! go over one input, one at a time; then the config changes. See
+//! go over one input, the others waiting for the first's snapshot; then
+//! the config changes. See
 //! NOTES.md.
 
 #![no_std]
@@ -29,8 +30,7 @@ fn setup(k: &mut Kernel) {
     let input = Timeline::new(&[("config 1", v0), ("config 2", v1)]);
     let snap = Tool::new(k, "/bin/snap", &["/in"], syscalls)
         .files("/bin", Tree::empty().file("/snap", SNAP))
-        .snapshot(&[])
-        .max_executions(1);
+        .snapshot(&[]);
     const ENTRIES: [(&str, &str); 3] = [("a", "/out/a"), ("b", "/out/b"), ("c", "/out/c")];
     let runs = ENTRIES.map(|(e, _)| snap.run(&[e], &[input.into()]));
     let all = graph::first_failure(&runs.map(|r| r as &'static dyn ExitCode));

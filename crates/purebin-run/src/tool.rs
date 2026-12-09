@@ -250,9 +250,14 @@ impl Tool {
         self
     }
 
+    /// Room for another execution: fewer than `max_executions`, and no
+    /// snapshot on its way. While an execution goes to the snapshot point
+    /// ([`snapshot`](Self::snapshot)), the others wait for it: started
+    /// beside it, each would start fresh, taking the program's startup
+    /// again on a core of its own.
     pub(super) fn has_room(&self) -> bool {
         let n = self.max_executions.get().unwrap_or_else(cores::count);
-        self.executing() < n
+        self.executing() < n && self.taking.get().is_none()
     }
 
     fn executing(&self) -> usize {
@@ -333,7 +338,9 @@ impl Tool {
     /// snapshot read, the one that took it included, is a clone of it
     /// going on from there ([`Stopped::clone_running`]), its descriptor 3
     /// reading its own run's arguments; otherwise it starts fresh and takes
-    /// the next snapshot, which releases the last.
+    /// the next snapshot, which releases the last. Until a snapshot is
+    /// taken, the tool's other runs wait for it ([`max_executions`](Self::max_executions)
+    /// is one): those whose inputs held the last snapshot too.
     ///
     /// The result is the same as starting fresh, only faster: for programs
     /// whose long startup is the same for every run (Node loading a build
@@ -385,6 +392,7 @@ impl Tool {
     /// it. If it can't be stopped, the read goes on.
     fn take_snapshot(&'static self, w: &'static Worker) {
         self.taking.set(None);
+        subsystem::changed(); // room for the runs waiting for it
         if let Some(entry) = w.entry.borrow().as_ref() {
             entry.held.set(false);
         }
