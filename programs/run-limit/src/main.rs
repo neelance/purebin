@@ -1,8 +1,8 @@
 //! Kernel for a tool's limit on executions at once
 //! (`Tool::max_executions`). `nap` (`user/nap.c`) sleeps, then writes a
 //! file; while it sleeps the kernel starts the next run that must execute.
-//! There are two tools of it, one limited to two at once and one not, each
-//! with four runs that all execute (no cache). See NOTES.md.
+//! There are two tools of it, one limited to two at once and one with room
+//! for all, each with four runs that all execute (no cache). See NOTES.md.
 
 #![no_std]
 #![no_main]
@@ -22,8 +22,9 @@ fn setup(k: &mut Kernel) {
     let limited = Tool::new(k, "/bin/nap", &[], c_syscalls)
         .files("/bin", Tree::empty().file("/nap", NAP))
         .max_executions(2);
-    let free =
-        Tool::new(k, "/bin/nap", &[], c_syscalls).files("/bin", Tree::empty().file("/nap", NAP));
+    let free = Tool::new(k, "/bin/nap", &[], c_syscalls)
+        .files("/bin", Tree::empty().file("/nap", NAP))
+        .max_executions(4);
     let mut codes: [&'static dyn ExitCode; 8] = [limited.run(&["a"], &[]); 8];
     for (i, name) in ["a", "b", "c", "d"].into_iter().enumerate() {
         codes[i] = limited.run(&[name], &[]);
@@ -37,7 +38,7 @@ fn setup(k: &mut Kernel) {
             limited.most_at_once()
         );
         println!(
-            "no limit: ran {}x, at most {} at once",
+            "limited to 4: ran {}x, at most {} at once",
             free.runs(),
             free.most_at_once()
         );

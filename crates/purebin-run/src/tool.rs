@@ -13,7 +13,7 @@ use purebin_graph::{Node, Step};
 use purebin_machine::process::{EXIT_ABORTED, Stopped};
 use purebin_machine::subsystem::Subsystem;
 use purebin_machine::syscall::Errno;
-use purebin_machine::{Ended, Kernel, Process, Program, subsystem, syscall};
+use purebin_machine::{Ended, Kernel, Process, Program, cores, subsystem, syscall};
 use purebin_posix::fd::{Fds, Open, OpenFile, Stat};
 use purebin_posix::fs::{Files, Mounted, ReadSet, Reads, Tree, Var};
 use purebin_posix::{fd, fs};
@@ -237,10 +237,13 @@ impl Tool {
         self
     }
 
-    /// At most `n` executions at once (default: no limit); a run that must
-    /// execute waits for room. For heavy programs: each execution takes
-    /// its memory (Node's, a dozen threads), and the cores gain nothing
-    /// from more than keep them busy. At setup.
+    /// At most `n` executions at once; a run that must execute waits for
+    /// room. The default is the number of cores: each execution takes its
+    /// memory (Node's, a dozen threads), and more than keep the cores busy
+    /// gain nothing. Raise it for a tool whose executions mostly wait
+    /// (sleep, the network) or never end (servers), or whose executions
+    /// wait on one another as they run (a server and its clients): with
+    /// fewer slots than servers, the clients would never start. At setup.
     pub fn max_executions(&'static self, n: usize) -> &'static Tool {
         assert!(n > 0, "tool {}: at least one execution at once", self.name);
         self.max_executions.set(Some(n));
@@ -248,9 +251,8 @@ impl Tool {
     }
 
     pub(super) fn has_room(&self) -> bool {
-        self.max_executions
-            .get()
-            .is_none_or(|n| self.executing() < n)
+        let n = self.max_executions.get().unwrap_or_else(cores::count);
+        self.executing() < n
     }
 
     fn executing(&self) -> usize {
