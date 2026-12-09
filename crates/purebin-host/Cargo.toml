@@ -2,9 +2,10 @@
 name = "purebin-host"
 version = "0.1.0"
 edition = "2024"
-description = "Host directories over 9P"
+description = "Host directories, served by xtask"
 
 [dependencies]
+bitflags = { version = "2", default-features = false }
 purebin-graph = { path = "../purebin-graph" }
 purebin-machine = { path = "../purebin-machine" }
 purebin-posix = { path = "../purebin-posix" }

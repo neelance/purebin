@@ -1,14 +1,17 @@
 //! Host directories as Merkle trees (`purebin_host::host_dir!`). xtask
-//! hashes each directory a kernel declares and writes every directory's
-//! listing as an object named by its hash, in
-//! `target/purebin-cache/host-trees`. Objects are kept, so the same
-//! listing is written once. Each directory's root hash goes in a file
-//! named by its 9P tag, in the boot's temporary directory. FSEvents
+//! hashes each directory a kernel declares and keeps every directory's
+//! listing in memory, by its hash, for the rest of the boot. FSEvents
 //! (through `notify`) says what changes while the kernel runs; xtask
-//! hashes again what changed, writes the new listings, then the new root.
-//! The kernel reads both over 9P (`pbtrees`, `pbroots`; `purebin-host`'s
-//! `dir.rs`) and the files' bytes from the directory itself, checked
-//! against their hashes.
+//! hashes again what changed, keeps the new listings, then publishes the
+//! new root.
+//!
+//! The kernel's end is a virtio console port, whose other end is a Unix
+//! socket in the boot's temporary directory ([`serve`]; the frames are
+//! described in `purebin-host`'s `link.rs`). xtask sends every directory's
+//! root when the kernel connects and each new one when it's published,
+//! and answers requests: a listing by its hash; a file's bytes by their
+//! hash and its path in a directory (by the directory's tag), read and
+//! checked against the hash first, by several threads.
 //!
 //! A directory's hash is `purebin_posix::fs::Tree`'s: the SHA-256 of `d\0`
 //! and, per entry sorted by name, the name, `\0` and the entry's hash. A
@@ -47,8 +50,10 @@
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::{OsStr, OsString};
 use std::fs::{File, Metadata};
+use std::io::{Read, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::MetadataExt;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -61,7 +66,7 @@ use sha2::{Digest, Sha256};
 
 use crate::hex;
 
-/// A host directory a kernel declares: where, its 9P tag, and what lists
+/// A host directory a kernel declares: where, its tag, and what lists
 /// its files if it has only some.
 #[derive(Clone, PartialEq)]
 pub(crate) struct Dir {
@@ -91,18 +96,16 @@ pub(crate) struct Watched {
     /// ends once the watcher is dropped.
     watchers: Vec<(notify::RecommendedWatcher, JoinHandle<()>)>,
     hashes: Arc<Mutex<Hashes>>,
+    shares: Vec<Arc<Share>>,
+    listings: Arc<Listings>,
 }
 
-/// The directories being watched and hashed, their roots not written yet.
-struct Scanned {
-    watched: Watched,
-    shares: Vec<Arc<Share>>,
-    objects: PathBuf,
-}
+/// Every directory's listing hashed during the boot, by its hash.
+type Listings = Mutex<HashMap<[u8; 32], Arc<[u8]>>>;
 
 /// A scan begun before the kernel was built ([`begin`]), of the
 /// directories it was for.
-type Early = (Vec<Dir>, JoinHandle<Result<Scanned, String>>);
+type Early = (Vec<Dir>, JoinHandle<Result<Watched, String>>);
 
 static EARLY: Mutex<Option<Early>> = Mutex::new(None);
 
@@ -116,15 +119,15 @@ pub(crate) fn begin(shares: Vec<Dir>, cache_dir: &Path) {
 }
 
 /// Hashes the shared directories, writes their listings into
-/// `cache_dir`'s `host-trees` and their roots into `tmp`'s `roots`, and
-/// watches them. Returns the two directories to share.
+/// `cache_dir`'s `host-trees`, and watches them. Listens on a socket in
+/// `tmp` for the kernel's end ([`serve`]); returns it.
 pub(crate) fn start(
     shares: &[Dir],
     cache_dir: &Path,
     tmp: &Path,
-) -> Result<(Watched, PathBuf, PathBuf), String> {
+) -> Result<(Watched, PathBuf), String> {
     let early = EARLY.lock().unwrap().take();
-    let scanned = match early {
+    let watched = match early {
         Some((s, thread)) if s == shares => thread
             .join()
             .map_err(|_| "host directories: the scan panicked".to_string())?,
@@ -135,33 +138,41 @@ pub(crate) fn start(
             scan_all(shares, cache_dir)
         }
     }?;
-    let roots = tmp.join("roots");
-    fs::create_dir_all(&roots).map_err(|e| format!("{}: {e}", roots.display()))?;
-    for (share, d) in scanned.shares.iter().zip(shares) {
-        let mut tree = share.tree.lock().unwrap();
-        *share.root_file.lock().unwrap() = Some(roots.join(&d.tag));
-        share.publish(&mut tree)?;
-    }
-    Ok((scanned.watched, scanned.objects, roots))
+    fs::create_dir_all(tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    let socket = tmp.join("host.sock");
+    let _ = fs::remove_file(&socket);
+    let listener = UnixListener::bind(&socket).map_err(|e| format!("{}: {e}", socket.display()))?;
+    let (all, listings) = (watched.shares.clone(), watched.listings.clone());
+    thread::spawn(move || {
+        if let Ok((stream, _)) = listener.accept()
+            && let Err(e) = serve(stream, &all, &listings)
+        {
+            eprintln!("[xtask] host directories: {e}");
+        }
+    });
+    Ok((watched, socket))
 }
 
 /// Watches and hashes the shared directories, their listings written.
-fn scan_all(shares: &[Dir], cache_dir: &Path) -> Result<Scanned, String> {
-    let objects = cache_dir.join("host-trees");
-    fs::create_dir_all(&objects).map_err(|e| format!("{}: {e}", objects.display()))?;
+fn scan_all(shares: &[Dir], cache_dir: &Path) -> Result<Watched, String> {
+    let listings: Arc<Listings> = Arc::default();
     let hashes = Arc::new(Mutex::new(Hashes::load(cache_dir.join("host-hashes"))));
     let mut watched = Watched {
         watchers: Vec::new(),
         hashes: hashes.clone(),
+        shares: Vec::new(),
+        listings: listings.clone(),
     };
-    let mut all = Vec::new();
+    let kernel = Arc::new(Mutex::new(None));
     for d in shares {
         let dir = &d.path;
         let share = Arc::new(Share {
             dir: dir.clone(),
             lister: d.lister.clone(),
-            root_file: Mutex::new(None),
-            objects: objects.clone(),
+            tag: d.tag.clone(),
+            root: Mutex::new([0; 32]),
+            kernel: kernel.clone(),
+            listings: listings.clone(),
             tree: Mutex::new(Node::empty()),
             hashes: hashes.clone(),
         });
@@ -173,7 +184,7 @@ fn scan_all(shares: &[Dir], cache_dir: &Path) -> Result<Scanned, String> {
         let (scanned, hashed) = scan(dir, d.lister.as_ref(), &hashes)?;
         *tree = scanned;
         let (files, bytes) = tree.count();
-        share.publish(&mut tree)?;
+        share.publish(&mut tree);
         eprintln!(
             "[xtask] host directory {}: {files} files, {} MB ({} MB hashed) in {:.1} s",
             dir.display(),
@@ -182,14 +193,23 @@ fn scan_all(shares: &[Dir], cache_dir: &Path) -> Result<Scanned, String> {
             t.elapsed().as_secs_f64()
         );
         drop(tree);
-        all.push(share);
+        watched.shares.push(share);
     }
     hashes.lock().unwrap().save();
-    Ok(Scanned {
-        watched,
-        shares: all,
-        objects,
-    })
+    Ok(watched)
+}
+
+impl Watched {
+    /// Directory `tag`'s root as last published, as hex and a newline.
+    #[cfg(test)]
+    fn root(&self, tag: &str) -> String {
+        let s = self
+            .shares
+            .iter()
+            .find(|s| s.tag == tag)
+            .expect("the directory");
+        format!("{}\n", hex(&*s.root.lock().unwrap()))
+    }
 }
 
 impl Drop for Watched {
@@ -207,22 +227,36 @@ struct Share {
     dir: PathBuf,
     /// What lists its files, if only some.
     lister: Option<Lister>,
-    /// Where its root's hash is written, once the boot has a directory.
-    root_file: Mutex<Option<PathBuf>>,
-    objects: PathBuf,
+    tag: String,
+    /// Its root's hash as last published; changed only while holding
+    /// `kernel`, so the kernel gets each once, in order.
+    root: Mutex<[u8; 32]>,
+    /// The kernel's end ([`serve`]), shared by every directory, once it
+    /// connected.
+    kernel: Arc<Mutex<Option<UnixStream>>>,
+    listings: Arc<Listings>,
     tree: Mutex<Node>,
     hashes: Arc<Mutex<Hashes>>,
 }
 
 impl Share {
-    /// Writes the listings of directories changed since the last time,
-    /// then the root's hash, once there's a file for it.
-    fn publish(&self, tree: &mut Node) -> Result<(), String> {
-        let root = tree.hash(&self.objects)?;
-        match &*self.root_file.lock().unwrap() {
-            Some(file) => write_new(file, format!("{}\n", hex(&root)).as_bytes(), true),
-            None => Ok(()),
+    /// Keeps the listings of directories changed since the last time,
+    /// then sends the root's hash to the kernel, once it's connected.
+    fn publish(&self, tree: &mut Node) {
+        let root = tree.hash(&self.listings);
+        let mut kernel = self.kernel.lock().unwrap();
+        *self.root.lock().unwrap() = root;
+        if let Some(k) = kernel.as_mut() {
+            // A kernel that went away reads nothing more.
+            let _ = k.write_all(&self.root_message(root));
         }
+    }
+
+    fn root_message(&self, root: [u8; 32]) -> Vec<u8> {
+        let mut body = vec![self.tag.len() as u8];
+        body.extend_from_slice(self.tag.as_bytes());
+        body.extend_from_slice(&root);
+        frame(ROOT, 0, &body)
     }
 
     /// Takes the watcher's events: lists again what is at the paths that
@@ -268,10 +302,130 @@ impl Share {
             }
         }
         fill(&mut tree, &self.dir, found, &self.hashes);
-        if let Err(e) = self.publish(&mut tree) {
-            eprintln!("[xtask] host directory {}: {e}", self.dir.display());
-        }
+        self.publish(&mut tree);
     }
+}
+
+// The kernel's end: frames as `purebin-host`'s `link` module describes
+// them (its numbers, both ways).
+const LIST: u8 = 1;
+const GET: u8 = 2;
+const LISTING: u8 = 1;
+const BYTES: u8 = 2;
+const ROOT: u8 = 3;
+const NONE: u8 = 4;
+
+/// A frame: its length after the length, its kind, its request's id, its
+/// body.
+fn frame(kind: u8, id: u32, body: &[u8]) -> Vec<u8> {
+    let mut f = Vec::with_capacity(9 + body.len());
+    f.extend_from_slice(&((5 + body.len()) as u32).to_le_bytes());
+    f.push(kind);
+    f.extend_from_slice(&id.to_le_bytes());
+    f.extend_from_slice(body);
+    f
+}
+
+/// Answers the kernel on `stream` until it goes away: first every
+/// directory's root, then each root as it's published, and the listings
+/// and files it asks for. Files are read by several threads, each answer
+/// sent when ready: one large or slow file doesn't hold up the others.
+fn serve(stream: UnixStream, shares: &[Arc<Share>], listings: &Listings) -> Result<(), String> {
+    let mut reader = stream.try_clone().map_err(|e| e.to_string())?;
+    let kernel = match shares.first() {
+        Some(s) => s.kernel.clone(),
+        None => return Ok(()),
+    };
+    {
+        let mut k = kernel.lock().unwrap();
+        let mut w = stream;
+        for s in shares {
+            let root = *s.root.lock().unwrap();
+            w.write_all(&s.root_message(root))
+                .map_err(|e| e.to_string())?;
+        }
+        *k = Some(w);
+    }
+    // An answer goes out whole, between others.
+    let send = |reply: Vec<u8>| match kernel.lock().unwrap().as_mut() {
+        Some(w) => w.write_all(&reply).is_ok(),
+        None => false,
+    };
+    let (gets, queue) = mpsc::channel::<(u32, Vec<u8>)>();
+    let queue = Mutex::new(queue);
+    thread::scope(|scope| {
+        for _ in 0..threads() {
+            scope.spawn(|| {
+                loop {
+                    let Ok((id, body)) = queue.lock().unwrap().recv() else {
+                        return;
+                    };
+                    let sha: [u8; 32] = body[..32].try_into().unwrap();
+                    let rest = &body[32..];
+                    let n = *rest.first().unwrap_or(&0) as usize;
+                    let (tag, path) = (
+                        rest.get(1..1 + n).unwrap_or(&[]),
+                        rest.get(1 + n..).unwrap_or(&[]),
+                    );
+                    let reply = match shares
+                        .iter()
+                        .find(|s| s.tag.as_bytes() == tag)
+                        .and_then(|s| read_file(&s.dir, path, &sha))
+                    {
+                        Some(b) => frame(BYTES, id, &b),
+                        None => frame(NONE, id, &[]),
+                    };
+                    if !send(reply) {
+                        return;
+                    }
+                }
+            });
+        }
+        let mut head = [0u8; 4];
+        while reader.read_exact(&mut head).is_ok() {
+            let mut body = vec![0u8; u32::from_le_bytes(head) as usize];
+            reader.read_exact(&mut body).map_err(|e| e.to_string())?;
+            if body.len() < 5 + 32 {
+                return Err("a short request".to_string());
+            }
+            let (kind, id) = (body[0], u32::from_le_bytes(body[1..5].try_into().unwrap()));
+            match kind {
+                LIST => {
+                    let hash: [u8; 32] = body[5..37].try_into().unwrap();
+                    let listing = listings.lock().unwrap().get(&hash).cloned();
+                    let reply = match listing {
+                        Some(l) => frame(LISTING, id, &l),
+                        None => frame(NONE, id, &[]),
+                    };
+                    if !send(reply) {
+                        break;
+                    }
+                }
+                GET => drop(gets.send((id, body.split_off(5)))),
+                _ => return Err(format!("an unknown request ({kind})")),
+            }
+        }
+        drop(gets); // the readers end
+        Ok(())
+    })?;
+    *kernel.lock().unwrap() = None;
+    Ok(())
+}
+
+/// The bytes of relative path `path` under `dir`, if their SHA-256 is
+/// `sha`: a file changed since it was hashed isn't what the kernel asks
+/// for.
+fn read_file(dir: &Path, path: &[u8], sha: &[u8; 32]) -> Option<Vec<u8>> {
+    let rel = Path::new(OsStr::from_bytes(path));
+    if path.is_empty()
+        || !rel
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)))
+    {
+        return None;
+    }
+    let bytes = fs::read(dir.join(rel)).ok()?;
+    (digest(&[&bytes]) == *sha).then_some(bytes)
 }
 
 /// Whether relative path `p` is `at` or under it. An empty `at` is the
@@ -588,21 +742,21 @@ impl Node {
         }
     }
 
-    /// Its hash. A directory's listing is written to `objects` when its
+    /// Its hash. A directory's listing is kept in `listings` when its
     /// hash is computed.
-    fn hash(&mut self, objects: &Path) -> Result<[u8; 32], String> {
-        Ok(match self {
+    fn hash(&mut self, listings: &Listings) -> [u8; 32] {
+        match self {
             Node::File { sha, .. } => digest(&[b"f\0", sha]),
             Node::Link(target) => digest(&[b"l\0", target]),
             Node::Dir { entries, hash } => {
                 if let Some(h) = hash {
-                    return Ok(*h);
+                    return *h;
                 }
                 let mut h = Sha256::new();
                 h.update(b"d\0");
                 let mut listing = Vec::new();
                 for (name, e) in entries.iter_mut() {
-                    let eh = e.hash(objects)?;
+                    let eh = e.hash(listings);
                     h.update(name);
                     h.update(b"\0");
                     h.update(eh);
@@ -628,11 +782,15 @@ impl Node {
                     }
                 }
                 let hash_now: [u8; 32] = h.finalize().into();
-                write_new(&objects.join(hex(&hash_now)), &listing, false)?;
+                listings
+                    .lock()
+                    .unwrap()
+                    .entry(hash_now)
+                    .or_insert_with(|| listing.into());
                 *hash = Some(hash_now);
                 hash_now
             }
-        })
+        }
     }
 }
 
@@ -659,7 +817,6 @@ impl Stamp {
 /// A file's bytes' SHA-256, with its stamp, which is the same before and
 /// after reading it: the file didn't change meanwhile.
 fn hash_file(path: &Path) -> Option<(Stamp, [u8; 32])> {
-    use std::io::Read;
     for _ in 0..3 {
         let before = Stamp::of(&fs::symlink_metadata(path).ok()?);
         let mut f = File::open(path).ok()?;
@@ -839,7 +996,7 @@ mod tests {
         fs::write(dir.join("a.txt"), "a").unwrap();
         fs::write(dir.join("sub/deep/b.txt"), "b").unwrap();
         let dir = dir.canonicalize().unwrap();
-        let (watched, objects, roots) = start(
+        let (watched, _) = start(
             &[Dir {
                 path: dir.clone(),
                 tag: "t".into(),
@@ -849,6 +1006,7 @@ mod tests {
             &base.join("tmp"),
         )
         .unwrap();
+        let listings = watched.listings.clone();
         let scanned = || {
             let h = Mutex::new(Hashes {
                 file: base.join("unused"),
@@ -856,7 +1014,7 @@ mod tests {
             });
             format!(
                 "{}\n",
-                hex(&scan(&dir, None, &h).unwrap().0.hash(&objects).unwrap())
+                hex(&scan(&dir, None, &h).unwrap().0.hash(&listings))
             )
         };
         let edits: [(&str, &dyn Fn()); 6] = [
@@ -883,12 +1041,12 @@ mod tests {
             }),
         ];
         for (what, edit) in edits {
-            let before = fs::read_to_string(roots.join("t")).unwrap();
+            let before = watched.root("t");
             edit();
             let want = scanned();
             assert_ne!(before, want, "{what}: the scan didn't change");
             let t = Instant::now();
-            while fs::read_to_string(roots.join("t")).unwrap() != want {
+            while watched.root("t") != want {
                 assert!(
                     t.elapsed().as_secs() < 5,
                     "{what}: the root isn't the scan's"
@@ -948,7 +1106,7 @@ mod tests {
                 .map(|g| g.as_bytes().to_vec())
                 .to_vec(),
         };
-        let (watched, objects, roots) = start(
+        let (watched, _) = start(
             &[Dir {
                 path: dir.clone(),
                 tag: "t".into(),
@@ -958,6 +1116,7 @@ mod tests {
             &base.join("tmp"),
         )
         .unwrap();
+        let listings = watched.listings.clone();
         let listed = || {
             let h = Mutex::new(Hashes {
                 file: base.join("unused"),
@@ -965,14 +1124,10 @@ mod tests {
             });
             format!(
                 "{}\n",
-                hex(&scan(&dir, Some(&lister), &h)
-                    .unwrap()
-                    .0
-                    .hash(&objects)
-                    .unwrap())
+                hex(&scan(&dir, Some(&lister), &h).unwrap().0.hash(&listings))
             )
         };
-        let root = || fs::read_to_string(roots.join("t")).unwrap();
+        let root = || watched.root("t");
         assert_eq!(root(), listed());
         let edits: [(&str, bool, &dyn Fn()); 7] = [
             ("tracked file changed", true, &|| {

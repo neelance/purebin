@@ -937,6 +937,7 @@ version = "0.1.0"
 name = "purebin-host"
 version = "0.1.0"
 dependencies = [
+ "bitflags 2.13.2",
  "purebin-graph",
  "purebin-machine",
  "purebin-posix",

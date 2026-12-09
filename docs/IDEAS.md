@@ -87,8 +87,8 @@ Reference paths are relative to the upstream repositories:
 ## Files
 
 - **One-component lookups**: `lookup(dir, name)` with entries stored as
-  {parent, name} would make renaming a directory easy and `Host`'s 9P
-  walks linear in the depth (each lookup walks from the root). Size: M-L.
+  {parent, name} would make renaming a directory easy and lookups
+  linear in the depth (each lookup walks from the root). Size: M-L.
 - **A directory's names hashed from what the program read** (`Reads`),
   rather than by listing it again, which misses a change in between.
 - **`/proc/self/maps`, `/proc/meminfo`**: Node looks for them and works

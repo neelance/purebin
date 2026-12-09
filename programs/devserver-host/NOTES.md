@@ -1,7 +1,7 @@
 # devserver-host
 
 The dev-server scenario of `programs/devserver` (see its NOTES.md) on a
-host directory: `programs/devserver/app`, shared read-only over 9P
+host directory: `programs/devserver/app`, served read-only by xtask
 (`purebin_host::Host`, `host_dir!`). Edit files there while it runs:
 
 ```bash

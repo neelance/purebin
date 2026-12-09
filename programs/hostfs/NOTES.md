@@ -4,11 +4,11 @@ Kernel for `bin/hostfs`: a static C program (musl, `zig cc`, source in
 `user/`) that reads a host directory mounted read-only at `/app`. The
 directory is `share/`, declared in the harness with
 `purebin_host::Host::new(purebin_host::host_dir!("../share"))`; xtask finds the
-declaration in the kernel image and shares the directory with QEMU over
-9P (virtio-9p, read-only). It checks reading files, `stat` (modes, sizes),
+declaration in the kernel image and serves the directory's trees to the
+kernel (read-only). It checks reading files, `stat` (modes, sizes),
 sorted listings with `d_type`, `readlink`, links followed to a file and
-through a directory, a dangling link, a path of more than 16 names (several
-9P walks), a 93 KB file (more than one 9P message) read in small pieces
+through a directory, a dangling link, a path of more than 16 names, a
+93 KB file (more than one of the channel's 64 KiB buffers) read in small pieces
 and after `lseek`, and the errors of a read-only mount (`ENOENT`, `ENOTDIR`,
 `EROFS` for writing, creating, `mkdir`, `unlink`, `access(W_OK)`).
 

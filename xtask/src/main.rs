@@ -57,7 +57,7 @@
 //!
 //! What else a kernel gets from the host follows from the records it
 //! declares ([`Records`]), each read in [`qemu`]:
-//! - `host_dir!`: a read-only 9P share per directory, and its trees
+//! - `host_dir!`: its trees, served on a virtio console port
 //!   ([`host_dirs`], `host_tree.rs`).
 //! - `outbound!`: gvproxy's network out ([`Gvproxy`], [`outbound_hosts`]).
 //! - `host_port!`: an address of its own through vmnet-helper ([`Vmnet`],
@@ -318,16 +318,6 @@ fn qemu_path(path: &Path) -> String {
     path.display().to_string().replace(',', ",,")
 }
 
-/// Shares host directory `dir`, read-only, as 9P device `id` with mount tag `tag`.
-fn share_9p(cmd: &mut Command, id: &str, dir: &Path, tag: &str) {
-    cmd.arg("-fsdev").arg(format!(
-        "local,id={id},path={},security_model=none,readonly=on",
-        qemu_path(dir)
-    ));
-    cmd.arg("-device")
-        .arg(format!("virtio-9p-device,fsdev={id},mount_tag={tag}"));
-}
-
 /// The QEMU command: the first UART on stdout (program output), the second
 /// on stderr (kernel log, program stderr, file announcements, and the exit
 /// marker).
@@ -485,17 +475,20 @@ fn qemu(
         cmd.args(["-device", "virtio-net-device,netdev=net0"]);
         Some(g)
     };
-    for (i, host_tree::Dir { path: dir, tag, .. }) in shares.iter().enumerate() {
-        share_9p(&mut cmd, &format!("host{i}"), dir, tag);
-    }
-    // Their trees' listings and roots (`host_tree`).
+    // Their trees, listings and files, served on a console port
+    // (`host_tree`).
     let watched = if shares.is_empty() {
         None
     } else {
-        let (watched, objects, roots) = host_tree::start(&shares, cache_dir, tmp)?;
-        for (id, dir) in [("pbtrees", objects), ("pbroots", roots)] {
-            share_9p(&mut cmd, id, &dir, id);
-        }
+        let (watched, socket) = host_tree::start(&shares, cache_dir, tmp)?;
+        cmd.arg("-chardev")
+            .arg(format!("socket,id=pbhost,path={}", qemu_path(&socket)));
+        cmd.args([
+            "-device",
+            "virtio-serial-device",
+            "-device",
+            "virtconsole,chardev=pbhost",
+        ]);
         Some(watched)
     };
     if entropy {
@@ -864,7 +857,7 @@ fn outbound_hosts(records: &Records) -> Vec<String> {
 ///
 /// Its `.purebin_host_dirs` records hold, in order: the declaring source
 /// file (`file!()`, 256 bytes); the path relative to its directory (256
-/// bytes); a 9P mount tag (32 bytes); the command listing the files (512
+/// bytes); a tag (32 bytes); the command listing the files (512
 /// bytes, arguments each ended by NUL, empty for all files); the prefix of
 /// paths given to it (32 bytes); the patterns of paths whose change lists
 /// all again (256 bytes, each ended by NUL).

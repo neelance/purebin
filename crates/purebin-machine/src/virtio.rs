@@ -4,8 +4,8 @@
 //! the kernel's device mapping. xtask passes `-global
 //! virtio-mmio.force-legacy=false`, for the modern interface.
 //!
-//! The drivers are used without interrupts. Requests wait by polling (9P);
-//! received packets are picked up when the kernel polls devices
+//! The drivers are used without interrupts. What a device returns
+//! (packets, the host's answers) is picked up when the kernel polls devices
 //! ([`Subsystem::poll`](crate::Subsystem::poll)).
 
 use core::ptr;
@@ -57,7 +57,7 @@ pub struct Slot {
 }
 
 impl Slot {
-    /// A byte of the device's configuration space (e.g. a 9P mount tag),
+    /// A byte of the device's configuration space (e.g. a MAC address),
     /// read without taking the device.
     pub fn config(&self, off: usize) -> u8 {
         // SAFETY: the slot's configuration space, device memory mapped by

@@ -10,19 +10,15 @@ use core::str;
 
 use purebin_graph::Node;
 use purebin_machine::subsystem::Subsystem;
-use purebin_machine::{Bytes, Process, clock, hash, process, record, subsystem};
+use purebin_machine::{Bytes, Process, process, record, subsystem};
 use purebin_posix::fs::{Fetch, Listed, Listing, Mounted, Tree, Var};
 
-use crate::p9::Client;
-
-/// The shortest interval (ms) between reads of a host directory's root
-/// while the kernel polls.
-pub(crate) const CHECK_MS: u64 = 100;
+use crate::link::{GET, LIST, link};
 
 /// A host directory declared by [`host_dir!`](crate::host_dir): the record
 /// xtask finds in the kernel image. Its fields: the source file that
 /// declared it (`file!()`) and the path relative to that file's directory
-/// (256 bytes each, NUL-padded); the 9P mount tag (32 bytes, derived from
+/// (256 bytes each, NUL-padded); its tag (32 bytes, derived from
 /// the rest); the command listing the files (512 bytes, its arguments each
 /// ended by NUL; empty for all files); what goes before each path given to
 /// it (32 bytes); the patterns of paths whose change lists all again (256
@@ -179,84 +175,32 @@ macro_rules! host_dir {
 /// A host directory, as a variable holding its trees.
 pub struct Host {
     dir: &'static HostDir,
-    /// The share of the directory itself, for the files' bytes.
-    files: &'static RefCell<Client>,
-    trees: &'static Trees,
     root: Cell<[u8; 32]>,
     tree: RefCell<Tree>,
-    /// When the root was last read (ms since boot).
-    checked: Cell<u64>,
-}
-
-/// The listings and the roots, shared by every host directory.
-struct Trees {
-    listings: RefCell<Client>,
-    roots: RefCell<Client>,
-}
-
-struct Slot(Cell<Option<&'static Trees>>);
-
-// SAFETY: the kernel lock: the kernel never runs concurrently with itself.
-unsafe impl Sync for Slot {}
-
-static TREES: Slot = Slot(Cell::new(None));
-
-fn trees() -> &'static Trees {
-    if let Some(t) = TREES.0.get() {
-        return t;
-    }
-    let connect = |tag: &[u8]| {
-        Client::connect(tag).unwrap_or_else(|| {
-            panic!(
-                "host directories: no {} share (run the kernel with xtask)",
-                str::from_utf8(tag).unwrap_or("?")
-            )
-        })
-    };
-    let t: &'static Trees = Box::leak(Box::new(Trees {
-        listings: RefCell::new(connect(b"pbtrees")),
-        roots: RefCell::new(connect(b"pbroots")),
-    }));
-    TREES.0.set(Some(t));
-    t
 }
 
 impl Host {
     /// The host directory `dir` (declared with [`host_dir!`](crate::host_dir))
-    /// as a variable holding trees of it. Panics if QEMU doesn't share it,
-    /// e.g. the kernel wasn't started by xtask.
+    /// as a variable holding trees of it. Panics if xtask doesn't serve
+    /// it, e.g. the kernel wasn't started by xtask.
     pub fn new(dir: &'static HostDir) -> &'static Host {
-        let client = Client::connect(dir.tag()).unwrap_or_else(|| {
-            panic!(
-                "host directory {} is not shared (run the kernel with xtask)",
-                dir.path()
-            )
-        });
+        let root = link()
+            .borrow_mut()
+            .first_root(dir.tag())
+            .unwrap_or_else(|| {
+                panic!(
+                    "host directory {}: xtask sent no root (run the kernel with xtask)",
+                    dir.path()
+                )
+            });
         let host: &'static Host = Box::leak(Box::new(Host {
             dir,
-            files: Box::leak(Box::new(RefCell::new(client))),
-            trees: trees(),
             root: Cell::new([0; 32]),
             tree: RefCell::new(Tree::empty()),
-            checked: Cell::new(0),
         }));
-        let root = host
-            .read_root()
-            .unwrap_or_else(|| panic!("host directory {}: no root hash", dir.path()));
         host.take(root);
         subsystem::register_subsystem(host);
         host
-    }
-
-    /// The root's hash xtask last wrote.
-    fn read_root(&self) -> Option<[u8; 32]> {
-        let text = self
-            .trees
-            .roots
-            .borrow_mut()
-            .with(self.dir.tag(), |c, fid| c.read_all(fid))
-            .ok()?;
-        unhex(text.get(..64)?)
     }
 
     fn take(&self, root: [u8; 32]) {
@@ -264,17 +208,20 @@ impl Host {
         *self.tree.borrow_mut() = Tree::listed(
             root,
             Rc::new(Lister {
-                trees: self.trees,
-                files: self.files,
+                tag: self.dir.tag(),
             }),
         );
     }
 
-    /// Reads the root again. If it changed, the variable holds its tree and
-    /// this returns true.
+    /// Takes in what xtask sent. If the directory's root changed, the
+    /// variable holds its tree and this returns true.
     pub fn check(&self) -> bool {
-        self.checked.set(clock::uptime_ns() / 1_000_000);
-        match self.read_root() {
+        let root = {
+            let mut l = link().borrow_mut();
+            l.poll();
+            l.root(self.dir.tag())
+        };
+        match root {
             Some(root) if root != self.root.get() => {
                 purebin_machine::klog!("host directory {}: changed: a new tree", self.dir.path());
                 self.take(root);
@@ -304,12 +251,14 @@ impl From<&'static Host> for Mounted {
     }
 }
 
-/// Reads the root while the kernel polls and when a program exits. Keeps
-/// the kernel up, since a change can come from outside.
+/// Takes in what xtask sent while the kernel polls and when a program
+/// exits (a change it made shows before its run ends). Keeps the kernel
+/// up, since a change can come from outside.
 impl Subsystem for Host {
-    /// True if it holds a new tree: the graph has a step to take.
+    /// True if it holds a new tree, or answers came: the graph has a step
+    /// to take, or a thread to run.
     fn poll(&self) -> bool {
-        clock::uptime_ns() / 1_000_000 >= self.checked.get() + CHECK_MS && self.check()
+        self.check()
     }
 
     fn process_exited(&self, _process: &'static Process) {
@@ -323,21 +272,23 @@ impl Subsystem for Host {
 
 /// Lists a host directory's directories from xtask's listings.
 struct Lister {
-    trees: &'static Trees,
-    files: &'static RefCell<Client>,
+    /// The directory's tag, for its files.
+    tag: &'static [u8],
 }
 
 impl Listing for Lister {
+    /// Waits for xtask's answer: a listing is asked for once per directory
+    /// and boot, and takes one round trip.
     fn list(&self, path: &[u8], hash: &[u8; 32]) -> Vec<(Rc<[u8]>, Listed)> {
-        let name = hex(hash);
-        let Ok(text) = self
-            .trees
-            .listings
-            .borrow_mut()
-            .with(name.as_bytes(), |c, fid| c.read_all(fid))
-        else {
+        let text = {
+            let mut l = link().borrow_mut();
+            let id = l.ask(LIST, &[hash], 0);
+            l.wait(id)
+        };
+        let Some(text) = text else {
             purebin_machine::klog!(
-                "host directory: no listing {name} (/{})",
+                "host directory: no listing {} (/{})",
+                hex(hash),
                 str::from_utf8(path).unwrap_or("?")
             );
             return Vec::new();
@@ -362,9 +313,10 @@ impl Listing for Lister {
                         size,
                         sha,
                         fetch: Rc::new(HostFile {
-                            files: self.files,
+                            tag: self.tag,
                             path: file,
                             sha,
+                            asked: Cell::new(None),
                         }),
                     }
                 }
@@ -383,23 +335,41 @@ impl Listing for Lister {
 
 /// A file of a host directory, read when a program opens it.
 struct HostFile {
-    files: &'static RefCell<Client>,
+    tag: &'static [u8],
     path: Vec<u8>,
     sha: [u8; 32],
+    /// The request for its bytes, while one is out.
+    asked: Cell<Option<u32>>,
 }
 
 impl Fetch for HostFile {
+    /// Asks xtask for the bytes, by their hash, and answers `Err(Some(key))`
+    /// until they come: the thread opening the file waits without holding
+    /// up the kernel.
     fn get(&self) -> Result<Bytes, Option<u64>> {
-        let data = self
-            .files
-            .borrow_mut()
-            .with(&self.path, |c, fid| c.read_all(fid));
-        if let Ok(d) = &data
-            && hash::sha256(d) == self.sha
-        {
-            return Bytes::copy_of(d).ok_or(None);
+        let key = self as *const HostFile as u64;
+        let answer = {
+            let mut l = link().borrow_mut();
+            let id = match self.asked.get() {
+                Some(id) => id,
+                None => {
+                    let tag = [&[self.tag.len() as u8][..], self.tag].concat();
+                    let id = l.ask(GET, &[&self.sha, &tag, &self.path], key);
+                    self.asked.set(Some(id));
+                    id
+                }
+            };
+            l.poll();
+            l.answer(id)
+        };
+        let Some(answer) = answer else {
+            return Err(Some(key));
+        };
+        self.asked.set(None);
+        if let Some(d) = answer {
+            return Bytes::copy_of(&d).ok_or(None);
         }
-        // Changed since its root was written: what reads it would mix two
+        // Changed since its root was hashed: what reads it would mix two
         // states of the directory.
         purebin_machine::klog!(
             "host directory: /{} changed since it was listed",

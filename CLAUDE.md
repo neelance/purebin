@@ -55,8 +55,8 @@ To write a kernel for a program, read `README.md` first.
     `remote.rs` the kernel's end of `bin/cache-proxy` (built from
     `user/`). The fetchers cache through it.
   - `purebin-host`: host directories as inputs: `Host` and `host_dir!`
-    (hashed by xtask, `xtask/src/host_tree.rs`), read over 9P2000.L
-    (`p9`).
+    (hashed and served by xtask, `xtask/src/host_tree.rs`, over a
+    virtio console port: `link`).
   - `purebin-dashboard`: the dashboard, a program (`bin/dashboard`)
     showing each run's last execution (`purebin_dashboard::serve`).
     `purebin-dashboard-files`: the file tree it links to (`bin/files`;
@@ -141,8 +141,8 @@ root builds just `xtask`.
   `nirs/vmnet-helper`, macOS 26+, no root). xtask prints each port's URL
   at `<program>.local`.
 - Host directories are hashed by xtask into Merkle trees, watched with
-  FSEvents (`xtask/src/host_tree.rs`). The kernel reads them over 9P
-  (`purebin_host::Host`).
+  FSEvents (`xtask/src/host_tree.rs`), which serves listings and files
+  by hash to the kernel and sends new roots (`purebin_host::Host`).
 - Kernel arguments: `xtask run <program> name=value`, only for names the
   kernel declares (`purebin_machine::kernel_args`). They are not part of
   the kernel's identity.

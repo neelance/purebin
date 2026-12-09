@@ -1,4 +1,4 @@
-//! Kernel for `hostfs`: a host directory (`share/`, over 9P) mounted
+//! Kernel for `hostfs`: a host directory (`share/`, served by xtask) mounted
 //! read-only at /app, checked against Linux. See NOTES.md.
 
 #![no_std]
