@@ -269,6 +269,10 @@ unsafe fn regrow<T: Copy>(
     Some(new)
 }
 
+// SAFETY: the blocks the slots point to are theirs alone, reached only
+// through them (under `SCHED`).
+unsafe impl Send for Slots {}
+
 impl Slots {
     /// A slot never taken, the table doubled if there's none. `None` if
     /// there's no memory for more.

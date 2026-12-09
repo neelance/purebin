@@ -1,7 +1,11 @@
-//! [`Lock`]: the spin lock of state that cores share below the kernel
-//! lock (`cores`): memory (`mmu`, the heap), the thread table (`thread`),
-//! a domain's processes (`domain`), the console. Each is held briefly;
-//! the order they are taken in is in `cores`' module docs.
+//! The spin locks of state that cores share below the kernel lock
+//! (`cores`). Each is held briefly; the order they are taken in is in
+//! `cores`' module docs. [`Locked`] owns its data and is never taken twice
+//! by one core: the thread table (`thread`), the heap, the address spaces
+//! and the frames (`mmu`). [`Lock`] may be taken again by the core holding
+//! it: a domain's (code under the kernel lock reaches a process's state
+//! while its trap may hold it) and the console's (a panic while printing
+//! prints).
 
 use core::cell::UnsafeCell;
 use core::hint;
@@ -123,8 +127,8 @@ pub(crate) struct Locked<T> {
 }
 
 // SAFETY: the data is reached only through the guard, which one core holds
-// at a time. (`T` may hold raw pointers to memory only it uses.)
-unsafe impl<T> Sync for Locked<T> {}
+// at a time: it moves between cores, so it must be `Send`.
+unsafe impl<T: Send> Sync for Locked<T> {}
 
 impl<T> Locked<T> {
     pub(crate) const fn new(data: T) -> Locked<T> {
@@ -152,6 +156,18 @@ impl<T> Locked<T> {
             }
         }
         LockedGuard(self)
+    }
+
+    /// The data without the lock, at boot before the MMU is on, when the
+    /// exclusive accesses a lock needs aren't allowed yet.
+    ///
+    /// # Safety
+    /// Only the boot core runs, and no other reference to the data lives
+    /// while this one does.
+    #[allow(clippy::mut_from_ref)]
+    pub(crate) unsafe fn boot_mut(&self) -> &mut T {
+        // SAFETY: the caller's.
+        unsafe { &mut *self.data.get() }
     }
 
     /// True if the calling core holds it.

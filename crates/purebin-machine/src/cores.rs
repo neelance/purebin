@@ -18,8 +18,12 @@
 //!    kernel lock, code may take any domain's (a process's `state()` does);
 //!    without it, only its own thread's.
 //! 3. The thread table's (`thread`): threads, waits and wakes.
-//! 4. The heap's, then memory's (`mmu::MEM`): frames, address spaces.
-//!    The console's output is a leaf too.
+//! 4. The heap's (`heap`), the address spaces' (`mmu::MEM`), then the
+//!    frame allocator's (`mmu`'s `FRAMES`), each a [`Locked`] its data is
+//!    reached through, never taken twice. The console's output is a leaf
+//!    too.
+//!
+//! [`Locked`]: crate::lock::Locked
 //!
 //! So a trap takes its thread's domain lock. Page faults and the handlers on `local_list.rs`
 //! touch only the calling process (its state, its memory, its futex
