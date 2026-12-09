@@ -29,7 +29,8 @@
 //! When every thread is blocked, the cores wait for the earliest deadline,
 //! one of them polling the devices. Without one, the kernel goes on only
 //! while a thread runs on another core, a thread waits for the host
-//! ([`Ctx::block_for_host`](crate::Ctx::block_for_host)) or a subsystem
+//! ([`Ctx::block_for_host`](crate::Ctx::block_for_host); a helper's
+//! doesn't count: [`Process::helper`]) or a subsystem
 //! expects work from outside
 //! ([`Subsystem::keeps_alive`](crate::Subsystem::keeps_alive)). Otherwise
 //! it exits if no thread is left, else reports a deadlock and exits with
@@ -1219,8 +1220,9 @@ fn idle_duty(
     }
     // The one place the kernel decides to go on, exit or report a deadlock.
     // It goes on while a thread runs on another core or is runnable there
-    // (that core is waking to take it), a thread waits for the host or a
-    // subsystem expects work from outside.
+    // (that core is waking to take it), a thread waits for the host (not a
+    // helper's: its subsystem says if it expects work) or a subsystem
+    // expects work from outside.
     let (elsewhere, runnable, host_waits) = {
         let _sched = SCHED.guard();
         let t = threads();
@@ -1229,7 +1231,11 @@ fn idle_duty(
                 .iter()
                 .any(|s| s.on != NOT_ON && s.on as usize != me),
             t.slots.iter().any(|s| s.state == State::Runnable),
-            waits_for_host(t),
+            t.slots.iter().any(|s| {
+                s.state == State::Blocked
+                    && s.wait.is_some_and(|w| w.host)
+                    && !process::helper_of(s.process)
+            }),
         )
     };
     let live = elsewhere || runnable || host_waits || goals::kept_alive();
@@ -1287,14 +1293,18 @@ fn wait(until: u64, poll: bool) {
     }
 }
 
-/// Nothing can happen any more. With no thread left, every process has
+/// Nothing can happen any more. With no thread left (but helpers', which
+/// wait for nothing the rest needs: `Process::helper`), every process has
 /// exited (or waits for a start that can't come), and the kernel exits
 /// with its exit code. Otherwise threads are blocked for good. Under the
 /// kernel lock.
 fn finish() -> ! {
     let all_free = {
         let _sched = SCHED.guard();
-        threads().slots.iter().all(|s| s.state == State::Free)
+        threads()
+            .slots
+            .iter()
+            .all(|s| s.state == State::Free || process::helper_of(s.process))
     };
     if all_free {
         if let Some(status) = goals::final_status() {

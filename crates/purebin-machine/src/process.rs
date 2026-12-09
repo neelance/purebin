@@ -395,6 +395,19 @@ impl Process {
         self
     }
 
+    /// Marks its program as a helper of the kernel's subsystems, for every
+    /// process of it: one that runs for as long as the kernel does and
+    /// waits for the host meanwhile (the action cache's proxy), whose work
+    /// its subsystem asks for and waits for
+    /// ([`Subsystem::keeps_alive`](crate::Subsystem::keeps_alive)). Its
+    /// threads' waits don't keep the kernel going, and when the rest is
+    /// done or stuck they don't count as left: the kernel exits, stops
+    /// behind a failure or reports a deadlock as it would without it.
+    pub fn helper(&self) -> &Self {
+        self.program.get().counts.helper.store(true, Relaxed);
+        self
+    }
+
     /// Names its program in reports, for every process of it, e.g. `npm`
     /// for `node .../npm-cli.js`. Default: `argv[0]`'s file name.
     pub fn named(&self, name: &'static str) -> &Self {
@@ -701,6 +714,14 @@ pub(crate) fn domain_of(index: usize) -> Domain {
         .processes
         .get(index)
         .map_or(Domain::DEFAULT, |p| p.domain())
+}
+
+/// Whether process `index` is a helper ([`Process::helper`]).
+pub(crate) fn helper_of(index: usize) -> bool {
+    get()
+        .processes
+        .get(index)
+        .is_some_and(|p| p.program.get().counts.helper.load(Relaxed))
 }
 
 /// The address space of process `index`.

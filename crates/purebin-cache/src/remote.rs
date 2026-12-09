@@ -388,7 +388,7 @@ impl Remote {
             purebin_machine::include_aligned!("../bin/cache-proxy"),
             argv,
         );
-        p.named("cache-proxy");
+        p.named("cache-proxy").helper(); // it waits for the host while the kernel runs
         k.serve(p); // runs for as long as the kernel does
         let fds = Fds::new(p);
         let fd = fds

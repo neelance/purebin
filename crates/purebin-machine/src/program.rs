@@ -52,6 +52,8 @@ pub(crate) struct Counts {
     pub(crate) failed_errnos: [AtomicU64; nr::MAX + 1],
     /// Unknown syscalls return `-ENOSYS` ([`Process::permissive`]).
     pub(crate) permissive: AtomicBool,
+    /// Its processes help the kernel's subsystems ([`Process::helper`]).
+    pub(crate) helper: AtomicBool,
 }
 
 /// Embedded in the kernel image, or at a path in its processes' files.

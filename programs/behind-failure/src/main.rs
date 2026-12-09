@@ -4,7 +4,8 @@
 //! after a success, so `show` never executes, and its status (the exit
 //! code) never becomes known. The kernel names the failure and exits with
 //! 105 (`EXIT_BEHIND_FAILURE`), not with a deadlock (103) or an abort
-//! (104). See NOTES.md.
+//! (104). With the action cache, whose proxy waits for the host for as
+//! long as the kernel runs, too. See NOTES.md.
 
 #![no_std]
 #![no_main]
@@ -17,6 +18,8 @@ use purebin_run::Tool;
 purebin_machine::entry!(setup);
 
 fn setup(k: &mut Kernel) {
+    let net = purebin_net::Net::new();
+    purebin_cache::open(k, net, purebin_cache::host_cache!()).use_for_runs();
     let fail = Tool::new(k, "/bin/fail", &[], |p, fds, files| {
         process::startup(p);
         mem::heap(p);
@@ -25,6 +28,7 @@ fn setup(k: &mut Kernel) {
             OPENAT => files.openat(),
         });
     })
+    .identity("behind-failure fail 1")
     .files(
         "/bin",
         Tree::empty().file("/fail", purebin_machine::include_aligned!("../bin/fail")),
@@ -38,6 +42,7 @@ fn setup(k: &mut Kernel) {
             OPENAT => files.openat(),
         });
     })
+    .identity("behind-failure show 1")
     .files(
         "/bin",
         Tree::empty().file("/show", purebin_machine::include_aligned!("../bin/show")),
