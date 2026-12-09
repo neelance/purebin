@@ -489,6 +489,28 @@ static void vdso_checks(void) {
            ts_ns(ra) == ts_ns(rb) ? "yes" : "no");
 }
 
+/* Many separate mappings (a page apart, so none merge): each is made, or
+ * fails with ENOMEM at the kernel's limit (Linux's map count), and the
+ * process goes on. Last: the mappings stay. */
+static void many_mappings(void) {
+    long page = 4096;
+    char *base = mmap(0, page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    base += 1L << 30; // past where the program's own mappings grow
+    int ok = 1, failed = 0;
+    for (int i = 0; i < 200; i++) {
+        char *want = base + 2 * i * page;
+        char *p = mmap(want, page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+        if (p == MAP_FAILED) {
+            if (errno != ENOMEM) ok = 0;
+            failed = 1;
+        } else {
+            if (failed || p != want) ok = 0; // none made after a failure
+            p[0] = 1;
+        }
+    }
+    printf("200 separate mappings: each made, or ENOMEM from then on: %s\n", ok ? "yes" : "no");
+}
+
 int main(void) {
     cond_broadcast();
     futex_bitset();
@@ -502,5 +524,6 @@ int main(void) {
     open_file_checks();
     time_checks();
     vdso_checks();
+    many_mappings();
     return 0;
 }

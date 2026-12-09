@@ -168,6 +168,23 @@ unsafe impl GlobalAlloc for Heap {
         }
     }
 
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        match class(layout) {
+            Some(_) => {
+                // SAFETY: as `alloc`'s.
+                let p = unsafe { self.alloc(layout) };
+                if !p.is_null() {
+                    // SAFETY: a fresh block of at least `layout.size()`.
+                    unsafe { ptr::write_bytes(p, 0, layout.size()) };
+                }
+                p
+            }
+            // Pages from the frame allocator are zeroed already.
+            None if layout.align() > PAGE_SIZE => ptr::null_mut(),
+            None => alloc_pages(pages(layout)),
+        }
+    }
+
     unsafe fn dealloc(&self, p: *mut u8, layout: Layout) {
         match class(layout) {
             Some(c) => {

@@ -645,8 +645,12 @@ fn unmap_kernel_page(ram_l2: usize, addr: usize) {
     table(l3)[index(addr, 3)] = 0;
 }
 
-/// Address spaces: a root table each, and its demand-zero regions.
-const MAX_SPACES: usize = 64;
+/// Address spaces: a root table each, and its demand-zero regions. A
+/// process has one (a `vfork` child shares its parent's, a stopped one
+/// may keep one), so as many as domains at once, at least
+/// ([`MAX_DOMAINS`](crate::domain::MAX_DOMAINS)); ~1 KiB each, in zeroed
+/// RAM.
+const MAX_SPACES: usize = crate::domain::MAX_DOMAINS;
 struct Space {
     /// Read on any core (which spaces are loaded where); set when the
     /// slot is claimed or freed, under [`MEM`].
@@ -1342,8 +1346,9 @@ struct LazyRegions {
 /// Reserves `start..end` (page-aligned outwards) as demand-zero memory:
 /// pages are mapped, zeroed, on first access. Adjacent or overlapping
 /// reservations are merged. Pages already mapped keep their contents.
-/// Returns false, reserving nothing, if the range overlaps the kernel's or
-/// exceeds the address space.
+/// Returns false, reserving nothing, if the range overlaps the kernel's,
+/// exceeds the address space, or would be one region more than a space
+/// holds (`MAX_LAZY`): `mmap`'s `ENOMEM`, as Linux's at its map count.
 pub fn reserve_lazy(start: usize, end: usize) -> bool {
     let (start, end) = (align_down(start, PAGE_SIZE), align_up(end, PAGE_SIZE));
     let overlaps = |r: &Range<usize>| start < r.end && end > r.start;
@@ -1354,17 +1359,16 @@ pub fn reserve_lazy(start: usize, end: usize) -> bool {
         for r in l.ranges[..l.len].iter_mut() {
             if start <= r.1 && end >= r.0 {
                 *r = (r.0.min(start), r.1.max(end));
-                return;
+                return true;
             }
         }
-        assert!(
-            l.len < MAX_LAZY,
-            "too many separate demand-zero regions (max {MAX_LAZY})"
-        );
+        if l.len == MAX_LAZY {
+            return false;
+        }
         l.ranges[l.len] = (start, end);
         l.len += 1;
-    });
-    true
+        true
+    })
 }
 
 /// True if `va` lies in a demand-zero region (mapped yet or not).
