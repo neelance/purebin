@@ -98,10 +98,10 @@ extern "C" fn __purebin_kmain() -> ! {
     irq::init();
     // From here on (atomics need the MMU), the kernel runs under its lock.
     cores::lock();
-    let k = kernel::get();
     // SAFETY: `__purebin_setup` is the harness's `setup`, defined by
     // `entry!` with this signature; it runs once, here.
-    unsafe { __purebin_setup(k) };
+    unsafe { __purebin_setup(&mut Kernel::new()) };
+    let k = kernel::get();
     kernel::freeze();
     // Without programs of its own, a kernel may still run processes its
     // subsystems make (Program::spawn, e.g. purebin_map).

@@ -40,6 +40,7 @@
 
 use alloc::vec::Vec;
 use core::arch::asm;
+use core::cell::UnsafeCell;
 use core::ops::Range;
 use core::sync::atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering};
 use core::{mem, ptr};
@@ -168,21 +169,10 @@ pub fn alloc_frame() -> usize {
 /// [`alloc_frame`] without the zeroing, for a caller that writes the whole
 /// frame at once (a page copied on write): it holds what it held before.
 fn alloc_frame_unzeroed() -> usize {
-    if MMU_ON.load(Ordering::Relaxed) {
-        let c = cache();
-        if c.len == 0 {
-            let _mem = mem_lock();
-            while c.len < CACHE / 2
-                && let Some(f) = take_frames(1).or_else(|| bump(PAGE_SIZE))
-            {
-                c.frames[c.len] = f;
-                c.len += 1;
-            }
-        }
-        if c.len > 0 {
-            c.len -= 1;
-            return c.frames[c.len];
-        }
+    if MMU_ON.load(Ordering::Relaxed)
+        && let Some(f) = cache().take()
+    {
+        return f;
     }
     let _mem = mem_lock();
     take_frames(1)
@@ -234,16 +224,7 @@ pub fn free_frame(frame: usize) {
         frame.is_multiple_of(PAGE_SIZE) && (RAM_START..RAM_START + RAM_SIZE).contains(&frame)
     );
     if MMU_ON.load(Ordering::Relaxed) {
-        let c = cache();
-        if c.len == CACHE {
-            let _mem = mem_lock();
-            while c.len > CACHE / 2 {
-                c.len -= 1;
-                give_back(c.frames[c.len]);
-            }
-        }
-        c.frames[c.len] = frame;
-        c.len += 1;
+        cache().keep(frame);
         return;
     }
     let _mem = mem_lock();
@@ -269,26 +250,69 @@ const CACHE: usize = 64;
 /// allocator, and gives them back, `CACHE / 2` at a time. They count as
 /// free ([`free_memory`]), but can't be part of a contiguous block until
 /// given back.
+///
+/// Only its core changes it, through [`cache`], whose methods hold no
+/// reference into it when they return; other cores read just `len`.
 struct Cache {
-    frames: [usize; CACHE],
-    len: usize,
+    frames: UnsafeCell<[usize; CACHE]>,
+    len: AtomicUsize,
 }
 
-static mut CACHES: [Cache; MAX_CORES] = [const {
+// SAFETY: `frames` is touched only by its own core (`cache`), which kernel
+// code never interrupts or preempts; `len` is atomic.
+unsafe impl Sync for Cache {}
+
+static CACHES: [Cache; MAX_CORES] = [const {
     Cache {
-        frames: [0; CACHE],
-        len: 0,
+        frames: UnsafeCell::new([0; CACHE]),
+        len: AtomicUsize::new(0),
     }
 }; MAX_CORES];
 
 /// The calling core's [`Cache`].
-fn cache() -> &'static mut Cache {
-    #[allow(clippy::deref_addrof)] // `&mut CACHES` is what the 2024 edition forbids
-    // SAFETY: each core changes only its own entry (`free_memory` reads
-    // the lengths), and kernel code is never interrupted or preempted; no
-    // caller keeps the reference across another `cache()`.
-    unsafe {
-        &mut (*(&raw mut CACHES))[cores::index()]
+fn cache() -> &'static Cache {
+    &CACHES[cores::index()]
+}
+
+impl Cache {
+    /// A frame, taking `CACHE / 2` from the allocator if none is kept.
+    fn take(&self) -> Option<usize> {
+        let frames = self.frames.get();
+        let mut len = self.len.load(Ordering::Relaxed);
+        if len == 0 {
+            let _mem = mem_lock();
+            while len < CACHE / 2
+                && let Some(f) = take_frames(1).or_else(|| bump(PAGE_SIZE))
+            {
+                // SAFETY: this core's own cache (`cache`); a raw write.
+                unsafe { (*frames)[len] = f };
+                len += 1;
+            }
+        }
+        let f = len.checked_sub(1).map(|i| {
+            len = i;
+            // SAFETY: as above.
+            unsafe { (*frames)[i] }
+        });
+        self.len.store(len, Ordering::Relaxed);
+        f
+    }
+
+    /// Keeps `frame`, giving `CACHE / 2` back first if the cache is full.
+    fn keep(&self, frame: usize) {
+        let frames = self.frames.get();
+        let mut len = self.len.load(Ordering::Relaxed);
+        if len == CACHE {
+            let _mem = mem_lock();
+            while len > CACHE / 2 {
+                len -= 1;
+                // SAFETY: this core's own cache (`cache`); a raw read.
+                give_back(unsafe { (*frames)[len] });
+            }
+        }
+        // SAFETY: as above.
+        unsafe { (*frames)[len] = frame };
+        self.len.store(len + 1, Ordering::Relaxed);
     }
 }
 
@@ -471,12 +495,9 @@ fn free_bytes() -> usize {
         } else {
             next
         };
-    let cached: usize = (0..cores::count())
-        .map(|c| {
-            // SAFETY: a volatile read of a word another core may write; no
-            // reference to its entry is made.
-            unsafe { ptr::read_volatile(&raw const CACHES[c].len) }
-        })
+    let cached: usize = CACHES[..cores::count()]
+        .iter()
+        .map(|c| c.len.load(Ordering::Relaxed))
         .sum();
     never_used + FREED_BYTES.load(Ordering::Relaxed) + cached * PAGE_SIZE
 }
@@ -627,33 +648,46 @@ fn unmap_kernel_page(ram_l2: usize, addr: usize) {
 /// Address spaces: a root table each, and its demand-zero regions.
 const MAX_SPACES: usize = 64;
 struct Space {
-    root: usize,
+    /// Read on any core (which spaces are loaded where); set when the
+    /// slot is claimed or freed, under [`MEM`].
+    root: AtomicUsize,
     /// Freed while loaded on another core: freed once no core has it.
-    doomed: bool,
-    lazy: LazyRegions,
+    /// Under [`MEM`].
+    doomed: AtomicBool,
+    /// Its process's, reached only through [`with_lazy`].
+    lazy: UnsafeCell<LazyRegions>,
 }
-const NO_SPACE: Space = Space {
-    root: 0,
-    doomed: false,
-    lazy: LazyRegions {
-        ranges: [(0, 0); MAX_LAZY],
-        len: 0,
-    },
-};
-static mut SPACES: [Space; MAX_SPACES] = [NO_SPACE; MAX_SPACES];
+
+// SAFETY: `root` and `doomed` are atomic; `lazy` is touched by one core at
+// a time (`with_lazy`).
+unsafe impl Sync for Space {}
+static SPACES: [Space; MAX_SPACES] = [const {
+    Space {
+        root: AtomicUsize::new(0),
+        doomed: AtomicBool::new(false),
+        lazy: UnsafeCell::new(LazyRegions {
+            ranges: [(0, 0); MAX_LAZY],
+            len: 0,
+        }),
+    }
+}; MAX_SPACES];
 /// Each core's current address space.
 static mut CURRENT_SPACE: [usize; MAX_CORES] = [0; MAX_CORES];
 /// How many spaces are doomed.
 static DOOMED: AtomicUsize = AtomicUsize::new(0);
 
-/// The table of spaces. A slot is claimed and freed under [`MEM`]; a
-/// space's own fields are its process's, or a reading core's while it
-/// takes a thread to run (`root`).
-#[allow(static_mut_refs)]
-fn spaces() -> &'static mut [Space; MAX_SPACES] {
-    // SAFETY: as above: no two cores change the same slot at once, and no
-    // caller keeps the reference.
-    unsafe { &mut SPACES }
+/// Space `idx`'s root table (0 for a free slot).
+fn root_of(idx: usize) -> usize {
+    SPACES[idx].root.load(Ordering::Relaxed)
+}
+
+/// `f` with space `idx`'s demand-zero regions. They're changed only by
+/// the space's process, under its domain's lock, or while no process has
+/// the space (made, copied, freed); `f` can't keep them.
+fn with_lazy<R>(idx: usize, f: impl FnOnce(&mut LazyRegions) -> R) -> R {
+    // SAFETY: as above: one core at a time, and the reference ends with
+    // `f`, which doesn't come back here.
+    f(unsafe { &mut *SPACES[idx].lazy.get() })
 }
 
 /// The calling core's current address space.
@@ -665,19 +699,19 @@ fn current_space() -> usize {
 /// True if another core has address space `idx` loaded: a thread of it
 /// runs there.
 pub fn loaded_elsewhere(idx: usize) -> bool {
-    let root = spaces()[idx].root;
+    let root = root_of(idx);
     let me = cores::index();
     (0..cores::count()).any(|c| c != me && ROOT[c].load(Ordering::Relaxed) == root)
 }
 
 /// True if the calling core has address space `idx` loaded.
 pub fn loaded_here(idx: usize) -> bool {
-    loaded_root() == spaces()[idx].root
+    loaded_root() == root_of(idx)
 }
 
 /// True if a core, maybe the caller, has address space `idx` loaded.
 pub fn loaded_anywhere(idx: usize) -> bool {
-    let root = spaces()[idx].root;
+    let root = root_of(idx);
     (0..cores::count()).any(|c| ROOT[c].load(Ordering::Relaxed) == root)
 }
 
@@ -748,9 +782,8 @@ pub fn park() {
 /// GiB, with the device mappings, so its L2 table must not be shared.
 pub fn new_space() -> usize {
     let _mem = mem_lock();
-    let idx = spaces()
-        .iter()
-        .position(|s| s.root == 0)
+    let idx = (0..MAX_SPACES)
+        .position(|i| root_of(i) == 0)
         .expect("too many address spaces (MAX_SPACES)");
     let template = (table(TEMPLATE.load(Ordering::Relaxed))[0] & ADDR_MASK) as usize;
     let (root, l1) = (alloc_frame(), alloc_frame());
@@ -765,7 +798,7 @@ pub fn new_space() -> usize {
         };
     }
     table(root)[0] = l1 as u64 | VALID | TABLE_OR_PAGE;
-    spaces()[idx].root = root;
+    SPACES[idx].root.store(root, Ordering::Relaxed);
     idx
 }
 
@@ -882,15 +915,15 @@ fn release_l3(l3: usize) {
 /// is the current space, the CPU first switches to the kernel-only table.
 pub fn free_space(idx: usize) {
     let _mem = mem_lock();
-    let root = spaces()[idx].root;
+    let root = root_of(idx);
     assert!(
-        root != 0 && !spaces()[idx].doomed,
+        root != 0 && !SPACES[idx].doomed.load(Ordering::Relaxed),
         "address space {idx} is not in use"
     );
     if loaded_elsewhere(idx) {
         // Its process was ended from here while it ran there: that core
         // still runs in it until its next trap.
-        spaces()[idx].doomed = true;
+        SPACES[idx].doomed.store(true, Ordering::Relaxed);
         DOOMED.fetch_add(1, Ordering::Relaxed);
         return;
     }
@@ -902,7 +935,7 @@ pub fn free_space(idx: usize) {
 
 /// Frees address space `idx`'s tables and pages; no core has it loaded.
 fn release_space(idx: usize) {
-    let root = spaces()[idx].root;
+    let root = root_of(idx);
     user_l3_entries(root, |_, l2, i2| {
         let entry = table(l2)[i2];
         let l3 = (entry & ADDR_MASK) as usize;
@@ -918,10 +951,9 @@ fn release_space(idx: usize) {
         }
     }
     free_frame(root);
-    let s = &mut spaces()[idx];
-    s.root = 0;
-    s.doomed = false;
-    s.lazy.len = 0;
+    with_lazy(idx, |l| l.len = 0);
+    SPACES[idx].doomed.store(false, Ordering::Relaxed);
+    SPACES[idx].root.store(0, Ordering::Relaxed);
 }
 
 /// A new address space sharing space `src`'s program pages, each copied on
@@ -940,7 +972,7 @@ fn release_space(idx: usize) {
 /// (read-only).
 pub fn share_space(src: usize) -> usize {
     let idx = new_space();
-    let (from, to) = (spaces()[src].root, spaces()[idx].root);
+    let (from, to) = (root_of(src), root_of(idx));
     user_l3_entries(from, |base, l2, i2| {
         let entry = table(l2)[i2];
         let l3 = (entry & ADDR_MASK) as usize;
@@ -971,7 +1003,8 @@ pub fn share_space(src: usize) -> usize {
             )
         };
     }
-    spaces()[idx].lazy = spaces()[src].lazy;
+    let lazy = with_lazy(src, |l| *l);
+    with_lazy(idx, |l| *l = lazy);
     idx
 }
 
@@ -981,7 +1014,7 @@ pub fn share_space(src: usize) -> usize {
 /// demand-zero regions are the same. Returns its number.
 pub fn copy_space(src: usize) -> usize {
     let idx = new_space();
-    let (from, to) = (spaces()[src].root, spaces()[idx].root);
+    let (from, to) = (root_of(src), root_of(idx));
     user_l3_tables(from, |base, l3| {
         let new_l3 = l3_made_in(to, base);
         for k in 0..512 {
@@ -1002,7 +1035,8 @@ pub fn copy_space(src: usize) -> usize {
             };
         }
     });
-    spaces()[idx].lazy = spaces()[src].lazy;
+    let lazy = with_lazy(src, |l| *l);
+    with_lazy(idx, |l| *l = lazy);
     idx
 }
 
@@ -1033,8 +1067,9 @@ fn switch_to_table(root: usize) {
         );
     }
     if DOOMED.load(Ordering::Relaxed) > 0 {
-        let doomed = (0..MAX_SPACES)
-            .find(|&i| spaces()[i].doomed && spaces()[i].root == old && !loaded_anywhere(i));
+        let doomed = (0..MAX_SPACES).find(|&i| {
+            SPACES[i].doomed.load(Ordering::Relaxed) && root_of(i) == old && !loaded_anywhere(i)
+        });
         if let Some(i) = doomed {
             DOOMED.fetch_sub(1, Ordering::Relaxed);
             release_space(i);
@@ -1045,7 +1080,7 @@ fn switch_to_table(root: usize) {
 /// Makes address space `idx` (from [`new_space`]) the calling core's
 /// current one: the one whose pages it and the functions here see.
 pub fn switch_space(idx: usize) {
-    let root = spaces()[idx].root;
+    let root = root_of(idx);
     // SAFETY: the calling core's entry; the kernel is never preempted.
     unsafe { (*ptr::addr_of_mut!(CURRENT_SPACE))[cores::index()] = idx };
     if loaded_root() == root {
@@ -1304,10 +1339,6 @@ struct LazyRegions {
     len: usize,
 }
 
-fn lazy() -> &'static mut LazyRegions {
-    &mut spaces()[current_space()].lazy
-}
-
 /// Reserves `start..end` (page-aligned outwards) as demand-zero memory:
 /// pages are mapped, zeroed, on first access. Adjacent or overlapping
 /// reservations are merged. Pages already mapped keep their contents.
@@ -1319,26 +1350,28 @@ pub fn reserve_lazy(start: usize, end: usize) -> bool {
     if end > VA_LIMIT || start >= end || overlaps(&KERNEL_REGION) || overlaps(&DEVICE_REGION) {
         return false;
     }
-    let l = lazy();
-    for r in l.ranges[..l.len].iter_mut() {
-        if start <= r.1 && end >= r.0 {
-            *r = (r.0.min(start), r.1.max(end));
-            return true;
+    with_lazy(current_space(), |l| {
+        for r in l.ranges[..l.len].iter_mut() {
+            if start <= r.1 && end >= r.0 {
+                *r = (r.0.min(start), r.1.max(end));
+                return;
+            }
         }
-    }
-    assert!(
-        l.len < MAX_LAZY,
-        "too many separate demand-zero regions (max {MAX_LAZY})"
-    );
-    l.ranges[l.len] = (start, end);
-    l.len += 1;
+        assert!(
+            l.len < MAX_LAZY,
+            "too many separate demand-zero regions (max {MAX_LAZY})"
+        );
+        l.ranges[l.len] = (start, end);
+        l.len += 1;
+    });
     true
 }
 
 /// True if `va` lies in a demand-zero region (mapped yet or not).
 pub fn is_lazy(va: usize) -> bool {
-    let l = lazy();
-    l.ranges[..l.len].iter().any(|r| r.0 <= va && va < r.1)
+    with_lazy(current_space(), |l| {
+        l.ranges[..l.len].iter().any(|r| r.0 <= va && va < r.1)
+    })
 }
 
 /// If `va` is in a demand-zero region and not mapped yet, maps a zeroed

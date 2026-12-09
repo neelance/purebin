@@ -33,7 +33,7 @@ pub(crate) fn begin() {
 /// The kernel's exit status once nothing can run any more: its exit code's,
 /// or 0 without one. `None` if it isn't known (a process never ran).
 pub(crate) fn final_status() -> Option<u32> {
-    get().result.map_or(Some(0), |c| c.status())
+    get().result.get(0).map_or(Some(0), |c| c.status())
 }
 
 /// Tells `each` why the subsystems can't reach what they keep ready
@@ -130,7 +130,7 @@ pub fn at_idle(hook: fn()) {
 /// phase began.
 fn exit_code_known() -> bool {
     let before = exit_code::phases_begun();
-    match get().result.and_then(|c| c.status()) {
+    match get().result.get(0).and_then(|c| c.status()) {
         Some(code) if !subsystems().any(|s| s.holds_exit()) => crate::exit(code),
         _ => exit_code::phases_begun() != before,
     }

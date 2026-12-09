@@ -1,6 +1,6 @@
 //! The [`Kernel`] a harness configures in its setup function.
 
-use core::cell::{Cell, UnsafeCell};
+use core::cell::Cell;
 use core::ptr::addr_of_mut;
 use core::sync::atomic::Ordering::{Acquire, Relaxed, Release};
 use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize};
@@ -10,12 +10,18 @@ use crate::exit_code::Job;
 use crate::process::{Life, Process};
 use crate::program::{Binary, Image, Program, ProgramState};
 use crate::subsystem::Subsystem;
-use crate::{domain, mmu};
+use crate::{cores, domain, mmu};
 
-/// The kernel being configured by the harness's setup function
+/// The kernel a harness configures in its setup function
 /// ([`entry!`](crate::entry)): the programs and processes it runs, the
-/// subsystems that take part outside syscalls, and its jobs.
-pub struct Kernel {
+/// subsystems that take part outside syscalls, and its jobs. A handle: what
+/// it configures is the kernel's ([`Config`]), shared with the code that
+/// reads it, so no `&mut` to that exists.
+pub struct Kernel(());
+
+/// What a harness configured ([`Kernel`]), and the processes made since.
+/// Its tables change under the kernel lock and are read without it.
+pub(crate) struct Config {
     pub(crate) programs: Table<&'static Program>,
     pub(crate) processes: Table<&'static Process>,
     pub(crate) subsystems: Table<&'static dyn Subsystem>,
@@ -26,8 +32,8 @@ pub struct Kernel {
     pub(crate) releasing: Table<&'static Process>,
     /// Begun at boot.
     pub(crate) jobs: Table<&'static dyn Job>,
-    /// Where the kernel's exit code comes from.
-    pub(crate) result: Option<&'static dyn Job>,
+    /// Where the kernel's exit code comes from: none or one.
+    pub(crate) result: Table<&'static dyn Job>,
 }
 
 /// A list that grows while `setup` adds to it and is frozen after
@@ -40,8 +46,9 @@ pub(crate) struct Table<T: Copy> {
     /// after setup keeps its old buffers, so a reader's stays valid.
     ptr: AtomicPtr<T>,
     len: AtomicUsize,
-    cap: usize,
-    pub(crate) frozen: bool,
+    /// Changed, like the entries, under the kernel lock.
+    cap: AtomicUsize,
+    pub(crate) frozen: AtomicBool,
 }
 
 impl<T: Copy> Table<T> {
@@ -49,41 +56,46 @@ impl<T: Copy> Table<T> {
         Table {
             ptr: AtomicPtr::new(ptr::null_mut()),
             len: AtomicUsize::new(0),
-            cap: 0,
-            frozen: false,
+            cap: AtomicUsize::new(0),
+            frozen: AtomicBool::new(false),
         }
     }
 
     /// Adds `v`; its index.
-    pub(crate) fn push(&mut self, v: T, what: &str) -> usize {
+    pub(crate) fn push(&self, v: T, what: &str) -> usize {
         assert!(
-            !self.frozen,
+            !self.frozen.load(Relaxed),
             "{what} are added in setup, not after the kernel started"
         );
         self.grow(v)
     }
 
     /// Adds `v` also after setup (processes made at run time); its index.
-    pub(crate) fn grow(&mut self, v: T) -> usize {
+    pub(crate) fn grow(&self, v: T) -> usize {
+        debug_assert!(
+            cores::held(),
+            "a kernel table changed without the kernel lock"
+        );
         let len = self.len();
         let mut ptr = self.ptr.load(Relaxed);
-        if len == self.cap {
+        let old_cap = self.cap.load(Relaxed);
+        if len == old_cap {
             let size = size_of::<T>();
-            let cap = (self.cap * 2).max(mmu::PAGE_SIZE / size);
+            let cap = (old_cap * 2).max(mmu::PAGE_SIZE / size);
             let new = mmu::alloc_contiguous(cap * size)
                 .expect("out of memory for the kernel's tables") as *mut T;
-            if self.cap > 0 {
+            if old_cap > 0 {
                 // SAFETY: both are valid for `len` entries and don't overlap.
                 unsafe { ptr::copy_nonoverlapping(ptr, new, len) };
                 // Other cores may still read the old one once the kernel
                 // started.
-                if !self.frozen {
-                    mmu::free_contiguous(ptr as usize, self.cap * size);
+                if !self.frozen.load(Relaxed) {
+                    mmu::free_contiguous(ptr as usize, old_cap * size);
                 }
             }
             ptr = new;
             self.ptr.store(new, Release);
-            self.cap = cap;
+            self.cap.store(cap, Relaxed);
         }
         // SAFETY: `len < cap`, inside the allocation.
         unsafe { ptr.add(len).write(v) };
@@ -91,7 +103,11 @@ impl<T: Copy> Table<T> {
         len
     }
 
-    pub(crate) fn pop(&mut self) -> Option<T> {
+    pub(crate) fn pop(&self) -> Option<T> {
+        debug_assert!(
+            cores::held(),
+            "a kernel table changed without the kernel lock"
+        );
         let last = self.get(self.len().checked_sub(1)?)?;
         self.len.store(self.len() - 1, Release);
         Some(last)
@@ -122,22 +138,29 @@ impl<T: Copy> Table<T> {
 /// Adding one after that panics.
 pub(crate) fn freeze() {
     let k = get();
-    k.programs.frozen = true;
-    k.processes.frozen = true;
-    k.subsystems.frozen = true;
+    k.programs.frozen.store(true, Relaxed);
+    k.processes.frozen.store(true, Relaxed);
+    k.subsystems.frozen.store(true, Relaxed);
 }
 
-impl Kernel {
-    pub(crate) const fn new() -> Self {
-        Kernel {
+impl Config {
+    const fn new() -> Self {
+        Config {
             programs: Table::new(),
             processes: Table::new(),
             subsystems: Table::new(),
             free: Table::new(),
             releasing: Table::new(),
             jobs: Table::new(),
-            result: None,
+            result: Table::new(),
         }
+    }
+}
+
+impl Kernel {
+    /// The harness's handle, made once, for its setup (`boot`).
+    pub(crate) const fn new() -> Self {
+        Kernel(())
     }
 
     /// The kernel's output: its exit code comes from `job`
@@ -149,18 +172,18 @@ impl Kernel {
     /// once.
     pub fn exit_code(&mut self, job: &'static dyn Job) {
         assert!(
-            self.result.is_none(),
+            get().result.len() == 0,
             "exit_code: the kernel has one exit code; merge several (purebin_machine::exit_code)"
         );
-        self.jobs.push(job, "jobs");
-        self.result = Some(job);
+        get().jobs.push(job, "jobs");
+        get().result.push(job, "exit codes");
     }
 
     /// Runs `job` as a server, for what it does: a process (started at
     /// boot), or a graph (`purebin_run::evaluate` of a tool's run whose
     /// execution doesn't end). Its status isn't the kernel's exit code.
     pub fn serve(&mut self, job: &'static dyn Job) {
-        self.jobs.push(job, "jobs");
+        get().jobs.push(job, "jobs");
     }
 
     /// Adds a process of a new program: an AArch64 Linux ELF (static or
@@ -241,7 +264,7 @@ impl Kernel {
             addr_of_mut!((*t).name).write(Cell::new(name));
             &*t
         };
-        self.programs.push(t, "programs");
+        get().programs.push(t, "programs");
         t
     }
 }
@@ -264,18 +287,10 @@ pub(crate) fn alloc_frames<T>(what: &str) -> *mut T {
     addr as *mut T
 }
 
-struct Global(UnsafeCell<Kernel>);
-// SAFETY: changed under the kernel lock only; what is read without it (the
-// processes' table, by the scheduler and domains' traps) is atomic.
-unsafe impl Sync for Global {}
+static KERNEL: Config = Config::new();
 
-static KERNEL: Global = Global(UnsafeCell::new(Kernel::new()));
-
-/// The kernel configuration. Changed under the kernel lock only, with no
-/// nested traps; [`Table`]s are also read without it.
-#[allow(clippy::mut_from_ref)]
-pub(crate) fn get() -> &'static mut Kernel {
-    // SAFETY: the kernel lock and no nested traps: no other reference
-    // changes the configuration meanwhile (see above).
-    unsafe { &mut *KERNEL.0.get() }
+/// The kernel configuration. Its tables are atomic: read on any core
+/// without a lock, changed under the kernel lock ([`Table`]).
+pub(crate) fn get() -> &'static Config {
+    &KERNEL
 }

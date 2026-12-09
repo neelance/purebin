@@ -190,7 +190,7 @@ pub fn register_subsystem(s: &'static dyn Subsystem) {
     let k = get();
     // SAFETY: the kernel lock: the kernel never runs concurrently with itself.
     match unsafe { SETTING_UP } {
-        Some(p) if k.subsystems.frozen => {
+        Some(p) if k.subsystems.frozen.load(Ordering::Relaxed) => {
             p.state().image().own.grow(s);
         }
         _ => {
