@@ -145,10 +145,17 @@ const BUSY_POLL_NS: u64 = 1_000_000;
 /// syscall, so a program that polls in a loop (a socket that is always
 /// writable) doesn't keep its own packets out.
 /// Devices are the kernel lock's: a trap without it polls them only if
-/// it's free, else they wait for the next trap or the idle duty.
+/// it's free, else they wait for the next trap or the idle duty. One core
+/// claims each due poll: the others, ending their syscalls at about the
+/// same time, would each take the lock to poll again right after it.
 pub(crate) fn poll_devices_if_due() {
     let now = clock::uptime_ns();
-    if now < LAST_DEVICE_POLL.load(Ordering::Relaxed) + BUSY_POLL_NS {
+    let last = LAST_DEVICE_POLL.load(Ordering::Relaxed);
+    if now < last + BUSY_POLL_NS
+        || LAST_DEVICE_POLL
+            .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
+            .is_err()
+    {
         return;
     }
     if cores::held() {
