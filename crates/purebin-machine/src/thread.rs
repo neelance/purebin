@@ -8,12 +8,12 @@
 //! thread's slot and load another thread's into it. The FP/SIMD registers
 //! and `TPIDR_EL0`, which traps don't save, are switched with it.
 //!
-//! Each core runs a thread of its own ([`Thread`]'s `on`). A thread runs on
-//! a core only while no other core runs its address space
-//! ([`crate::cores`]): a process's threads take turns on one core, while
-//! other processes run on the other cores. A core picking a thread takes
-//! any it may run; one that finds none sleeps until another core
-//! offers it one, or a deadline.
+//! Each core runs a thread of its own ([`Thread`]'s `on`). A process's
+//! threads run on any cores, several at once ([`crate::cores`]). A core
+//! picking a thread takes any it may run, preferring those it ran last;
+//! one that finds none sleeps until another core offers it one, or a
+//! deadline. A process being stopped ([`take_out`]) is frozen: its threads
+//! aren't picked, and a core running one is interrupted to leave it.
 //!
 //! A thread runs until it blocks ([`Ctx::block`](crate::Ctx::block)),
 //! yields ([`Ctx::yield_now`](crate::Ctx::yield_now)) or exits, or until it
@@ -150,6 +150,9 @@ struct Thread {
     /// The core that ran it last: while that core is idle, it runs it
     /// again (its TLB and caches may still hold its memory).
     last: u8,
+    /// Its process is being stopped ([`take_out`]): no core picks it, and
+    /// a core running it leaves it at its next trap.
+    frozen: bool,
 }
 
 /// [`Thread`]'s `on` when no core runs it.
@@ -177,6 +180,7 @@ const EMPTY: Thread = Thread {
     blocked: 0,
     on: NOT_ON,
     last: NOT_ON,
+    frozen: false,
 };
 
 /// What a core runs.
@@ -291,6 +295,7 @@ fn now_runs(t: &mut Threads, next: usize) {
 fn ended(s: &mut Thread) {
     s.state = State::Free;
     s.wait = None;
+    s.frozen = false;
     if s.on != NOT_ON {
         GONE[s.on as usize].store(true, Release);
     }
@@ -345,40 +350,29 @@ fn idle(t: &Threads, c: u8) -> bool {
     !t.slots.iter().any(|s| s.on == c)
 }
 
-/// True if core `me` may run the thread in slot `i`: runnable, and no
-/// other core runs it or its address space. Unless its address space is
-/// `me`'s already, the core it ran on last must be `me` or busy with
-/// another (an idle one takes it back).
+/// True if core `me` may run the thread in slot `i`: runnable, not frozen,
+/// and no other core runs it. Unless its address space is `me`'s already,
+/// the core it ran on last must be `me` or busy with another (an idle one
+/// takes it back).
 fn takeable(t: &Threads, me: usize, i: usize) -> bool {
     let s = &t.slots[i];
-    if s.state != State::Runnable || (s.on != NOT_ON && s.on as usize != me) {
+    if s.state != State::Runnable || s.frozen || (s.on != NOT_ON && s.on as usize != me) {
         return false;
     }
     let space = process::space_of(s.process);
     if space == usize::MAX {
         return true;
     }
-    // Another core runs a thread of the space, maybe not loaded there yet.
-    let running_elsewhere =
-        |o: &Thread| o.on != NOT_ON && o.on as usize != me && process::space_of(o.process) == space;
-    if mmu::loaded_elsewhere(space) || t.slots.iter().any(running_elsewhere) {
-        return false;
-    }
     s.last == NOT_ON || s.last as usize == me || !idle(t, s.last) || mmu::loaded_here(space)
 }
 
-/// For each runnable thread that no core runs and whose address space no
-/// core runs: wakes the core it last ran on if that one is idle, else any
-/// sleeping core.
+/// For each runnable thread that no core runs: wakes the core it last ran
+/// on if that one is idle, else any sleeping core.
 fn offer_unclaimed(t: &Threads) {
     let mut to = 0u64;
     let mut any = false;
     for s in t.slots.iter() {
-        if s.state != State::Runnable || s.on != NOT_ON {
-            continue;
-        }
-        let space = process::space_of(s.process);
-        if space != usize::MAX && mmu::loaded_anywhere(space) {
+        if s.state != State::Runnable || s.on != NOT_ON || s.frozen {
             continue;
         }
         if s.last != NOT_ON && idle(t, s.last) {
@@ -509,9 +503,22 @@ pub(crate) fn spawn_into(process: usize, tid: u64, frame: TrapFrame) {
 #[derive(Clone, Copy)]
 pub(crate) struct Saved(Thread);
 
+/// What [`take_out`] did.
+pub(crate) enum TakeOut {
+    /// The threads, out of the scheduler.
+    Taken(Vec<Saved>),
+    /// Nothing changed: the calling core runs one of them (a handler that
+    /// didn't block).
+    Runs,
+    /// Some run on other cores. They're all frozen now (no core picks
+    /// them), and those cores interrupted: each leaves its thread at the
+    /// trap, and a [`cores::event`] says so. Asked again then, it takes
+    /// them; [`thaw`] lets them go on instead.
+    Frozen,
+}
+
 /// Takes the threads of process `process` (index) out of the scheduler, as
-/// they are now, to start copies of them later ([`adopt`]). `None`, and
-/// nothing changes, if one of them runs (a handler that didn't block).
+/// they are now, to start copies of them later ([`adopt`]).
 ///
 /// Each must have its registers in its slot: none is the running thread,
 /// unless that one blocked and was saved after its syscall's handler (the
@@ -520,22 +527,42 @@ pub(crate) struct Saved(Thread);
 /// woken. A copy runs the syscall again, so it sees the copy's
 /// descriptors; that's a spurious wake, which such a syscall allows. A
 /// wait for a futex (an address in the process) stays, with its deadline.
-pub(crate) fn take_out(process: usize) -> Option<Vec<Saved>> {
+pub(crate) fn take_out(process: usize) -> TakeOut {
     let _sched = SCHED.guard();
     let t = threads();
     let mut saved = Vec::new();
     let me = cores::index() as u8;
     let of_process = |s: &Thread| s.process == process && s.state != State::Free;
+    let elsewhere = |s: &Thread| s.on != NOT_ON && s.on != me;
     if t.slots
         .iter()
-        .any(|s| of_process(s) && s.on != NOT_ON && (s.on != me || !s.frame_saved))
+        .any(|s| of_process(s) && s.on == me && !s.frame_saved)
     {
-        return None;
+        return TakeOut::Runs;
+    }
+    if t.slots.iter().any(|s| of_process(s) && elsewhere(s)) {
+        // Frozen: they leave their cores at their next trap, which an
+        // interrupt brings now.
+        let mut cores_running = 0u64;
+        for s in t.slots.iter_mut().filter(|s| of_process(s)) {
+            s.frozen = true;
+            if elsewhere(s) {
+                cores_running |= 1 << s.on;
+            }
+        }
+        while cores_running != 0 {
+            let c = cores_running.trailing_zeros() as usize;
+            t.cores[c].reschedule = true;
+            irq::wake(c);
+            cores_running &= cores_running - 1;
+        }
+        return TakeOut::Frozen;
     }
     for s in t.slots.iter_mut().filter(|s| of_process(s)) {
         let mut copy = *s;
         copy.frame_saved = false;
         copy.on = NOT_ON;
+        copy.frozen = false; // its copies run
         if copy.state == State::Blocked && copy.wait.is_some_and(|w| w.on_wake == OnWake::Restart) {
             resume(&mut copy, false);
         }
@@ -543,7 +570,18 @@ pub(crate) fn take_out(process: usize) -> Option<Vec<Saved>> {
         ended(s);
     }
     t.core().reschedule = true;
-    Some(saved)
+    TakeOut::Taken(saved)
+}
+
+/// Lets the threads of process `process` (index), frozen by a stop that
+/// didn't happen ([`take_out`]), run again.
+pub(crate) fn thaw(process: usize) {
+    let _sched = SCHED.guard();
+    let t = threads();
+    for s in t.slots.iter_mut().filter(|s| s.process == process) {
+        s.frozen = false;
+    }
+    offer_unclaimed(t);
 }
 
 /// Starts copies of `saved` as the threads of process `process` (index),
@@ -984,7 +1022,8 @@ fn switch_if_needed(frame: &mut TrapFrame) {
                 }
             }
         }
-        if !t.core().reschedule && !gone {
+        let frozen = t.slots[cur].frozen;
+        if !t.core().reschedule && !gone && !frozen {
             return;
         }
         t.core().reschedule = false;
@@ -995,6 +1034,9 @@ fn switch_if_needed(frame: &mut TrapFrame) {
             s.tpidr = read_tpidr();
         }
         t.slots[cur].on = NOT_ON;
+        if frozen {
+            cores::event(); // the stop may go on (`take_out`)
+        }
         // Its process ended: no thread of it is left.
         let process = t.slots[cur].process;
         let ended = gone

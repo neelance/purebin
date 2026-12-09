@@ -87,7 +87,7 @@ pub fn git(p: &'static Process, fds: &'static Fds, procs: &'static Processes) {
         EXECVE          => procs.execve(),
         WAIT4           => procs.wait4(),
         SYSINFO         => process::sysinfo,
-        MEMBARRIER      => purebin_posix::ignore, // a process runs on one core at a time: every barrier holds already
+        MEMBARRIER      => purebin_posix::unavailable, // none calls it: a barrier on the cores running the process isn't implemented
         SETITIMER       => purebin_posix::ignore, // the progress display's timer (no signals: never fires)
     });
 }

@@ -110,8 +110,9 @@ installs the same tree (63 files).
   the kernel uses.
 - The program break grows up to 64 MiB past the image; glibc's malloc
   then uses mmap.
-- Threads: libuv's pool and V8's workers (glibc `clone3`), taking turns
-  on the one CPU in 10 ms slices (the timer preempts).
+- Threads: libuv's pool and V8's workers (glibc `clone3`), on all the
+  kernel's cores, in 10 ms slices while more are runnable than there are
+  cores (the timer preempts).
 - libuv's event loop: epoll, an eventfd, `pipe2` pipes (non-blocking).
 
 ## Where Node and npm come from

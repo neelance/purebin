@@ -10,7 +10,7 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 use core::{iter, ptr};
 
 use purebin_graph::{Node, Step};
-use purebin_machine::process::{EXIT_ABORTED, Stopped};
+use purebin_machine::process::{EXIT_ABORTED, NotStopped, Stopped};
 use purebin_machine::subsystem::Subsystem;
 use purebin_machine::syscall::Errno;
 use purebin_machine::{Ended, Kernel, Process, Program, cores, subsystem, syscall};
@@ -110,6 +110,10 @@ pub struct Tool {
     snapshot: RefCell<Option<Taken>>,
     /// The execution that takes the next snapshot, until it has.
     taking: Cell<Option<&'static Worker>>,
+    /// The execution at the snapshot point whose process is being stopped
+    /// while its threads leave other cores ([`NotStopped::Yet`]): its
+    /// idle asks again.
+    stopping: Cell<Option<&'static Worker>>,
     /// Why no snapshot could be taken (then none is tried again).
     refused: RefCell<Option<String>>,
     snapshots: Cell<(u32, u32)>,
@@ -173,6 +177,7 @@ impl Tool {
             snapshot_args: RefCell::default(),
             snapshot: RefCell::default(),
             taking: Cell::new(None),
+            stopping: Cell::new(None),
             refused: RefCell::default(),
             snapshots: Cell::new((0, 0)),
             runs: RefCell::default(),
@@ -390,7 +395,26 @@ impl Tool {
     /// read of descriptor 3; every thread's registers saved): stops its
     /// process there, the snapshot, and goes on with the run in a clone of
     /// it. If it can't be stopped, the read goes on.
+    /// While its threads leave the other cores they run on, the read waits
+    /// and the tool's idle asks again.
     fn take_snapshot(&'static self, w: &'static Worker) {
+        self.stopping.set(None);
+        let stopped = w.execution.borrow().map(|(process, _)| {
+            if w.files.wrote_anything() {
+                return Err(Some(String::from("it wrote files before")));
+            }
+            w.fds.copies(4).map_err(Some)?; // each clone's
+            process.stop().map_err(|why| match why {
+                NotStopped::Yet => None,
+                NotStopped::Never => Some(String::from(
+                    "descriptor 3 was read without blocking (O_NONBLOCK), or by a process with children",
+                )),
+            })
+        });
+        if let Some(Err(None)) = stopped {
+            self.stopping.set(Some(w));
+            return;
+        }
         self.taking.set(None);
         subsystem::changed(); // room for the runs waiting for it
         if let Some(entry) = w.entry.borrow().as_ref() {
@@ -400,20 +424,14 @@ impl Tool {
         let Some((process, run)) = *w.execution.borrow() else {
             return;
         };
-        let stopped = (|| {
-            if w.files.wrote_anything() {
-                return Err(String::from("it wrote files before"));
-            }
-            w.fds.copies(4)?; // each clone's
-            process.stop().ok_or_else(|| {
-                String::from(
-                    "descriptor 3 was read without blocking (O_NONBLOCK), or by a process with children",
-                )
-            })
-        })();
         let stopped = match stopped {
-            Ok(stopped) => stopped,
-            Err(why) => {
+            Some(Ok(stopped)) => stopped,
+            _ => {
+                let why = match stopped {
+                    Some(Err(Some(why))) => why,
+                    _ => unreachable!("not stopped yet, or no execution"),
+                };
+                process.thaw();
                 purebin_machine::klog!("tool {}: no snapshot: {why}", self.name);
                 *self.refused.borrow_mut() = Some(why);
                 return;
@@ -649,6 +667,16 @@ impl Tool {
 }
 
 impl Subsystem for Tool {
+    /// A snapshot waiting for its process's threads to leave other cores
+    /// is taken once they have.
+    fn idle(&self) -> bool {
+        let Some(w) = self.stopping.get() else {
+            return false;
+        };
+        w.tool.take_snapshot(w);
+        self.stopping.get().is_none()
+    }
+
     fn summary(&self) {
         purebin_machine::klog!(
             "  tool {}: ran {} times (at most {} at once), {} cache hits",
@@ -817,6 +845,9 @@ impl Worker {
         let ended = self.execution.borrow_mut().take()?;
         if self.tool.taking.get().is_some_and(|w| ptr::eq(w, self)) {
             self.tool.taking.set(None); // it ended before the snapshot point
+        }
+        if self.tool.stopping.get().is_some_and(|w| ptr::eq(w, self)) {
+            self.tool.stopping.set(None);
         }
         set_executing(ended.0, None);
         Some(ended)

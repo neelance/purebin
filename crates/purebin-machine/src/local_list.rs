@@ -47,7 +47,7 @@
     f!(purebin_posix::process::capget_none),
     f!(purebin_posix::process::sched_getparam_other),
     f!(purebin_posix::process::sched_getscheduler_other),
-    f!(purebin_posix::process::sched_getaffinity_one_cpu),
+    f!(purebin_posix::process::sched_getaffinity_all_cpus),
     f!(purebin_posix::time::clock_gettime),
     f!(purebin_posix::time::clock_getres),
     f!(purebin_posix::time::gettimeofday),

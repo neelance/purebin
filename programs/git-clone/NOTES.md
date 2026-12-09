@@ -49,7 +49,8 @@ and exit status.
 - glibc asks nscd over a Unix socket before reading `/etc/passwd`: the
   local programs' `socket` is `ENOSYS`; `/etc/passwd` has root.
 - `getrandom` and the clock are deterministic for all but the HTTPS
-  helper; `membarrier` is accepted (one CPU), `fsync` does nothing.
+  helper; `membarrier` is `ENOSYS` (none of the programs calls it), `fsync`
+  does nothing.
 - The test needs the network (GitHub), and clones the branch's head, not
   a pinned commit: if octocat/Hello-World changes, so does the output.
 - `~/.gitconfig`: an identity (else git guesses one with a DNS lookup of

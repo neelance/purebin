@@ -28,7 +28,7 @@ pub fn startup(p: &Process) {
 pub(crate) fn start(p: &Process) {
     purebin_machine::syscalls!(p, {
         SET_TID_ADDRESS   => set_tid_address,
-        SCHED_GETAFFINITY => sched_getaffinity_one_cpu,
+        SCHED_GETAFFINITY => sched_getaffinity_all_cpus,
         EXIT_GROUP        => exit,
     });
 }
@@ -78,13 +78,16 @@ handler! {
 }
 
 handler! {
-    /// `sched_getaffinity(pid, len, mask)`: the program may run on CPU 0 only.
-    /// Returns the number of mask bytes written, like the raw Linux syscall.
-    pub fn sched_getaffinity_one_cpu(ctx, _pid: i32, len: usize, mask: UserPtr<u64>) -> SysResult {
+    /// `sched_getaffinity(pid, len, mask)`: the program may run on every
+    /// core the kernel uses, as its threads do: Go and Node size their
+    /// thread pools by it. Returns the number of mask bytes written, like
+    /// the raw Linux syscall.
+    pub fn sched_getaffinity_all_cpus(ctx, _pid: i32, len: usize, mask: UserPtr<u64>) -> SysResult {
         if len < 8 {
             return Err(Errno::EINVAL);
         }
-        mask.write(ctx, 1)?;
+        let n = purebin_machine::cores::count();
+        mask.write(ctx, if n >= 64 { u64::MAX } else { (1u64 << n) - 1 })?;
         Ok(8)
     }
 }

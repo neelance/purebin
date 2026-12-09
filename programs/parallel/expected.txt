@@ -1,0 +1,4 @@
+ping-pong: 20000 passes each way
+demand-zero pages with every thread's write: 4096 of 4096
+copy-on-write pages with every thread's write: 64 of 64
+threads whose own mappings held their writes: 8 of 8

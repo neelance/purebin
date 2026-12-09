@@ -888,26 +888,40 @@ impl Process {
 
     /// Stops it for good, as it is now, to start clones that go on from
     /// there ([`Stopped::clone_running`]): its threads leave the scheduler
-    /// (registers, TLS, waits kept), its memory and image stay. `None`, and
-    /// nothing changes, unless it is alone in a domain of its own (one
-    /// [`Program::spawn`] began, none of its children left) and none of its
-    /// threads runs (in a handler that didn't block).
+    /// (registers, TLS, waits kept), its memory and image stay.
+    /// [`NotStopped::Never`], and nothing changes, unless it is alone in a
+    /// domain of its own (one [`Program::spawn`] began, none of its
+    /// children left) and the calling core doesn't run one of its threads
+    /// (in a handler that didn't block). [`NotStopped::Yet`] while threads
+    /// of it run on other cores: they're frozen then, no core runs them
+    /// again, and each core leaves its thread at once. Once one did
+    /// ([`subsystem::changes`](crate::subsystem::changes) moved), ask
+    /// again, or [`thaw`](Self::thaw) it to let it go on.
     ///
     /// Its threads must have their registers saved, so call it from kernel
     /// code that isn't one of its handlers, or after one
     /// ([`after_this_syscall`](crate::syscall::after_this_syscall)). What
     /// its subsystem instances hold (descriptors) stays with it: each
     /// clone's `start` copies what it needs.
-    pub fn stop(&'static self) -> Option<Stopped> {
+    pub fn stop(&'static self) -> Result<Stopped, NotStopped> {
         let d = self.domain();
         if d == Domain::DEFAULT || domain::processes(d) != 1 || !self.is_running() {
-            return None;
+            return Err(NotStopped::Never);
         }
-        let threads = thread::take_out(self.index())?;
-        Some(Stopped {
-            process: self,
-            threads,
-        })
+        match thread::take_out(self.index()) {
+            thread::TakeOut::Taken(threads) => Ok(Stopped {
+                process: self,
+                threads,
+            }),
+            thread::TakeOut::Runs => Err(NotStopped::Never),
+            thread::TakeOut::Frozen => Err(NotStopped::Yet),
+        }
+    }
+
+    /// Lets its threads run again after a [`stop`](Self::stop) that froze
+    /// them and isn't asked again.
+    pub fn thaw(&self) {
+        thread::thaw(self.index());
     }
 
     /// Replaces the image of the calling process (`execve`). Its threads
@@ -996,6 +1010,15 @@ impl Process {
         // `Strings::of`).
         s.cwd = unsafe { &*(&*s.owned.cwd as *const [u8]) };
     }
+}
+
+/// Why [`Process::stop`] didn't stop a process.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum NotStopped {
+    /// It can't be: it shares its domain, or the caller runs it.
+    Never,
+    /// Not yet: its threads leave the other cores running them.
+    Yet,
 }
 
 /// A process stopped for good ([`Process::stop`]), and its domain: a

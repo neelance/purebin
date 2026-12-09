@@ -71,10 +71,6 @@ Reference paths are relative to the upstream repositories:
   frame: gVisor `sentry/arch/signal_arm64.go`). Size: M.
 - **A fault ends only its program** (exit 128 + signal), like
   `exit_group`, instead of the whole kernel.
-- **Report more than one CPU** (`sched_getaffinity`). Go sizes its thread
-  pool from it, so the thread support hasn't been tested under real
-  parallel load; 4 CPUs would make Go's threads take turns on our core.
-  A test, not a speedup. Size: S.
 - **`EFD_SEMAPHORE`**: a read returns 1 and decrements by 1 (gVisor
   `sentry/fsimpl/eventfd/eventfd.go`). Size: S.
 - **`EPOLLET` per descriptor**: a readiness counter per open file instead

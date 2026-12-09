@@ -30,6 +30,6 @@ The test's cache starts empty, so the first pass runs gen 3 times; with
 
 ## Shortcuts taken
 
-- Two workers, interleaved on the one CPU.
+- Two workers, each a process of its own, on the kernel's cores.
 - gen gets only the syscalls it makes: no memory syscalls (static
   buffers), stderr only for its error message.

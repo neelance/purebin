@@ -17,10 +17,10 @@ reports for the bundle. 0.27.2's own output on macOS wasn't compared.
 
 ## Shortcuts taken
 
-- **One CPU.** `sched_getaffinity` reports one CPU, so GOMAXPROCS is 1 and
-  esbuild's parallel goroutines all run on one thread. The output doesn't
-  depend on scheduling (esbuild's output is deterministic by design, and
-  identical across 5 macOS runs on many cores).
+- **All cores.** `sched_getaffinity` reports the kernel's cores, so
+  esbuild's goroutines run in parallel. The output doesn't depend on
+  scheduling (esbuild's output is deterministic by design, and identical
+  across 5 macOS runs on many cores).
 - **Directories list in creation order** (Linux: hash order). esbuild
   stores entries in a map and looks names up, so order can't matter; the
   output is identical.

@@ -47,7 +47,7 @@ file system.
 - `mprotect` does nothing (every page is read/write/execute).
 - `getrandom` is deterministic.
 - Signals are never delivered; the shell only installs SIGINT/SIGPIPE handlers.
-- All ready-made handler shortcuts apply (uid 0, pid 1, one CPU, clock at
+- All ready-made handler shortcuts apply (uid 0, pid 1, every core as a CPU, clock at
   2026-01-01). The queries don't print time, pid, or random values.
 
 ## Where the binary comes from

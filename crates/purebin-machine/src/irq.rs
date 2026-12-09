@@ -237,7 +237,9 @@ pub(crate) fn handle(frame: &mut TrapFrame) {
     }
     // SAFETY: ICC_EOIR1_EL1: the end of the interrupt just acknowledged.
     unsafe { asm!("msr S3_0_C12_C12_1, {}", "isb", in(reg) intid as u64, options(nomem, nostack)) };
-    if intid == TIMER_INTID {
+    // Another core's wake-up while this one runs a program: it may have to
+    // leave its thread (a stop, `thread::take_out`).
+    if intid == TIMER_INTID || intid == WAKE_INTID {
         thread::preempt(frame);
     }
 }

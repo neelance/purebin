@@ -8,13 +8,21 @@
 //! process's memory directly through user virtual addresses. Switching
 //! processes switches TTBR0 ([`switch_space`]).
 //!
-//! Each core has its own TTBR0. An address space is loaded on one core at
-//! a time while programs run (the scheduler sees to it,
-//! [`loaded_elsewhere`]), and an idle core loads the kernel's table alone
-//! ([`park`]). So a change to a space's tables needs only the local TLB's
-//! invalidation, and a core that loads a space forgets what its TLB held.
-//! A space freed while its process still runs on another core (ended from
-//! here) is freed once that core leaves it ([`free_space`]).
+//! Each core has its own TTBR0. There are no ASIDs: a core that loads a
+//! space forgets what its TLB held, and an idle core loads the kernel's
+//! table alone ([`park`]). A process's threads run on several cores at
+//! once, each with the space loaded, and change its tables under their
+//! domain's lock. A change drops the old translations on every core that
+//! has the space loaded, or only on this one if none other has
+//! ([`loaded_elsewhere`]: most processes have one thread). An entry
+//! replaced is replaced break before make (cleared, invalidated, then
+//! written), and a page unmapped or replaced is freed only after the
+//! invalidation, so no core reaches a frame through a stale translation.
+//! A thread that faults on a page another thread mapped or copied
+//! meanwhile retries ([`fault_in`], [`copy_on_write`]). Instruction-cache
+//! invalidation always reaches every core: a frame may hold code another
+//! core ran. A space freed while its process still runs on another core
+//! (ended from here) is freed once that core leaves it ([`free_space`]).
 //!
 //! Handlers still reach program memory only through
 //! [`Ctx::user_bytes`](crate::Ctx::user_bytes) and its kin. They check
@@ -29,6 +37,7 @@
 //! | `0x4000_0000..0x6_4000_0000`| RAM identity map (24 GiB), kernel only   |
 //! | anything else below 2^48    | free for the program (EL0 pages)         |
 
+use alloc::vec::Vec;
 use core::arch::asm;
 use core::ops::Range;
 use core::sync::atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering};
@@ -642,6 +651,58 @@ pub fn loaded_anywhere(idx: usize) -> bool {
     (0..cores::count()).any(|c| ROOT[c].load(Ordering::Relaxed) == root)
 }
 
+/// After a change to the current space's tables (written, not yet
+/// invalidated): true if another core has the space loaded, a thread of
+/// its process running there, so the invalidation must reach that core's
+/// TLB too. A core that loads the space later sees the change: it
+/// publishes its root before it flushes its TLB and walks the tables
+/// (`switch_to_table`), and the barrier here orders the change before
+/// the look at the roots.
+fn loaded_elsewhere_now() -> bool {
+    // SAFETY: a barrier only.
+    unsafe { asm!("dsb ish", options(nostack)) };
+    loaded_elsewhere(current_space())
+}
+
+/// Drops the TLB entries for page `va` of the current space: on every
+/// core if `everywhere`, else on this one.
+fn invalidate_page(va: usize, everywhere: bool) {
+    let page = (va >> 12) as u64;
+    // SAFETY: TLB maintenance only.
+    unsafe {
+        if everywhere {
+            asm!("dsb ishst", "tlbi vaae1is, {}", "dsb ish", "isb", in(reg) page, options(nostack));
+        } else {
+            asm!("dsb ishst", "tlbi vaae1, {}", "dsb ish", "isb", in(reg) page, options(nostack));
+        }
+    }
+}
+
+/// Drops every TLB entry: on every core if `everywhere`, else on this
+/// one.
+fn invalidate_all(everywhere: bool) {
+    // SAFETY: TLB maintenance only.
+    unsafe {
+        if everywhere {
+            asm!(
+                "dsb ishst",
+                "tlbi vmalle1is",
+                "dsb ish",
+                "isb",
+                options(nostack)
+            );
+        } else {
+            asm!(
+                "dsb ishst",
+                "tlbi vmalle1",
+                "dsb ish",
+                "isb",
+                options(nostack)
+            );
+        }
+    }
+}
+
 /// The calling core loads the kernel's table alone, while it has nothing
 /// to run, so other cores may run what it ran.
 pub fn park() {
@@ -764,18 +825,13 @@ fn own_l3(l2: usize, i2: usize) -> usize {
         }
         copy
     };
+    // Break before make: the translations under the entry are the same,
+    // now writable, but a core running the space may hold the old ones. A
+    // thread faulting meanwhile retries once its trap gets the domain lock.
+    table(l2)[i2] = 0;
+    invalidate_all(loaded_elsewhere_now());
     table(l2)[i2] = own as u64 | VALID | TABLE_OR_PAGE;
-    // SAFETY: TLB maintenance only: the space is loaded here alone, and
-    // its translations under the entry are the same, now writable.
-    unsafe {
-        asm!(
-            "dsb ishst",
-            "tlbi vmalle1",
-            "dsb ish",
-            "isb",
-            options(nostack)
-        )
-    };
+    sync();
     own
 }
 
@@ -932,7 +988,9 @@ fn switch_to_table(root: usize) {
     // (`new_space`): the kernel's code, stack and RAM stay mapped.
     unsafe {
         asm!(
-            "dsb ishst",
+            // The root published (`loaded_elsewhere_now`) before this
+            // core flushes its TLB and walks the table.
+            "dsb ish",
             "msr ttbr0_el1, {}",
             "isb",
             "tlbi vmalle1",
@@ -1068,20 +1126,19 @@ pub fn map_user_shared(va: usize, pa: usize) {
 pub static SHARED_PAGES: AtomicUsize = AtomicUsize::new(0);
 pub static COPIED_PAGES: AtomicUsize = AtomicUsize::new(0);
 
-/// Writes the level-3 entry for `va`, invalidating the TLB entry if
-/// something was mapped there before. A page it replaces goes
-/// ([`drop_page`]).
+/// Writes the level-3 entry for `va`. Something mapped there before is
+/// replaced break before make, as other cores may run the space: the
+/// entry cleared, its translations dropped, then the new one written. The
+/// page it replaces goes ([`drop_page`]) once no core can reach it.
 fn set_pte(va: usize, entry: u64) {
-    let slot = &mut table(l3_table_made(va))[index(va, 3)];
-    let old = *slot;
-    *slot = entry;
+    let l3 = l3_table_made(va);
+    let old = table(l3)[index(va, 3)];
     if old & VALID != 0 {
-        // SAFETY: TLB maintenance only: drops a stale translation for `va`.
-        unsafe {
-            asm!("dsb ishst", "tlbi vaae1, {}", "dsb ish", "isb", in(reg) (va >> 12) as u64, options(nostack))
-        };
+        table(l3)[index(va, 3)] = 0;
+        invalidate_page(va, loaded_elsewhere_now());
         drop_page(old);
     }
+    table(l3)[index(va, 3)] = entry;
 }
 
 /// Unmaps the pages in `start..end` (page-aligned) that are mapped,
@@ -1097,7 +1154,9 @@ fn set_pte(va: usize, entry: u64) {
 pub fn unmap_range(start: usize, end: usize) -> usize {
     const BLOCK: usize = PAGE_SIZE * 512;
     let mut freed = 0;
-    let mut dropped = [0usize; FLUSH_PAGES];
+    // The first pages' addresses and entries; the rest's entries.
+    let mut dropped = [(0usize, 0u64); FLUSH_PAGES];
+    let mut more: Vec<u64> = Vec::new();
     let mut va = start;
     while va < end {
         if !is_user_va(va) {
@@ -1112,39 +1171,43 @@ pub fn unmap_range(start: usize, end: usize) -> usize {
         let slot = &mut table(l3)[index(va, 3)];
         let old = mem::replace(slot, 0);
         if old & VALID != 0 {
-            if freed < FLUSH_PAGES {
-                dropped[freed] = va;
+            match dropped.get_mut(freed) {
+                Some(d) => *d = (va, old),
+                None => more.push(old),
             }
-            // Freed before the invalidation below: until it, only the
-            // program could still reach the frame through a stale
-            // translation, and the program doesn't run before it (the
-            // kernel reaches frames through its own mapping).
-            drop_page(old);
             freed += 1;
         }
         va += PAGE_SIZE;
     }
-    if (1..=FLUSH_PAGES).contains(&freed) {
+    if freed == 0 {
+        return 0;
+    }
+    let everywhere = loaded_elsewhere_now();
+    if freed <= FLUSH_PAGES {
         // SAFETY: TLB maintenance only: the entries' writes are seen by
         // the table walker, then their stale translations are dropped.
         unsafe {
             asm!("dsb ishst", options(nostack));
-            for &va in &dropped[..freed] {
-                asm!("tlbi vaae1, {}", in(reg) (va >> 12) as u64, options(nostack));
+            for &(va, _) in &dropped[..freed] {
+                let page = (va >> 12) as u64;
+                if everywhere {
+                    asm!("tlbi vaae1is, {}", in(reg) page, options(nostack));
+                } else {
+                    asm!("tlbi vaae1, {}", in(reg) page, options(nostack));
+                }
             }
             asm!("dsb ish", "isb", options(nostack));
         }
-    } else if freed > FLUSH_PAGES {
-        // SAFETY: TLB maintenance only: drops every stale translation.
-        unsafe {
-            asm!(
-                "dsb ishst",
-                "tlbi vmalle1",
-                "dsb ish",
-                "isb",
-                options(nostack)
-            )
-        };
+    } else {
+        invalidate_all(everywhere);
+    }
+    // Freed once no core can reach them through a stale translation (the
+    // kernel reaches frames through its own mapping).
+    for &(_, e) in dropped.iter().take(freed) {
+        drop_page(e);
+    }
+    for e in more {
+        drop_page(e);
     }
     freed
 }
@@ -1181,12 +1244,19 @@ pub fn make_writable(va: usize, len: usize) {
 }
 
 /// If `va`'s page is shared, replaces it with a private copy and returns
-/// true: a faulting write can be retried.
+/// true: a faulting write can be retried. Also true if it's private and
+/// writable already: another thread of the space copied it since the
+/// write faulted.
 pub fn copy_on_write(va: usize) -> bool {
     let page = align_down(va, PAGE_SIZE);
-    let Some(entry) = pte(page).filter(|e| e & SHARED != 0) else {
+    let Some(entry) = pte(page) else {
         return false;
     };
+    if entry & SHARED == 0 {
+        // Another thread of the space copied it meanwhile, if it's
+        // writable now.
+        return entry & VALID != 0 && entry & AP_EL0 != 0 && entry & AP_RO == 0;
+    }
     // The copy writes all of it: zeroing first would double the writes.
     let frame = alloc_frame_unzeroed();
     let old = (entry & ADDR_MASK) as usize;
@@ -1258,9 +1328,15 @@ pub fn is_lazy(va: usize) -> bool {
 }
 
 /// If `va` is in a demand-zero region and not mapped yet, maps a zeroed
-/// page there and returns true: the faulting access can be retried.
+/// page there and returns true: the faulting access can be retried. Also
+/// true if it's mapped already: another thread of the space mapped it
+/// since the access faulted.
 pub fn fault_in(va: usize) -> bool {
-    if is_user_mapped(va) || !is_lazy(va) {
+    if is_user_mapped(va) {
+        // Another thread of the space mapped it meanwhile.
+        return true;
+    }
+    if !is_lazy(va) {
         return false;
     }
     map_user_page(va);
@@ -1352,7 +1428,7 @@ pub fn sync_icache(start: usize, end: usize) {
     unsafe { asm!("dsb ish", options(nostack)) };
     if ctr & CTR_DIC == 0 {
         // SAFETY: an instruction-cache invalidation and a barrier only.
-        unsafe { asm!("ic iallu", "dsb ish", options(nostack)) };
+        unsafe { asm!("ic ialluis", "dsb ish", options(nostack)) };
     }
     // SAFETY: a barrier only.
     unsafe { asm!("isb", options(nostack)) };

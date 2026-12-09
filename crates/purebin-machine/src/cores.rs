@@ -30,10 +30,9 @@
 //! end the process, whose hooks are the subsystems'). Something that
 //! changes what a subsystem sees happens under the kernel lock.
 //!
-//! An address space runs on one core at a time (`thread`'s `pick`), so a
-//! process's threads take turns on one core, as before, while other
-//! processes run on the others. Its page tables then only matter to the
-//! core running it, and changing them needs no other core's TLB.
+//! A process's threads run on several cores at once: their program code
+//! in parallel, their traps one at a time (its domain's lock). A change to
+//! its page tables reaches the TLBs of the other cores running it (`mmu`).
 //!
 //! A core with nothing to run sleeps ([`sleep_until`]), holding no lock,
 //! until a deadline or until another core [`offer`]s it work, with an

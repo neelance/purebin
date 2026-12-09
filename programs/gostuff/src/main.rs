@@ -115,7 +115,7 @@ fn setup(k: &mut Kernel) {
         // Go runtime startup: CPU count (GOMAXPROCS = 1), huge-page size and
         // cgroup limits (both ENOENT), the std fd check, rlimit for os.
         purebin_machine::syscalls!(p, {
-            SCHED_GETAFFINITY => process::sched_getaffinity_one_cpu,
+            SCHED_GETAFFINITY => process::sched_getaffinity_all_cpus,
             OPENAT            => files.openat(),
             FCNTL             => fds.fcntl(),
             PRLIMIT64         => process::prlimit64,
@@ -172,7 +172,7 @@ fn go_runtime(p: &'static Process, fds: &'static Fds, files: &'static Files) {
     poll.register_epoll(p); // epoll_create1, epoll_ctl, epoll_pwait
     fd::io(p, fds);
     purebin_machine::syscalls!(p, {
-        SCHED_GETAFFINITY => process::sched_getaffinity_one_cpu,
+        SCHED_GETAFFINITY => process::sched_getaffinity_all_cpus,
         PRLIMIT64         => process::prlimit64,
         MMAP              => fds.mmap(), // the linker maps its output shared
         MUNMAP            => fds.munmap(), // ...and unmaps it: written back

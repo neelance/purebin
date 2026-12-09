@@ -182,8 +182,9 @@ decide a change:
   the kernel lock too (`cores` module docs: the locks and their order).
   A handler goes on that list only if it touches nothing but the calling
   process; one with a path that needs more calls `ctx.kernel_lock()?`
-  first. An address space runs on one core at a time, so a process's
-  threads take turns; one idle core has the idle duty (devices,
+  first. A process's threads run on several cores at once (their
+  traps take turns on its domain's lock; `mmu` module docs: page tables
+  changed under them); one idle core has the idle duty (devices,
   `Subsystem::idle`, the decision in `thread::pick`), under the kernel
   lock.
 - While no thread can run, the subsystems act (`Subsystem::idle`; the

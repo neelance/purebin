@@ -126,7 +126,7 @@ fn setup(k: &mut Kernel) {
         FACCESSAT         => files.faccessat(),
         FCNTL             => fds.fcntl(),
         GETDENTS64        => fds.getdents64(),
-        SCHED_GETAFFINITY => process::sched_getaffinity_one_cpu,
+        SCHED_GETAFFINITY => process::sched_getaffinity_all_cpus,
     });
     let edits: &'static (&'static Reads, &'static Source) = alloc_pair(reads, src);
     purebin_machine::syscalls!(p, {

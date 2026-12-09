@@ -9,11 +9,12 @@ it with Go from the Nix store, once (see "How it's built").
 
 ## How Go uses the kernel here
 
-- **Threads.** The runtime starts 2 extra OS threads (`clone`): sysmon and
-  a spare M. With one CPU (`sched_getaffinity`), GOMAXPROCS is 1, so every
-  goroutine runs on one thread; the others sleep in `futex`/`nanosleep`.
-  Threads are switched at blocking syscalls and in 10 ms slices by the
-  timer (`purebin_posix::thread`, see the guide's Threads section).
+- **Threads.** `sched_getaffinity` reports the kernel's cores, so
+  GOMAXPROCS is that many, and the runtime starts a thread per busy P
+  besides sysmon (`clone`). They run on the cores at once; idle ones sleep
+  in `futex`/`nanosleep`. Threads are switched at blocking syscalls and in
+  10 ms slices by the timer while more are runnable than there are cores
+  (`purebin_posix::thread`, see the guide's Threads section).
 - **The timer** is Go's network poller: `epoll_create1` + an `eventfd`, then
   `epoll_pwait` with a 15 ms timeout while every goroutine waits.
 - **Memory.** Go reserves ~600 MiB of address space up front (`PROT_NONE`)
