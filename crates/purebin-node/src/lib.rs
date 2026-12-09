@@ -126,79 +126,88 @@ impl Node {
         mounts: &[&'static str],
         setup: impl Fn(&'static Process, &'static Fds, &'static Files) + 'static,
     ) -> &'static Tool {
-        let tool = Tool::new(
-            k,
-            self.node.file("bin/node"),
-            mounts,
-            move |p, fds, files| {
-                // Nothing here reaches outside the kernel: randomness is
-                // deterministic, the clock starts at boot, there are no
-                // sockets, and the files are what `files` has mounted.
-                let poll = Poll::new(fds);
-                // The dynamic loader: open, read and map each library.
-                fs::glibc(p, fds, files);
-                purebin_machine::syscalls!(p, {
-                    // MADV_DONTNEED frees pages (zero again); shortcut: guard pages
-                    // (MADV_GUARD_INSTALL) and other hints do nothing.
-                    MADVISE         => mem::madvise,
-                    // glibc's realloc of a large block (npm on a big project):
-                    // a new region, the contents copied.
-                    MREMAP          => mem::mremap_copy,
-
-                    // glibc's startup and threads (V8's platform workers, libuv's pool).
-                    GETRANDOM       => random::getrandom_deterministic,
-                    CLONE3          => thread::clone3,
-                    FUTEX           => thread::futex,
-                    EXIT            => thread::exit_thread,
-                    GETTID          => thread::gettid,
-                    GETPID          => process::getpid,
-                    // How its threads are scheduled (glibc's pthread_getschedparam).
-                    SCHED_GETPARAM  => process::sched_getparam_other,
-                    SCHED_GETSCHEDULER => process::sched_getscheduler_other,
-                    SCHED_YIELD     => thread::sched_yield, // V8's threads, waiting
-                    // Shortcut: thread names (pthread_setname_np) aren't kept.
-                    PRCTL           => purebin_posix::ignore,
-                    // Its handlers kept: libuv learns that a child ended from
-                    // SIGCHLD, the one signal the kernel raises.
-                    RT_SIGACTION    => signal::rt_sigaction,
-                    RT_SIGRETURN    => signal::rt_sigreturn,
-                    RT_SIGPROCMASK  => signal::rt_sigprocmask_ignore,
-
-                    // Clocks (libuv's hrtime, Date).
-                    CLOCK_GETTIME   => time::clock_gettime,
-                    CLOCK_GETRES    => time::clock_getres,
-                    GETTIMEOFDAY    => time::gettimeofday,
-
-                    // Who am I. Node trusts environment variables only without
-                    // privileges (no capabilities, real = effective ids). For its
-                    // own path it falls back to argv[0] without /proc/self/exe.
-                    CAPGET          => process::capget_none,
-                    GETUID          => process::getuid_root,
-                    GETEUID         => process::getuid_root,
-                    GETGID          => process::getuid_root,
-                    GETEGID         => process::getuid_root,
-                    READLINKAT      => files.readlinkat(),
-                    // Its script and the modules it requires (statx on each candidate path).
-                    STATX           => files.statx(),
-                    GETCWD          => files.getcwd(), // `/` unless its setup or a chdir moved it
-                    UNAME           => process::uname,
-                    SYSINFO         => process::sysinfo,
-
-                    // libuv's event loop: epoll, an eventfd and pipes for wake-ups;
-                    // without io_uring it uses epoll and its thread pool.
-                    EVENTFD2        => poll.eventfd2(),
-                    PIPE2           => fds.pipe2(),
-                    IO_URING_SETUP  => purebin_posix::unavailable,
-
-                    // Output: stdio checks (not a terminal, so stdout is written synchronously).
-                    FCNTL           => fds.fcntl(),
-                });
-                poll.register_epoll(p);
-                setup(p, fds, files);
-            },
-        );
+        let tool = Tool::new(k, self.binary(), mounts, move |p, fds, files| {
+            Node::syscalls(p, fds, files);
+            setup(p, fds, files);
+        });
         tool.root(Tree::empty().dir("/root").dir("/tmp"))
             .env(&["HOME=/root", "PATH=/usr/bin"])
+    }
+
+    /// Where Node's binary is in a tool's files: its store path. A child
+    /// process of Node that starts Node (`node --test`, `child_process.fork`)
+    /// execs this path (`process.execPath`).
+    pub fn binary(&self) -> &'static str {
+        self.node.file("bin/node")
+    }
+
+    /// Registers on `p` what Node itself needs ([`node_tool`](Self::node_tool)'s
+    /// table): for a program of Node's child processes that start Node
+    /// again (`Processes::program_at` with [`binary`](Self::binary)).
+    pub fn syscalls(p: &'static Process, fds: &'static Fds, files: &'static Files) {
+        // Nothing here reaches outside the kernel: randomness is
+        // deterministic, the clock starts at boot, there are no
+        // sockets, and the files are what `files` has mounted.
+        let poll = Poll::new(fds);
+        // The dynamic loader: open, read and map each library.
+        fs::glibc(p, fds, files);
+        purebin_machine::syscalls!(p, {
+            // MADV_DONTNEED frees pages (zero again); shortcut: guard pages
+            // (MADV_GUARD_INSTALL) and other hints do nothing.
+            MADVISE         => mem::madvise,
+            // glibc's realloc of a large block (npm on a big project):
+            // a new region, the contents copied.
+            MREMAP          => mem::mremap_copy,
+
+            // glibc's startup and threads (V8's platform workers, libuv's pool).
+            GETRANDOM       => random::getrandom_deterministic,
+            CLONE3          => thread::clone3,
+            FUTEX           => thread::futex,
+            EXIT            => thread::exit_thread,
+            GETTID          => thread::gettid,
+            GETPID          => process::getpid,
+            // How its threads are scheduled (glibc's pthread_getschedparam).
+            SCHED_GETPARAM  => process::sched_getparam_other,
+            SCHED_GETSCHEDULER => process::sched_getscheduler_other,
+            SCHED_YIELD     => thread::sched_yield, // V8's threads, waiting
+            // Shortcut: thread names (pthread_setname_np) aren't kept.
+            PRCTL           => purebin_posix::ignore,
+            // Its handlers kept: libuv learns that a child ended from
+            // SIGCHLD, the one signal the kernel raises.
+            RT_SIGACTION    => signal::rt_sigaction,
+            RT_SIGRETURN    => signal::rt_sigreturn,
+            RT_SIGPROCMASK  => signal::rt_sigprocmask_ignore,
+
+            // Clocks (libuv's hrtime, Date).
+            CLOCK_GETTIME   => time::clock_gettime,
+            CLOCK_GETRES    => time::clock_getres,
+            GETTIMEOFDAY    => time::gettimeofday,
+
+            // Who am I. Node trusts environment variables only without
+            // privileges (no capabilities, real = effective ids). For its
+            // own path it falls back to argv[0] without /proc/self/exe.
+            CAPGET          => process::capget_none,
+            GETUID          => process::getuid_root,
+            GETEUID         => process::getuid_root,
+            GETGID          => process::getuid_root,
+            GETEGID         => process::getuid_root,
+            READLINKAT      => files.readlinkat(),
+            // Its script and the modules it requires (statx on each candidate path).
+            STATX           => files.statx(),
+            GETCWD          => files.getcwd(), // `/` unless its setup or a chdir moved it
+            UNAME           => process::uname,
+            SYSINFO         => process::sysinfo,
+
+            // libuv's event loop: epoll, an eventfd and pipes for wake-ups;
+            // without io_uring it uses epoll and its thread pool.
+            EVENTFD2        => poll.eventfd2(),
+            PIPE2           => fds.pipe2(),
+            IO_URING_SETUP  => purebin_posix::unavailable,
+
+            // Output: stdio checks (not a terminal, so stdout is written synchronously).
+            FCNTL           => fds.fcntl(),
+        });
+        poll.register_epoll(p);
     }
 
     /// npm as a [`node_tool`](Self::node_tool), with the store at
