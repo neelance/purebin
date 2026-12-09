@@ -228,12 +228,55 @@ impl Tree {
     }
 }
 
+/// A derived variable's answers, kept for the graph pass under way
+/// ([`purebin_graph::pass`]) as a run keeps its readiness: within a pass
+/// only an advance changes a tree, and an advance begins a new pass. A
+/// map's runs share their inputs, and each asks them in every pass: they
+/// then work their way down to the variables they derive from once per
+/// pass, not once per run (1,600 runs: 1.6 ms a pass).
+#[derive(Default)]
+struct InPass {
+    ready: Cell<Option<(u64, bool)>>,
+    tree: RefCell<Option<(u64, Tree)>>,
+}
+
+impl InPass {
+    fn ready(&self, f: impl FnOnce() -> bool) -> bool {
+        let pass = purebin_graph::pass();
+        if let (Some(p), Some((q, ready))) = (pass, self.ready.get())
+            && p == q
+        {
+            return ready;
+        }
+        let ready = f();
+        if let Some(p) = pass {
+            self.ready.set(Some((p, ready)));
+        }
+        ready
+    }
+
+    fn tree(&self, f: impl FnOnce() -> Tree) -> Tree {
+        let pass = purebin_graph::pass();
+        if let (Some(p), Some((q, tree))) = (pass, &*self.tree.borrow())
+            && p == *q
+        {
+            return tree.clone();
+        }
+        let tree = f();
+        if let Some(p) = pass {
+            *self.tree.borrow_mut() = Some((p, tree.clone()));
+        }
+        tree
+    }
+}
+
 /// A variable that keeps the last value its input had while ready
 /// ([`last_ready`]).
 pub struct LastReady {
     input: &'static dyn Var,
     /// The input's tree when last seen ready.
     last: RefCell<Option<Tree>>,
+    in_pass: InPass,
 }
 
 /// `input`'s value while it's ready, else the last value it had while
@@ -246,6 +289,7 @@ pub fn last_ready(input: &'static dyn Var) -> &'static LastReady {
     Box::leak(Box::new(LastReady {
         input,
         last: RefCell::new(None),
+        in_pass: InPass::default(),
     }))
 }
 
@@ -259,8 +303,10 @@ impl LastReady {
 
 impl Node for LastReady {
     fn ready(&self) -> bool {
-        self.refresh();
-        self.last.borrow().is_some()
+        self.in_pass.ready(|| {
+            self.refresh();
+            self.last.borrow().is_some()
+        })
     }
     fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
         each(self.input);
@@ -269,8 +315,10 @@ impl Node for LastReady {
 
 impl Var for LastReady {
     fn tree(&self) -> Tree {
-        self.refresh();
-        self.last.borrow().clone().unwrap_or_else(Tree::empty)
+        self.in_pass.tree(|| {
+            self.refresh();
+            self.last.borrow().clone().unwrap_or_else(Tree::empty)
+        })
     }
     fn lost(&self) -> bool {
         self.input.lost()
@@ -289,6 +337,7 @@ pub struct Subtree {
     /// that the same value is returned while `var` holds the same tree,
     /// and what was learned of it (its version, its identity) stays.
     last: RefCell<Option<(Tree, Tree)>>,
+    in_pass: InPass,
 }
 
 /// What keeps a used part's identity where a later boot can have it
@@ -317,12 +366,13 @@ pub fn at(var: &'static dyn Var, path: &'static str) -> &'static Subtree {
         var,
         path,
         last: RefCell::new(None),
+        in_pass: InPass::default(),
     }))
 }
 
 impl Node for Subtree {
     fn ready(&self) -> bool {
-        self.var.ready()
+        self.in_pass.ready(|| self.var.ready())
     }
     fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
         each(self.var);
@@ -331,15 +381,17 @@ impl Node for Subtree {
 
 impl Var for Subtree {
     fn tree(&self) -> Tree {
-        let base = self.var.tree();
-        if let Some((b, out)) = &*self.last.borrow()
-            && b.is(&base)
-        {
-            return out.clone();
-        }
-        let out = base.at(self.path);
-        *self.last.borrow_mut() = Some((base, out.clone()));
-        out
+        self.in_pass.tree(|| {
+            let base = self.var.tree();
+            if let Some((b, out)) = &*self.last.borrow()
+                && b.is(&base)
+            {
+                return out.clone();
+            }
+            let out = base.at(self.path);
+            *self.last.borrow_mut() = Some((base, out.clone()));
+            out
+        })
     }
     fn lost(&self) -> bool {
         self.var.lost()
@@ -403,6 +455,7 @@ pub struct Overlaid {
     /// The last trees overlaid and the result, returned again while they
     /// are the same.
     last: RefCell<Option<(Tree, Tree, Tree)>>,
+    in_pass: InPass,
 }
 
 /// What `upper` holds over what `lower` holds ([`Tree::overlay`]), as a
@@ -414,12 +467,14 @@ pub fn overlay(lower: &'static dyn Var, upper: &'static dyn Var) -> &'static Ove
         lower,
         upper,
         last: RefCell::new(None),
+        in_pass: InPass::default(),
     }))
 }
 
 impl Node for Overlaid {
     fn ready(&self) -> bool {
-        self.lower.ready() && self.upper.ready()
+        self.in_pass
+            .ready(|| self.lower.ready() && self.upper.ready())
     }
     fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
         each(self.lower);
@@ -429,16 +484,18 @@ impl Node for Overlaid {
 
 impl Var for Overlaid {
     fn tree(&self) -> Tree {
-        let (lower, upper) = (self.lower.tree(), self.upper.tree());
-        if let Some((l, u, out)) = &*self.last.borrow()
-            && l.same_node(&lower, "")
-            && u.same_node(&upper, "")
-        {
-            return out.clone();
-        }
-        let out = lower.overlay(&upper);
-        *self.last.borrow_mut() = Some((lower, upper, out.clone()));
-        out
+        self.in_pass.tree(|| {
+            let (lower, upper) = (self.lower.tree(), self.upper.tree());
+            if let Some((l, u, out)) = &*self.last.borrow()
+                && l.same_node(&lower, "")
+                && u.same_node(&upper, "")
+            {
+                return out.clone();
+            }
+            let out = lower.overlay(&upper);
+            *self.last.borrow_mut() = Some((lower, upper, out.clone()));
+            out
+        })
     }
     fn lost(&self) -> bool {
         let lower = self.lower.lost();
