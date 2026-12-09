@@ -24,9 +24,10 @@
 //! core ran. A space freed while its process still runs on another core
 //! (ended from here) is freed once that core leaves it ([`free_space`]).
 //!
-//! Handlers still reach program memory only through
-//! [`Ctx::user_bytes`](crate::Ctx::user_bytes) and its kin. They check
-//! that the range is mapped, and before a write they give shared pages
+//! Handlers reach program memory only by copies
+//! ([`Ctx::read_user_bytes`](crate::Ctx::read_user_bytes) and its kin),
+//! never as Rust references. They check that the range is mapped
+//! ([`user_range`]), and before a write they give shared pages
 //! (embedded binaries' frames, read-only) a private copy
 //! ([`copy_on_write`]). Writing through a raw user address could write
 //! into the kernel image's bytes that every process shares.

@@ -17,8 +17,9 @@
 //!
 //! The kernel says a batch is there over a connection the proxy made to
 //! it (`u64` the batch's length). The proxy makes every call at once and
-//! writes each answer as it comes, with one `write`, to another file the
-//! kernel made (`AnswerFile`, its descriptor the next argument):
+//! writes each answer as it comes to another file the kernel made
+//! (`AnswerFile`, its descriptor the next argument), in as many `write`s
+//! as it takes:
 //! - `u32` the call's index;
 //! - `u32` gRPC status (0 OK; 14 the remote cache wasn't reached);
 //! - `u32` count of response messages, each `u64` length and message.
@@ -298,9 +299,32 @@ impl Reply {
     }
 }
 
-/// The answers the proxy wrote, one `write` each, that the kernel hasn't
-/// taken yet. Each is taken once the proxy says it's there.
+/// What the proxy wrote that the kernel hasn't taken yet, as written: a
+/// stream of answers, a write a chunk (a write may be split, as for any
+/// file). Each answer is taken once the proxy says it's there, by its
+/// length ([`take`](Self::take)).
 struct AnswerFile(RefCell<VecDeque<Vec<u8>>>);
+
+impl AnswerFile {
+    /// The next `len` bytes written, or fewer if fewer are there.
+    fn take(&self, len: usize) -> Vec<u8> {
+        let mut q = self.0.borrow_mut();
+        let mut out: Vec<u8> = Vec::new();
+        while out.len() < len {
+            let Some(mut c) = q.pop_front() else { break };
+            let need = len - out.len();
+            if c.len() > need {
+                q.push_front(c.split_off(need));
+            }
+            if out.is_empty() {
+                out = c; // an answer in one write isn't copied
+            } else {
+                out.extend_from_slice(&c);
+            }
+        }
+        out
+    }
+}
 
 impl OpenFile for AnswerFile {
     fn write(&self, _ctx: &mut Ctx<'_>, buf: &[u8], _off: usize) -> Result<usize, Errno> {
@@ -517,10 +541,11 @@ impl Remote {
         while let Some(b) = input.get(taken..taken + 8) {
             let len = u64::from_be_bytes(b.try_into().unwrap()) as usize;
             taken += 8;
-            let Some(a) = self.answers.0.borrow_mut().pop_front() else {
+            let a = self.answers.take(len);
+            if a.is_empty() {
                 purebin_machine::klog!("cache: the proxy said an answer is there, wrote none");
                 continue;
-            };
+            }
             self.received.set(self.received.get() + a.len() as u64);
             if a.len() != len {
                 purebin_machine::klog!(

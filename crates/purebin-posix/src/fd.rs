@@ -38,7 +38,7 @@ use core::cell::{Cell, RefCell};
 use core::ptr;
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use purebin_machine::args::{FdNum, UserPtr};
+use purebin_machine::args::{CHUNK, FdNum, UserPtr};
 use purebin_machine::domain::{self, Domain};
 use purebin_machine::subsystem::Subsystem;
 use purebin_machine::syscall::{self, Ctx, Errno};
@@ -731,8 +731,7 @@ pub mod handlers {
         /// `read(fd, buf, count)`
         pub fn read(this: &Fds, ctx, fd: FdNum, buf: UserPtr<u8>, count: usize) -> SysResult {
             let f = this.get(fd.raw())?;
-            let out = buf.bytes_mut(ctx, count)?;
-            let r = f.read(out);
+            let r = buf.fill_from(ctx, count, |_, out| f.read(out));
             Ok(f.or_wait(ctx, r)? as u64)
         }
     }
@@ -741,8 +740,7 @@ pub mod handlers {
         /// `write(fd, buf, count)`
         pub fn write(this: &Fds, ctx, fd: FdNum, buf: UserPtr<u8>, count: usize) -> SysResult {
             let f = this.get(fd.raw())?;
-            let bytes = buf.bytes(ctx, count)?;
-            let r = f.write(ctx, bytes);
+            let r = buf.drain_to(ctx, count, |ctx, bytes| f.write(ctx, bytes));
             Ok(f.or_wait(ctx, r)? as u64)
         }
     }
@@ -780,8 +778,7 @@ pub mod handlers {
         pub fn readv(this: &Fds, ctx, fd: FdNum, iov: UserPtr<IoVec>, iovcnt: usize) -> SysResult {
             let f = this.get(fd.raw())?;
             each_iovec(ctx, iov, iovcnt, |ctx, buf, len, done| {
-                let out = buf.bytes_mut(ctx, len)?;
-                let r = f.read(out);
+                let r = buf.fill_from(ctx, len, |_, out| f.read(out));
                 if done == 0 { f.or_wait(ctx, r) } else { r }
             })
         }
@@ -793,8 +790,7 @@ pub mod handlers {
         pub fn writev(this: &Fds, ctx, fd: FdNum, iov: UserPtr<IoVec>, iovcnt: usize) -> SysResult {
             let f = this.get(fd.raw())?;
             each_iovec(ctx, iov, iovcnt, |ctx, buf, len, done| {
-                let bytes = buf.bytes(ctx, len)?;
-                let r = f.write(ctx, bytes);
+                let r = buf.drain_to(ctx, len, |ctx, bytes| f.write(ctx, bytes));
                 if done == 0 { f.or_wait(ctx, r) } else { r }
             })
         }
@@ -806,8 +802,12 @@ pub mod handlers {
         pub fn pread64(this: &Fds, ctx, fd: FdNum, buf: UserPtr<u8>, count: usize, offset: i64) -> SysResult {
             let f = this.get(fd.raw())?;
             let off = usize::try_from(offset).map_err(|_| Errno::EINVAL)?;
-            let out = buf.bytes_mut(ctx, count)?;
-            Ok(f.read_at(out, off)? as u64)
+            let mut at = off;
+            Ok(buf.fill_from(ctx, count, |_, out| {
+                let n = f.read_at(out, at)?;
+                at += n;
+                Ok(n)
+            })? as u64)
         }
     }
 
@@ -818,8 +818,12 @@ pub mod handlers {
         pub fn pwrite64(this: &Fds, ctx, fd: FdNum, buf: UserPtr<u8>, count: usize, offset: i64) -> SysResult {
             let f = this.get(fd.raw())?;
             let off = usize::try_from(offset).map_err(|_| Errno::EINVAL)?;
-            let bytes = buf.bytes(ctx, count)?;
-            Ok(f.write_at(ctx, bytes, off)? as u64)
+            let mut at = off;
+            Ok(buf.drain_to(ctx, count, |ctx, bytes| {
+                let n = f.write_at(ctx, bytes, at)?;
+                at += n;
+                Ok(n)
+            })? as u64)
         }
     }
 
@@ -829,7 +833,14 @@ pub mod handlers {
         pub fn preadv(this: &Fds, ctx, fd: FdNum, iov: UserPtr<IoVec>, iovcnt: usize, offset: i64) -> SysResult {
             let f = this.get(fd.raw())?;
             let off = usize::try_from(offset).map_err(|_| Errno::EINVAL)?;
-            each_iovec(ctx, iov, iovcnt, |ctx, buf, len, done| f.read_at(buf.bytes_mut(ctx, len)?, off + done as usize))
+            each_iovec(ctx, iov, iovcnt, |ctx, buf, len, done| {
+                let mut at = off + done as usize;
+                buf.fill_from(ctx, len, |_, out| {
+                    let n = f.read_at(out, at)?;
+                    at += n;
+                    Ok(n)
+                })
+            })
         }
     }
 
@@ -841,8 +852,12 @@ pub mod handlers {
             let f = this.get(fd.raw())?;
             let off = usize::try_from(offset).map_err(|_| Errno::EINVAL)?;
             each_iovec(ctx, iov, iovcnt, |ctx, buf, len, done| {
-                let bytes = buf.bytes(ctx, len)?;
-                f.write_at(ctx, bytes, off + done as usize)
+                let mut at = off + done as usize;
+                buf.drain_to(ctx, len, |ctx, bytes| {
+                    let n = f.write_at(ctx, bytes, at)?;
+                    at += n;
+                    Ok(n)
+                })
             })
         }
     }
@@ -918,8 +933,8 @@ pub mod handlers {
         /// even one record fits, `ENOTDIR` for anything but a directory.
         pub fn getdents64(this: &Fds, ctx, fd: FdNum, dirp: UserPtr<u8>, count: usize) -> SysResult {
             let f = this.get(fd.raw())?;
-            let out = dirp.bytes_mut(ctx, count)?;
-            Ok(f.getdents(out)? as u64)
+            // One chunk: a listing shorter than asked is fine.
+            Ok(dirp.fill_from(ctx, count.min(CHUNK), |_, out| f.getdents(out))? as u64)
         }
     }
 
@@ -1100,8 +1115,12 @@ pub mod handlers {
                 copied_from = whole;
             }
             if copied_from < n {
-                let dst = UserPtr::<u8>::new((at + copied_from) as u64).bytes_mut(ctx, n - copied_from)?;
-                f.read_at(dst, offset as usize + copied_from)?;
+                let mut from = offset as usize + copied_from;
+                UserPtr::<u8>::new((at + copied_from) as u64).fill_from(ctx, n - copied_from, |_, out| {
+                    let got = f.read_at(out, from)?;
+                    from += got;
+                    Ok(got)
+                })?;
             }
             mmu::sync_icache(at, at + n);
             if prot & PROT_EXEC != 0
@@ -1157,9 +1176,7 @@ impl Fds {
         for (at, n, file, off) in maps {
             let (from, to) = (at.max(addr), (at + n).min(end));
             let size = (file.file.stat().size as usize).saturating_sub(off + (from - at));
-            let bytes: Vec<u8> = UserPtr::<u8>::new(from as u64)
-                .bytes(ctx, (to - from).min(size))?
-                .to_vec();
+            let bytes = UserPtr::<u8>::new(from as u64).to_vec(ctx, (to - from).min(size))?;
             file.write_at(ctx, &bytes, off + (from - at))?;
         }
         if forget {
@@ -1195,6 +1212,9 @@ pub struct Stat {
     pub ctime_nsec: i64,
     pub unused: [u32; 2],
 }
+
+// SAFETY: integers only, `#[repr(C)]`: any bytes are a value.
+unsafe impl purebin_machine::Plain for Stat {}
 const _: () = assert!(size_of::<Stat>() == 128);
 
 impl Stat {

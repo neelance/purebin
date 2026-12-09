@@ -248,6 +248,9 @@ pub struct SysInfo {
     pub mem_unit: u32,
     pub reserved: [u32; 1],
 }
+
+// SAFETY: integers only, `#[repr(C)]`: any bytes are a value.
+unsafe impl purebin_machine::Plain for SysInfo {}
 const _: () = assert!(size_of::<SysInfo>() == 112);
 
 handler! {

@@ -1,9 +1,12 @@
 //! Syscall dispatch, the handler API, stop reports and tracing.
 
+use alloc::vec;
+use alloc::vec::Vec;
 use core::fmt::{self, Write};
 use core::sync::atomic::Ordering::Relaxed;
-use core::{any, ptr, slice};
+use core::{any, mem, ptr, slice};
 
+use crate::args::Plain;
 use crate::cores::{self, MAX_CORES};
 use crate::process::Addr;
 use crate::thread::OnWake;
@@ -128,66 +131,123 @@ impl Ctx<'_> {
         err
     }
 
-    /// The program's memory at `ptr..ptr+len`, or `EFAULT` if any of it is unmapped.
-    ///
-    /// The slice is valid until the program runs again; don't keep it longer.
-    pub fn user_bytes(&self, ptr: u64, len: u64) -> Result<&'static [u8], Errno> {
-        if len == 0 {
-            return Ok(&[]);
+    // The program's memory is only ever copied, never a Rust reference:
+    // its other threads may write it on other cores meanwhile, so a
+    // handler sees one copy of what it read, and a concurrent write gives
+    // other bytes (as on Linux), not a reference that changes under it.
+
+    /// Copies the program's memory at `ptr` into `out`, or `EFAULT` if any
+    /// of it is unmapped.
+    pub fn read_user_bytes(&self, ptr: u64, out: &mut [u8]) -> Result<(), Errno> {
+        if out.is_empty() {
+            return Ok(());
         }
-        if !mmu::user_range(ptr as usize, len as usize, false) {
+        if !mmu::user_range(ptr as usize, out.len(), false) {
             return Err(Errno::EFAULT);
         }
         // SAFETY: the range is mapped in the current space (made so just
-        // above), and nothing else refers to it while the slice lives.
-        Ok(unsafe { slice::from_raw_parts(ptr as *const u8, len as usize) })
+        // above); copied, not referenced, and `out` is the kernel's.
+        unsafe { ptr::copy_nonoverlapping(ptr as *const u8, out.as_mut_ptr(), out.len()) };
+        Ok(())
     }
 
-    /// Mutable version of [`user_bytes`](Self::user_bytes). Shared pages
-    /// in the range get their private copy first (copy-on-write).
-    pub fn user_bytes_mut(&mut self, ptr: u64, len: u64) -> Result<&'static mut [u8], Errno> {
-        if len == 0 {
-            return Ok(&mut []);
+    /// `len` bytes of the program's memory at `ptr`, copied.
+    pub fn user_vec(&self, ptr: u64, len: usize) -> Result<Vec<u8>, Errno> {
+        let mut v = vec![0; len];
+        self.read_user_bytes(ptr, &mut v)?;
+        Ok(v)
+    }
+
+    /// Copies `data` into the program's memory at `ptr`, or `EFAULT` if any
+    /// of it is unmapped. Shared pages there get their private copy first
+    /// (copy-on-write); only the pages written are mapped.
+    pub fn write_user_bytes(&mut self, ptr: u64, data: &[u8]) -> Result<(), Errno> {
+        if data.is_empty() {
+            return Ok(());
         }
-        if !mmu::user_range(ptr as usize, len as usize, true) {
+        if !mmu::user_range(ptr as usize, data.len(), true) {
             return Err(Errno::EFAULT);
         }
         // SAFETY: the range is mapped and writable in the current space
-        // (made so just above, shared pages copied), and nothing else
-        // refers to it while the slice lives.
-        Ok(unsafe { slice::from_raw_parts_mut(ptr as *mut u8, len as usize) })
+        // (made so just above); `data` is the kernel's.
+        unsafe { ptr::copy_nonoverlapping(data.as_ptr(), ptr as *mut u8, data.len()) };
+        Ok(())
     }
 
-    /// A NUL-terminated string from the program, without the NUL. Longer
-    /// than `max` bytes is `ENAMETOOLONG`, the errno Linux uses for paths.
-    pub fn user_cstr(&self, ptr: u64, max: usize) -> Result<&'static [u8], Errno> {
-        let mut len = 0;
+    /// Sets `len` bytes of the program's memory at `ptr` to `byte`.
+    pub fn fill_user(&mut self, ptr: u64, len: usize, byte: u8) -> Result<(), Errno> {
+        if len == 0 {
+            return Ok(());
+        }
+        if !mmu::user_range(ptr as usize, len, true) {
+            return Err(Errno::EFAULT);
+        }
+        // SAFETY: as `write_user_bytes`.
+        unsafe { ptr::write_bytes(ptr as *mut u8, byte, len) };
+        Ok(())
+    }
+
+    /// Copies `len` bytes of the program's memory from `from` to `to`
+    /// (`mremap`): `EFAULT` if either range isn't mapped.
+    pub fn copy_user(&mut self, from: u64, to: u64, len: usize) -> Result<(), Errno> {
+        if len == 0 {
+            return Ok(());
+        }
+        if !mmu::user_range(from as usize, len, false) || !mmu::user_range(to as usize, len, true) {
+            return Err(Errno::EFAULT);
+        }
+        // SAFETY: both ranges mapped (the target writable), made so just
+        // above; `ptr::copy` allows overlap.
+        unsafe { ptr::copy(from as *const u8, to as *mut u8, len) };
+        Ok(())
+    }
+
+    /// A NUL-terminated string from the program, without the NUL, copied.
+    /// Longer than `max` bytes is `ENAMETOOLONG`, the errno Linux uses for
+    /// paths. It's read a page at a time, up to the NUL.
+    pub fn user_cstr(&self, ptr: u64, max: usize) -> Result<Vec<u8>, Errno> {
+        let mut s = Vec::new();
         loop {
-            if len >= max {
+            let at = ptr.wrapping_add(s.len() as u64);
+            let in_page = mmu::PAGE_SIZE - (at as usize % mmu::PAGE_SIZE);
+            let mut chunk = [0u8; 256];
+            let n = in_page.min(chunk.len());
+            self.read_user_bytes(at, &mut chunk[..n])?;
+            if let Some(end) = chunk[..n].iter().position(|&b| b == 0) {
+                s.extend_from_slice(&chunk[..end]);
+                return if s.len() > max {
+                    Err(Errno::ENAMETOOLONG)
+                } else {
+                    Ok(s)
+                };
+            }
+            s.extend_from_slice(&chunk[..n]);
+            if s.len() > max {
                 return Err(Errno::ENAMETOOLONG);
             }
-            let byte = self.user_bytes(ptr + len as u64, 1)?[0];
-            if byte == 0 {
-                return self.user_bytes(ptr, len as u64);
-            }
-            len += 1;
         }
     }
 
-    /// Reads a plain value (e.g. a `#[repr(C)]` struct) from program memory.
-    pub fn read_user<T: Copy>(&self, ptr: u64) -> Result<T, Errno> {
-        let b = self.user_bytes(ptr, size_of::<T>() as u64)?;
-        // SAFETY: `b` holds `size_of::<T>()` bytes; the read is unaligned,
-        // and `T: Copy` is plain data by this function's contract.
-        Ok(unsafe { (b.as_ptr() as *const T).read_unaligned() })
+    /// Reads a plain value (e.g. a `#[repr(C)]` struct of integers) from
+    /// program memory.
+    pub fn read_user<T: Plain>(&self, ptr: u64) -> Result<T, Errno> {
+        let mut v = mem::MaybeUninit::<T>::uninit();
+        // SAFETY: the bytes of `v`, written whole by the copy below.
+        let bytes =
+            unsafe { slice::from_raw_parts_mut(v.as_mut_ptr().cast::<u8>(), size_of::<T>()) };
+        self.read_user_bytes(ptr, bytes)?;
+        // SAFETY: every byte written, and any bytes are a valid `T` (`Plain`).
+        Ok(unsafe { v.assume_init() })
     }
 
     /// Writes a plain value into program memory.
-    pub fn write_user<T: Copy>(&mut self, ptr: u64, value: T) -> Result<(), Errno> {
-        let b = self.user_bytes_mut(ptr, size_of::<T>() as u64)?;
-        // SAFETY: `b` holds `size_of::<T>()` writable bytes; the write is
-        // unaligned.
-        unsafe { (b.as_mut_ptr() as *mut T).write_unaligned(value) };
+    pub fn write_user<T: Plain>(&mut self, ptr: u64, value: T) -> Result<(), Errno> {
+        if !mmu::user_range(ptr as usize, size_of::<T>(), true) {
+            return Err(Errno::EFAULT);
+        }
+        // SAFETY: mapped and writable (made so just above); an unaligned
+        // write of the whole value.
+        unsafe { (ptr as *mut T).write_unaligned(value) };
         Ok(())
     }
 

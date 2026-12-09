@@ -391,7 +391,9 @@ fn strings(ctx: &Ctx<'_>, at: UserPtr<u64>) -> Result<Vec<String>, Errno> {
         if p == 0 {
             return Ok(out);
         }
-        out.push(String::from_utf8_lossy(UserPtr::<u8>::new(p).cstr(ctx, 128 << 10)?).into_owned());
+        out.push(
+            String::from_utf8_lossy(&UserPtr::<u8>::new(p).cstr(ctx, 128 << 10)?).into_owned(),
+        );
     }
     Err(Errno::E2BIG)
 }
@@ -454,7 +456,7 @@ pub mod handlers {
         /// pid and the descriptors without `O_CLOEXEC`, and a `vfork`
         /// parent goes on. On "refuse", fails with that errno.
         pub fn execve(this: &Processes, ctx, path: UserPtr<u8>, argv: UserPtr<u64>, envp: UserPtr<u64>) -> SysResult {
-            let path = String::from_utf8_lossy(path.cstr(ctx, 4096)?).into_owned();
+            let path = String::from_utf8_lossy(&path.cstr(ctx, 4096)?).into_owned();
             let full = if path.starts_with('/') {
                 path.clone()
             } else {

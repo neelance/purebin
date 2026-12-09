@@ -125,7 +125,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::panic::PanicInfo;
 
-pub use args::{FdNum, UserPtr};
+pub use args::{CHUNK, FdNum, Plain, UserPtr};
 pub use bytes::Bytes;
 pub use exit_code::Job;
 pub use kernel::Kernel;

@@ -191,9 +191,10 @@ decide a change:
   graph's evaluator steps there, `purebin_run::graph`). `thread::pick` is
   the one place that decides to go on, exit, report a deadlock or stop
   behind a failure; the `thread` and `goals` module docs describe it.
-- Program memory is reached only through `Ctx::user_bytes` and
-  `user_bytes_mut`, which validate and copy shared pages before a write
-  (`mmu` module docs).
+- Program memory is only copied, never a Rust reference (its other
+  threads write it on other cores): `Ctx::read_user_bytes` and kin,
+  `UserPtr::fill_from`/`drain_to`, which validate and copy shared pages
+  before a write (`mmu` module docs).
 - RAM is `mmu::RAM_SIZE` (24 GiB), which must match xtask's `-m 24G`.
 - The kernel has one 256 KiB stack per core, with a guard page
   (`trap::TrapStack`).

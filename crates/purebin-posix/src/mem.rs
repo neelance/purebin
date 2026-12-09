@@ -16,7 +16,7 @@
 //!   file's bytes into memory from [`map_anonymous`], mapping whole
 //!   pages in place where it can and copying the rest.
 
-use purebin_machine::args::{FdNum, UserPtr};
+use purebin_machine::args::FdNum;
 use purebin_machine::mmu::{self, PAGE_SIZE, align_up};
 use purebin_machine::syscall::Errno;
 use purebin_machine::{Ctx, Process, handler};
@@ -177,9 +177,7 @@ fn zero_pages(ctx: &mut Ctx<'_>, start: usize, end: usize) -> Result<(), Errno> 
         if mmu::is_shared(page) {
             mmu::replace_with_zero_page(page);
         } else if mmu::is_user_mapped(page) {
-            UserPtr::<u8>::new(page as u64)
-                .bytes_mut(ctx, PAGE_SIZE)?
-                .fill(0);
+            ctx.fill_user(page as u64, PAGE_SIZE, 0)?;
         }
     }
     Ok(())
@@ -227,8 +225,7 @@ handler! {
         let len = new_len.checked_add(PAGE_SIZE - 1).ok_or(Errno::ENOMEM)? & !(PAGE_SIZE - 1);
         reserve(len)?;
         let new = alloc_range(ctx, len)?;
-        let from = UserPtr::<u8>::new(old as u64).bytes(ctx, old_len)?;
-        UserPtr::<u8>::new(new as u64).bytes_mut(ctx, old_len)?.copy_from_slice(from);
+        ctx.copy_user(old as u64, new as u64, old_len)?;
         mmu::unmap_range(old, old + align_up(old_len, PAGE_SIZE)); // the old pages' RAM goes back
         Ok(new as u64)
     }

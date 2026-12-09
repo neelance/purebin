@@ -678,7 +678,7 @@ fn put_addr(
     let room = len.read(ctx)? as usize;
     let s = addr.sockaddr();
     let n = room.min(s.len());
-    out.bytes_mut(ctx, n)?.copy_from_slice(&s[..n]);
+    out.write_from(ctx, &s[..n])?;
     len.write(ctx, s.len() as u32)
 }
 
@@ -743,7 +743,7 @@ pub mod handlers {
         /// 0.0.0.0) and a free port (0: one from 32768 up).
         pub fn bind(this: &Sockets, ctx, fd: FdNum, addr: UserPtr<u8>, len: u32) -> SysResult {
             let s = this.sock(fd)?;
-            let addr = Addr::parse(addr.bytes(ctx, len as usize)?)?;
+            let addr = Addr::parse(&addr.to_vec(ctx, (len as usize).min(128))?)?;
             let mut state = s.state.borrow_mut();
             let State::Fresh(bound @ None) = &mut *state else { return Err(Errno::EINVAL) };
             *bound = Some(this.net.bind(addr)?);
@@ -805,7 +805,7 @@ pub mod handlers {
         /// listening: `ECONNREFUSED`; not a local address: `ENETUNREACH`.
         pub fn connect(this: &Sockets, ctx, fd: FdNum, addr: UserPtr<u8>, len: u32) -> SysResult {
             let s = this.sock(fd)?;
-            let to = Addr::parse(addr.bytes(ctx, len as usize)?)?;
+            let to = Addr::parse(&addr.to_vec(ctx, (len as usize).min(128))?)?;
             let mut state = s.state.borrow_mut();
             // Its bound port, taken once the connection is made.
             let bound = |state: &mut State| match state {
@@ -879,7 +879,7 @@ pub mod handlers {
             if level != SOL_SOCKET && level != IPPROTO_TCP {
                 return Err(ctx.unsupported(Errno::ENOPROTOOPT, format_args!("setsockopt level {level} option {name}")));
             }
-            let v = value.bytes(ctx, (len as usize).min(64))?.to_vec();
+            let v = value.to_vec(ctx, (len as usize).min(64))?;
             s.options.borrow_mut().insert((level, name), v);
             Ok(0)
         }
@@ -903,7 +903,7 @@ pub mod handlers {
             };
             let room = len.read(ctx)? as usize;
             let n = room.min(v.len());
-            value.bytes_mut(ctx, n)?.copy_from_slice(&v[..n]);
+            value.write_from(ctx, &v[..n])?;
             len.write(ctx, n as u32)?;
             Ok(0)
         }
@@ -941,8 +941,7 @@ pub mod handlers {
             if !addr.is_null() {
                 return Err(Errno::EISCONN);
             }
-            let data = buf.bytes(ctx, len)?;
-            match s.with_stream(|st| st.send.send(data)) {
+            match buf.drain_to(ctx, len, |_, data| s.with_stream(|st| st.send.send(data))) {
                 Err(Errno::EAGAIN) => Ok(wait_ready(ctx, open.nonblock() || flags & MSG_DONTWAIT != 0, s.host())? as u64),
                 r => Ok(r? as u64),
             }
@@ -960,8 +959,10 @@ pub mod handlers {
             if flags & !(MSG_DONTWAIT | MSG_PEEK) != 0 {
                 return Err(ctx.unsupported(Errno::EINVAL, format_args!("recvfrom flags {flags:#x}")));
             }
-            let out = buf.bytes_mut(ctx, len)?;
-            let n = match s.with_stream(|st| if flags & MSG_PEEK != 0 { st.recv.peek(out) } else { st.recv.recv(out) }) {
+            // One chunk: a peek must not see the same bytes twice, and a
+            // shorter read than asked is fine.
+            let recv = |_: &mut Ctx<'_>, out: &mut [u8]| s.with_stream(|st| if flags & MSG_PEEK != 0 { st.recv.peek(out) } else { st.recv.recv(out) });
+            let n = match buf.fill_from(ctx, len.min(purebin_machine::CHUNK), recv) {
                 Err(Errno::EAGAIN) => return Ok(wait_ready(ctx, open.nonblock() || flags & MSG_DONTWAIT != 0, s.host())? as u64),
                 r => r?,
             };

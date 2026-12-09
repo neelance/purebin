@@ -24,8 +24,7 @@ handler! {
     /// `write(fd, buf, count)`: fd 1 → stdout, fd 2 → stderr, others `EBADF`.
     pub fn write(ctx, fd: FdNum, buf: UserPtr<u8>, count: usize) -> SysResult {
         console_write(fd, &[])?;
-        let bytes = buf.bytes(ctx, count)?;
-        Ok(console_write(fd, bytes)? as u64)
+        Ok(buf.drain_to(ctx, count, |_, bytes| console_write(fd, bytes))? as u64)
     }
 }
 
@@ -38,8 +37,8 @@ handler! {
         let mut total = 0;
         for i in 0..iovcnt {
             let v = iov.add(i).read(ctx)?;
-            match UserPtr::<u8>::new(v.base).bytes(ctx, v.len as usize) {
-                Ok(b) => total += console_write(fd, b)? as u64,
+            match UserPtr::<u8>::new(v.base).drain_to(ctx, v.len as usize, |_, b| console_write(fd, b)) {
+                Ok(n) => total += n as u64,
                 Err(e) => return partial(total, e),
             }
         }
@@ -64,6 +63,9 @@ pub struct PollFd {
     pub events: i16,
     pub revents: i16,
 }
+
+// SAFETY: integers only, `#[repr(C)]`: any bytes are a value.
+unsafe impl purebin_machine::Plain for PollFd {}
 
 handler! {
     /// `ppoll(fds, nfds, timeout, sigmask, sigsetsize)`: reports every fd as
@@ -90,6 +92,9 @@ pub struct IoVec {
     pub base: u64,
     pub len: u64,
 }
+
+// SAFETY: integers only, `#[repr(C)]`: any bytes are a value.
+unsafe impl purebin_machine::Plain for IoVec {}
 
 const IOV_MAX: usize = 1024;
 

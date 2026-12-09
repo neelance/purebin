@@ -28,7 +28,7 @@
 //! Shortcuts: no `sigaltstack` (`SA_ONSTACK` runs on the thread's
 //! stack); the `siginfo` holds the signal's number only.
 
-use core::{fmt, slice};
+use core::{fmt, ptr};
 
 use crate::process::{Label, Process};
 use crate::simd::FpState;
@@ -159,13 +159,29 @@ fn get(frame: &[u8], at: usize) -> u64 {
     u64::from_le_bytes(frame[at..at + 8].try_into().unwrap())
 }
 
-/// User memory `va..va+len`, writable, in the running process's space.
-fn user_mut(va: u64, len: usize) -> Option<&'static mut [u8]> {
-    mmu::user_range(va as usize, len, true)
-        // SAFETY: the range is mapped and writable in the current space
-        // (made so just above, shared pages copied), and nothing else
-        // refers to it while the slice lives.
-        .then(|| unsafe { slice::from_raw_parts_mut(va as *mut u8, len) })
+/// Copies `data` to user memory at `va` in the running process's space
+/// (a frame is built in the kernel's memory, then copied: program memory
+/// is never a Rust reference, `Ctx::read_user_bytes`). False if it isn't
+/// mapped.
+fn copy_out(va: u64, data: &[u8]) -> bool {
+    if !mmu::user_range(va as usize, data.len(), true) {
+        return false;
+    }
+    // SAFETY: mapped and writable in the current space (made so just
+    // above); `data` is the kernel's.
+    unsafe { ptr::copy_nonoverlapping(data.as_ptr(), va as *mut u8, data.len()) };
+    true
+}
+
+/// Copies user memory at `va` into `out`. False if it isn't mapped.
+fn copy_in(va: u64, out: &mut [u8]) -> bool {
+    if !mmu::user_range(va as usize, out.len(), false) {
+        return false;
+    }
+    // SAFETY: mapped in the current space (made so just above); `out` is
+    // the kernel's.
+    unsafe { ptr::copy_nonoverlapping(va as *const u8, out.as_mut_ptr(), out.len()) };
+    true
 }
 
 /// Runs the handler of signal `sig` on the running thread, whose
@@ -188,16 +204,8 @@ pub(crate) fn deliver(frame: &mut TrapFrame, sig: u32, blocked: u64) -> Option<u
         return Some(blocked); // changed since it was raised
     }
     let base = (frame.sp - FRAME_SIZE as u64) & !15;
-    let Some(f) = user_mut(base, FRAME_SIZE) else {
-        crate::klog!(
-            "{}signal {sig}: no room on the stack at {:#x} for its frame; ending the process",
-            Label,
-            frame.sp
-        );
-        p.kill(11);
-        return None;
-    };
-    f[..FRAME_RECORD].fill(0);
+    let mut buf = [0u8; FRAME_SIZE];
+    let f = &mut buf[..];
     f[0..4].copy_from_slice(&sig.to_le_bytes()); // si_signo
     put(f, UC + 16 + 8, 2); // uc_stack.ss_flags = SS_DISABLE
     put(f, UC_SIGMASK, blocked);
@@ -227,10 +235,20 @@ pub(crate) fn deliver(frame: &mut TrapFrame, sig: u32, blocked: u64) -> Option<u
         for (i, insn) in TRAMPOLINE_CODE.iter().enumerate() {
             f[TRAMPOLINE + 4 * i..TRAMPOLINE + 4 * i + 4].copy_from_slice(&insn.to_le_bytes());
         }
-        let at = base as usize + TRAMPOLINE;
-        mmu::sync_icache(at, at + 8);
-        at as u64
+        (base as usize + TRAMPOLINE) as u64
     };
+    if !copy_out(base, f) {
+        crate::klog!(
+            "{}signal {sig}: no room on the stack at {:#x} for its frame; ending the process",
+            Label,
+            frame.sp
+        );
+        p.kill(11);
+        return None;
+    }
+    if restorer == base + TRAMPOLINE as u64 {
+        mmu::sync_icache(restorer as usize, restorer as usize + 8);
+    }
     if syscall::TRACE {
         crate::klog!(
             "{}[{}] signal {sig}: handler {:#x}",
@@ -260,10 +278,8 @@ pub(crate) fn deliver(frame: &mut TrapFrame, sig: u32, blocked: u64) -> Option<u
 pub fn rt_sigreturn(ctx: &mut Ctx<'_>) -> SysResult {
     let base = ctx.frame.sp;
     let p = ctx.caller();
-    let Some(f) = (base & 15 == 0)
-        .then(|| user_mut(base, FRAME_RECORD))
-        .flatten()
-    else {
+    let mut buf = [0u8; FRAME_RECORD];
+    if base & 15 != 0 || !copy_in(base, &mut buf) {
         crate::klog!(
             "{}rt_sigreturn: no signal frame at sp {:#x}; ending the process",
             Label,
@@ -271,7 +287,8 @@ pub fn rt_sigreturn(ctx: &mut Ctx<'_>) -> SysResult {
         );
         p.kill(11);
         return Err(Errno::EFAULT);
-    };
+    }
+    let f = &buf[..];
     let magic = u32::from_le_bytes(f[FPSIMD..FPSIMD + 4].try_into().unwrap());
     if magic != FPSIMD_MAGIC {
         crate::klog!(

@@ -9,7 +9,7 @@
 //!     /// `write(fd, buf, count)`
 //!     pub fn write(ctx, fd: FdNum, buf: UserPtr<u8>, count: usize) -> SysResult {
 //!         if fd.0 != 1 { return Err(Errno::EBADF); }
-//!         purebin_machine::uart::write_bytes(buf.bytes(ctx, count)?);
+//!         purebin_machine::uart::write_bytes(&buf.to_vec(ctx, count)?);
 //!         Ok(count as u64)
 //!     }
 //! }
@@ -23,9 +23,15 @@
 //! same name, with the same docs, that binds the handler to the instance:
 //! `fds.read()` is `move |ctx, args| read(fds, ctx, args)`.
 
+use alloc::vec::Vec;
+use core::cell::UnsafeCell;
 use core::fmt;
 use core::marker::PhantomData;
+use core::sync::atomic::AtomicBool;
+use core::sync::atomic::Ordering::{Acquire, Release};
 
+use crate::cores::{self, MAX_CORES};
+use crate::mmu;
 use crate::syscall::{Ctx, Errno};
 
 /// Converts one argument register into a typed value.
@@ -137,7 +143,27 @@ impl<T> UserPtr<T> {
     }
 }
 
-impl<T: Copy> UserPtr<T> {
+/// A type that any bytes are a valid value of: integers, arrays of them,
+/// `#[repr(C)]` structs of those. What program memory holds can be read as
+/// one ([`UserPtr::read`]); a `bool`, an enum or a reference can't, as a
+/// program may put any bytes there.
+///
+/// # Safety
+///
+/// Every bit pattern of `size_of::<Self>()` bytes is a valid `Self`.
+pub unsafe trait Plain: Copy {}
+
+macro_rules! plain {
+    ($($t:ty),*) => { $(
+        // SAFETY: an integer: any bits are a value.
+        unsafe impl Plain for $t {}
+    )* };
+}
+plain!(u8, u16, u32, u64, usize, i8, i16, i32, i64, isize);
+// SAFETY: elements of which any bits are valid, without padding between.
+unsafe impl<T: Plain, const N: usize> Plain for [T; N] {}
+
+impl<T: Plain> UserPtr<T> {
     /// Reads the value (e.g. a `#[repr(C)]` struct).
     pub fn read(self, ctx: &Ctx<'_>) -> Result<T, Errno> {
         ctx.read_user(self.addr)
@@ -149,21 +175,130 @@ impl<T: Copy> UserPtr<T> {
     }
 }
 
+/// The most bytes a syscall moves between a program and a file at once
+/// ([`UserPtr::fill_from`], [`UserPtr::drain_to`]), through the core's
+/// buffer.
+pub const CHUNK: usize = 64 << 10;
+
+/// Each core's buffer for [`CHUNK`]s, and whether it's in use.
+struct Scratch(UnsafeCell<[[u8; CHUNK]; MAX_CORES]>);
+// SAFETY: each core uses only its own entry, one use at a time (`BUSY`).
+unsafe impl Sync for Scratch {}
+static SCRATCH: Scratch = Scratch(UnsafeCell::new([[0; CHUNK]; MAX_CORES]));
+static BUSY: [AtomicBool; MAX_CORES] = [const { AtomicBool::new(false) }; MAX_CORES];
+
+/// Runs `f` with the calling core's [`CHUNK`] buffer.
+fn with_scratch<R>(f: impl FnOnce(&mut [u8; CHUNK]) -> R) -> R {
+    let me = cores::index();
+    assert!(
+        !BUSY[me].swap(true, Acquire),
+        "the syscall buffer used twice at once (kernel bug)"
+    );
+    // SAFETY: the calling core's entry, marked busy just above: no other
+    // reference to it exists until it's let go of below.
+    let r = f(unsafe { &mut (*SCRATCH.0.get())[me] });
+    BUSY[me].store(false, Release);
+    r
+}
+
 impl UserPtr<u8> {
-    /// The `len` bytes starting here.
-    pub fn bytes(self, ctx: &Ctx<'_>, len: usize) -> Result<&'static [u8], Errno> {
-        ctx.user_bytes(self.addr, len as u64)
+    /// `EFAULT` for `count` bytes from here that reach past the program's
+    /// addresses, as Linux's `access_ok`: found before any is moved.
+    fn check_range(self, count: usize) -> Result<(), Errno> {
+        match (self.addr as usize).checked_add(count) {
+            Some(end) if end <= mmu::VA_LIMIT => Ok(()),
+            _ => Err(Errno::EFAULT),
+        }
     }
 
-    /// The `len` bytes starting here, writable.
-    pub fn bytes_mut(self, ctx: &mut Ctx<'_>, len: usize) -> Result<&'static mut [u8], Errno> {
-        ctx.user_bytes_mut(self.addr, len as u64)
+    /// The `len` bytes starting here, copied.
+    pub fn to_vec(self, ctx: &Ctx<'_>, len: usize) -> Result<Vec<u8>, Errno> {
+        ctx.user_vec(self.addr, len)
     }
 
-    /// A NUL-terminated string, without the NUL. Longer than `max` bytes
-    /// is `ENAMETOOLONG`.
-    pub fn cstr(self, ctx: &Ctx<'_>, max: usize) -> Result<&'static [u8], Errno> {
+    /// Copies the bytes starting here into `out`.
+    pub fn read_into(self, ctx: &Ctx<'_>, out: &mut [u8]) -> Result<(), Errno> {
+        ctx.read_user_bytes(self.addr, out)
+    }
+
+    /// Copies `data` to here.
+    pub fn write_from(self, ctx: &mut Ctx<'_>, data: &[u8]) -> Result<(), Errno> {
+        ctx.write_user_bytes(self.addr, data)
+    }
+
+    /// A NUL-terminated string, without the NUL, copied. Longer than `max`
+    /// bytes is `ENAMETOOLONG`.
+    pub fn cstr(self, ctx: &Ctx<'_>, max: usize) -> Result<Vec<u8>, Errno> {
         ctx.user_cstr(self.addr, max)
+    }
+
+    /// Fills up to `count` bytes here with what `read` puts in the kernel
+    /// buffer it's given, a [`CHUNK`] at a time, as `read(2)` does: it
+    /// stops at a short chunk, an error or bad memory after some bytes
+    /// (then returns those), and returns the first chunk's error. Each
+    /// call sees a buffer of the kernel's, so `read` may be any file's.
+    pub fn fill_from(
+        self,
+        ctx: &mut Ctx<'_>,
+        count: usize,
+        mut read: impl FnMut(&mut Ctx<'_>, &mut [u8]) -> Result<usize, Errno>,
+    ) -> Result<usize, Errno> {
+        self.check_range(count)?;
+        with_scratch(|buf| {
+            let mut done = 0;
+            while done < count {
+                let want = (count - done).min(CHUNK);
+                let got = match read(ctx, &mut buf[..want]) {
+                    Ok(n) => n.min(want),
+                    Err(e) if done == 0 => return Err(e),
+                    Err(_) => break,
+                };
+                match ctx.write_user_bytes(self.addr + done as u64, &buf[..got]) {
+                    Err(e) if done == 0 => return Err(e),
+                    Err(_) => break,
+                    Ok(()) => {}
+                }
+                done += got;
+                if got < want {
+                    break;
+                }
+            }
+            Ok(done)
+        })
+    }
+
+    /// Gives up to `count` bytes from here to `write`, a [`CHUNK`] at a
+    /// time in a kernel buffer, as `write(2)` does: it stops at a chunk
+    /// not taken whole, an error or bad memory after some bytes (then
+    /// returns those), and returns the first chunk's error.
+    pub fn drain_to(
+        self,
+        ctx: &mut Ctx<'_>,
+        count: usize,
+        mut write: impl FnMut(&mut Ctx<'_>, &[u8]) -> Result<usize, Errno>,
+    ) -> Result<usize, Errno> {
+        self.check_range(count)?;
+        with_scratch(|buf| {
+            let mut done = 0;
+            while done < count {
+                let want = (count - done).min(CHUNK);
+                match ctx.read_user_bytes(self.addr + done as u64, &mut buf[..want]) {
+                    Err(e) if done == 0 => return Err(e),
+                    Err(_) => break,
+                    Ok(()) => {}
+                }
+                let took = match write(ctx, &buf[..want]) {
+                    Ok(n) => n.min(want),
+                    Err(e) if done == 0 => return Err(e),
+                    Err(_) => break,
+                };
+                done += took;
+                if took < want {
+                    break;
+                }
+            }
+            Ok(done)
+        })
     }
 }
 

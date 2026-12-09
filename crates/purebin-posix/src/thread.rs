@@ -52,6 +52,9 @@ pub struct CloneArgs {
     pub tls: u64,
 }
 
+// SAFETY: integers only, `#[repr(C)]`: any bytes are a value.
+unsafe impl purebin_machine::Plain for CloneArgs {}
+
 handler! {
     /// `clone3(args, size)`: [`clone`] with its arguments in a struct, which
     /// glibc 2.34+ uses for `pthread_create`. Threads only, as for `clone`.
@@ -65,7 +68,7 @@ handler! {
         }
         let a = args.read(ctx)?;
         // Fields after the first version (set_tid, set_tid_size, cgroup) must be zero.
-        let extra = UserPtr::<u8>::new(args.addr() + CLONE_ARGS_SIZE_VER0 as u64).bytes(ctx, size - CLONE_ARGS_SIZE_VER0)?;
+        let extra = UserPtr::<u8>::new(args.addr() + CLONE_ARGS_SIZE_VER0 as u64).to_vec(ctx, size - CLONE_ARGS_SIZE_VER0)?;
         if extra.iter().any(|&b| b != 0) {
             return Err(ctx.unsupported(Errno::EINVAL, format_args!("clone3 set_tid or cgroup")));
         }

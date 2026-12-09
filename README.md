@@ -196,9 +196,11 @@ purebin_machine::handler! {
 - Return `Ok(value)` or `Err(Errno::...)`; the program sees `-errno`
   (`Errno(n)` for any Linux number). Return values follow the *raw*
   syscall, not the libc wrapper (raw `getcwd` returns the length).
-- `Ctx` reads and writes program memory safely (`user_bytes`,
-  `user_bytes_mut`, `user_cstr`, `read_user`, `write_user`: `EFAULT` for
-  unmapped addresses); `ctx.caller()` is the process making the call.
+- `Ctx` and `UserPtr` read and write program memory by copies
+  (`read_into`, `write_from`, `to_vec`, `cstr`, `read`/`write` of a
+  `Plain` value; `fill_from`/`drain_to` move a buffer to or from a file
+  in chunks): `EFAULT` for unmapped addresses. `ctx.caller()` is the
+  process making the call.
 - Your own kind of descriptor (a fake device, a generated `/proc` file)
   is a type implementing `purebin_posix::fd::OpenFile`, installed by a custom
   handler with `fds.install(...)`; see `purebin_posix::fd`'s docs.

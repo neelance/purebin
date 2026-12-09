@@ -63,6 +63,9 @@ pub struct EpollEvent {
     pub data: u64,
 }
 
+// SAFETY: integers only, `#[repr(C)]`: any bytes are a value.
+unsafe impl purebin_machine::Plain for EpollEvent {}
+
 /// The eventfd and epoll syscalls, creating their descriptors in `fds`.
 pub struct Poll {
     fds: &'static Fds,

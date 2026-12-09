@@ -37,8 +37,10 @@ pub(crate) fn fill_deterministic(out: &mut [u8]) {
 handler! {
     /// `getrandom(buf, len, flags)`: fills `buf` with pseudo-random bytes.
     pub fn getrandom_deterministic(ctx, buf: UserPtr<u8>, len: usize) -> SysResult {
-        fill_deterministic(buf.bytes_mut(ctx, len)?);
-        Ok(len as u64)
+        Ok(buf.fill_from(ctx, len, |_, out| {
+            fill_deterministic(out);
+            Ok(out.len())
+        })? as u64)
     }
 }
 
@@ -127,7 +129,7 @@ pub mod handlers {
                 }
             }
             drop(rng);
-            buf.bytes_mut(ctx, len)?.copy_from_slice(&tmp);
+            buf.write_from(ctx, &tmp)?;
             Ok(len as u64)
         }
     }

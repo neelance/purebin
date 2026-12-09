@@ -141,7 +141,6 @@ impl From<&'static Source> for Mounted {
     }
 }
 
-use alloc::borrow::Cow;
 use alloc::boxed::Box;
 use alloc::rc::Rc;
 use alloc::vec::Vec;
@@ -1311,13 +1310,13 @@ fn path_arg(
     ctx: &mut Ctx<'_>,
     dirfd: FdNum,
     path: UserPtr<u8>,
-) -> Result<Cow<'static, [u8]>, Errno> {
+) -> Result<Vec<u8>, Errno> {
     let p = path.cstr(ctx, PATH_MAX)?;
     if p.is_empty() {
         return Err(Errno::ENOENT);
     }
     if p.starts_with(b"/") || dirfd == FdNum::AT_FDCWD {
-        return Ok(Cow::Borrowed(p));
+        return Ok(p);
     }
     let dir = files.fds(ctx).get(dirfd.raw())?;
     if !is_dir(&dir.file.stat()) {
@@ -1336,8 +1335,8 @@ fn path_arg(
     if !full.ends_with(b"/") {
         full.push(b'/');
     }
-    full.extend_from_slice(p);
-    Ok(Cow::Owned(full))
+    full.extend_from_slice(&p);
+    Ok(full)
 }
 
 handler! {
@@ -1392,7 +1391,7 @@ pub mod handlers {
             if size < cwd.len() {
                 return Err(Errno::ERANGE);
             }
-            buf.bytes_mut(ctx, cwd.len())?.copy_from_slice(&cwd);
+            buf.write_from(ctx, &cwd)?;
             Ok(cwd.len() as u64)
         }
     }
@@ -1656,7 +1655,7 @@ pub mod handlers {
                 return Err(Errno::EEXIST);
             }
             let p = this.writable(&w)?;
-            this.layer().make_link(p.as_bytes(), t)?;
+            this.layer().make_link(p.as_bytes(), &t)?;
             Ok(0)
         }
     }
@@ -1675,7 +1674,7 @@ pub mod handlers {
                 r.read_link(rel.as_bytes(), &target);
             }
             let n = target.len().min(size);
-            buf.bytes_mut(ctx, n)?.copy_from_slice(&target[..n]);
+            buf.write_from(ctx, &target[..n])?;
             Ok(n as u64)
         }
     }
