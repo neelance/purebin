@@ -252,10 +252,8 @@ impl Link {
 
     /// Runs the stack, moves data between its connections and their
     /// streams, and hands new connections to listening programs in `net`.
-    /// True if a program may have something to do.
-    fn pump(&mut self, net: &Net, accepted: &mut usize) -> bool {
+    fn pump(&mut self, net: &Net, accepted: &mut usize) {
         self.iface.poll(now(), &mut self.device, &mut self.sockets);
-        let mut woke = false;
         let mut buf = [0u8; 4096];
         for c in self.conns.iter_mut() {
             let sock = self.sockets.get_mut::<tcp::Socket<'_>>(c.handle);
@@ -294,7 +292,6 @@ impl Link {
                             fd::readiness_changed();
                             c.bridge = Some(host_end);
                             *accepted += 1;
-                            woke = true;
                         }
                         None => sock.abort(),
                     }
@@ -318,7 +315,6 @@ impl Link {
                 if h.send.reading.get() {
                     h.send.buf.borrow_mut().extend(&buf[..n]);
                     h.send.changed();
-                    woke = true;
                 }
             }
             let remote_closed = matches!(
@@ -331,7 +327,6 @@ impl Link {
             );
             if remote_closed && !sock.can_recv() && h.send.writing.get() {
                 h.shutdown_write(); // the other side closed: end of file
-                woke = true;
             }
             // From the program to the host.
             while sock.can_send() && !h.recv.buf.borrow().is_empty() {
@@ -343,14 +338,12 @@ impl Link {
                 q.drain(..n);
                 drop(q);
                 h.recv.changed(); // room for the program's writes
-                woke = true;
             }
             if !h.recv.writing.get() && h.recv.buf.borrow().is_empty() && sock.may_send() {
                 sock.close(); // the program closed its side
             }
             if matches!(state, tcp::State::Closed | tcp::State::TimeWait) {
                 c.bridge = None; // done: the program sees end of file
-                woke = true;
             }
         }
         // Sockets whose connection ended (or was refused) go away.
@@ -366,7 +359,6 @@ impl Link {
             }
             !ended
         });
-        woke
     }
 }
 
@@ -572,12 +564,11 @@ impl Subsystem for HostNet {
     fn poll(&self) -> bool {
         let mut inner = self.inner.borrow_mut();
         let inner = &mut *inner;
-        let mut woke = false;
         if let Some(link) = inner.out.as_mut() {
-            woke |= link.pump(self.net, &mut inner.accepted);
+            link.pump(self.net, &mut inner.accepted);
         }
         if let Some(link) = inner.own.as_mut() {
-            woke |= link.pump(self.net, &mut inner.accepted);
+            link.pump(self.net, &mut inner.accepted);
         }
         self.resolve(inner);
         // Keep enough listening, then send what the bridges queued.
@@ -593,7 +584,12 @@ impl Subsystem for HostNet {
         {
             link.iface.poll(now(), &mut link.device, &mut link.sockets);
         }
-        woke
+        // What came wakes the programs reading it (their streams'
+        // readiness), and the kernel's own ends (the action cache's, a
+        // mirror's) are read by their subsystems' polls after this one:
+        // nothing here for the subsystems' idle work, so a packet for a
+        // program isn't a step of the graph.
+        false
     }
 
     /// The stacks' own next deadline.

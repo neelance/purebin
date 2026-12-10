@@ -1302,8 +1302,9 @@ static PACE: Locked<Pace> = Locked::new(Pace::new());
 /// ([`purebin_duty::decide`], from one [`View`]). Returns until when it
 /// then waits, or `None` to look for a thread again at once.
 fn idle_duty(me: usize, now: u64) -> Option<u64> {
-    // Devices first: a thread a packet woke runs before the subsystems act,
-    // unless threads run elsewhere (then another core takes it).
+    // Devices first: a thread that what they did woke (an answer for the
+    // graph) runs before the subsystems act, unless threads run elsewhere
+    // (then another core takes it).
     let woke = subsystem::poll_devices();
     let v = view_now(me);
     if woke && !v.elsewhere {

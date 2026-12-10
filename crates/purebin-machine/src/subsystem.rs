@@ -106,7 +106,11 @@ pub trait Subsystem {
     /// connections the kernel serves. Called when they're due
     /// ([`poll_soon`]: a device's interrupt, a program's change to such a
     /// connection, a deadline from [`Subsystem::poll_at`]) and whenever no
-    /// thread can run. True if it woke a thread.
+    /// thread can run. True if what came changed something the subsystems'
+    /// idle work acts on (an answer, a new tree): the graph then takes
+    /// another step, after the threads that woke. A thread woken by data
+    /// for its program alone (its socket's readiness) is no reason: with a
+    /// program transferring, that would be a step of the graph per packet.
     fn poll(&self) -> bool {
         false
     }
@@ -119,7 +123,8 @@ pub trait Subsystem {
 }
 
 /// Polls the subsystems' devices, after acknowledging their interrupts
-/// (what comes after this raises one again). True if one woke a thread.
+/// (what comes after this raises one again). True if one changed
+/// something for the subsystems' idle work ([`Subsystem::poll`]).
 /// Under the kernel lock.
 pub(crate) fn poll_devices() -> bool {
     DUE.store(false, SeqCst);
