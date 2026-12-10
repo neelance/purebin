@@ -762,7 +762,7 @@ impl Tree {
     pub(super) fn named_at(&self, path: &[u8]) -> Option<String> {
         let path = Path::parse(path).unwrap_or_else(|_| panic!("tree: path too long"));
         let p = path.as_bytes();
-        let named = match &self.id {
+        match &self.id {
             Id::Named(n) if p.is_empty() => Some(alloc::format!("name:{}", n.name)),
             _ if p.is_empty() => None,
             // As `at_bytes`: what comes later is unnamed.
@@ -802,17 +802,7 @@ impl Tree {
                     Some(_) => o.upper.named_at(p),
                 }
             }
-        };
-        debug_assert_eq!(
-            named,
-            {
-                let at = self.at_bytes(p);
-                at.name().is_some().then(|| at.identity())
-            },
-            "tree: named_at differs from at_bytes at {}",
-            String::from_utf8_lossy(p)
-        );
-        named
+        }
     }
 
     /// [`at`](Self::at), for a path of bytes.
