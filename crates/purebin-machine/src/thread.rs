@@ -1352,6 +1352,14 @@ fn wait(until: u64) {
     };
     mmu::park();
     let seen = cores::work();
+    // A thread offered before `seen` was read wakes nothing: it is looked
+    // for instead. One made runnable while this core looked elsewhere (the
+    // idle duty's work can take milliseconds) would otherwise wait for
+    // `until` when only this core may take it (the one it ran on last,
+    // idle: `takeable`).
+    if any_takeable(cores::index()) {
+        return;
+    }
     while cores::work() == seen && clock::uptime_ns() < until {
         cores::sleep_until(until, seen);
         if subsystem::poll_if_due() {
