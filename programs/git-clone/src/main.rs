@@ -239,8 +239,8 @@ fn setup(k: &mut Kernel) {
     let (mut repo, mut copy) = (empty, empty);
     for args in iter::once(CLONE).chain(STEPS.iter().copied()) {
         if let Some(last) = runs.last() {
-            repo = fs::overlay(repo, last.output().at("/repo"));
-            copy = fs::overlay(copy, last.output().at("/copy"));
+            repo = fs::overlay(&[repo, last.output().at("/repo")]);
+            copy = fs::overlay(&[copy, last.output().at("/copy")]);
         }
         runs.push(git_tool.run(
             args,

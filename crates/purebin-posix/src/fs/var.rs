@@ -450,22 +450,21 @@ impl Var for AsOne {
 }
 
 pub struct Overlaid {
-    lower: &'static dyn Var,
-    upper: &'static dyn Var,
+    layers: Box<[&'static dyn Var]>,
     /// The last trees overlaid and the result, returned again while they
     /// are the same.
-    last: RefCell<Option<(Tree, Tree, Tree)>>,
+    last: RefCell<Option<(Vec<Tree>, Tree)>>,
     in_pass: InPass,
 }
 
-/// What `upper` holds over what `lower` holds ([`Tree::overlay`]), as a
-/// variable. Ready when both are. E.g. a run's input with its output over
-/// it, as the input of the next run in a chain of commands on one tree.
-/// Lives for the rest of the boot.
-pub fn overlay(lower: &'static dyn Var, upper: &'static dyn Var) -> &'static Overlaid {
+/// What `layers` hold, each over the ones before it ([`Tree::overlay`]),
+/// as a variable: an empty directory if there are none. Ready when all
+/// are. E.g. a run's input with its output over it, as the input of the
+/// next run in a chain of commands on one tree. Lives for the rest of the
+/// boot.
+pub fn overlay(layers: &[&'static dyn Var]) -> &'static Overlaid {
     Box::leak(Box::new(Overlaid {
-        lower,
-        upper,
+        layers: layers.into(),
         last: RefCell::new(None),
         in_pass: InPass::default(),
     }))
@@ -473,36 +472,40 @@ pub fn overlay(lower: &'static dyn Var, upper: &'static dyn Var) -> &'static Ove
 
 impl Node for Overlaid {
     fn ready(&self) -> bool {
-        self.in_pass
-            .ready(|| self.lower.ready() && self.upper.ready())
+        self.in_pass.ready(|| self.layers.iter().all(|l| l.ready()))
     }
     fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
-        each(self.lower);
-        each(self.upper);
+        for &l in &self.layers {
+            each(l);
+        }
     }
 }
 
 impl Var for Overlaid {
     fn tree(&self) -> Tree {
         self.in_pass.tree(|| {
-            let (lower, upper) = (self.lower.tree(), self.upper.tree());
-            if let Some((l, u, out)) = &*self.last.borrow()
-                && l.same_node(&lower, "")
-                && u.same_node(&upper, "")
+            let trees: Vec<Tree> = self.layers.iter().map(|l| l.tree()).collect();
+            if let Some((last, out)) = &*self.last.borrow()
+                && last.iter().zip(&trees).all(|(a, b)| a.same_node(b, ""))
             {
                 return out.clone();
             }
-            let out = lower.overlay(&upper);
-            *self.last.borrow_mut() = Some((lower, upper, out.clone()));
+            let mut layers = trees.iter();
+            let out = match layers.next() {
+                None => Tree::empty(),
+                Some(first) => layers.fold(first.clone(), |lower, upper| lower.overlay(upper)),
+            };
+            *self.last.borrow_mut() = Some((trees, out.clone()));
             out
         })
     }
     fn lost(&self) -> bool {
-        let lower = self.lower.lost();
-        self.upper.lost() | lower
+        // Each asked, also after one that is.
+        self.layers.iter().fold(false, |lost, l| l.lost() | lost)
     }
     fn used(&self) {
-        self.lower.used();
-        self.upper.used();
+        for l in &self.layers {
+            l.used();
+        }
     }
 }
