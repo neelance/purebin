@@ -60,7 +60,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
-use std::{fs, process, str, thread};
+use std::{fs, mem, process, str, thread};
 
 use sha2::{Digest, Sha256};
 
@@ -645,11 +645,7 @@ fn node_at(
         None => {
             let (stamp, sha) = hash_file(path)?;
             hashed.fetch_add(stamp.size, Ordering::Relaxed);
-            hashes
-                .lock()
-                .unwrap()
-                .map
-                .insert(path.to_path_buf(), (stamp, sha));
+            hashes.lock().unwrap().keep(path.to_path_buf(), stamp, sha);
             sha
         }
     };
@@ -795,7 +791,7 @@ impl Node {
 }
 
 /// What says a file is unchanged since it was hashed.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Stamp {
     ino: u64,
     size: u64,
@@ -837,16 +833,33 @@ fn hash_file(path: &Path) -> Option<(Stamp, [u8; 32])> {
 }
 
 /// Files' hashes by path, with their stamps. The file `host-hashes` has a
-/// line per file: `ino size mtime mtime_ns ctime ctime_ns sha256 path`.
+/// line per file: `ino size mtime mtime_ns ctime ctime_ns sha256 path`; a
+/// later line for a path replaces an earlier one. A save appends the
+/// files hashed since the last (a boot's are few, the file large: a
+/// rewrite of it took ~160 ms), and rewrites it only once most lines are
+/// replaced ones.
 struct Hashes {
     file: PathBuf,
     map: HashMap<PathBuf, (Stamp, [u8; 32])>,
+    /// Paths hashed since the last load or save.
+    new: Vec<PathBuf>,
+    /// Lines in the file as last loaded or saved.
+    lines: usize,
 }
 
 impl Hashes {
+    fn new(file: PathBuf) -> Hashes {
+        Hashes {
+            file,
+            map: HashMap::new(),
+            new: Vec::new(),
+            lines: 0,
+        }
+    }
+
     fn load(file: PathBuf) -> Hashes {
-        let mut map = HashMap::new();
-        let text = fs::read(&file).unwrap_or_default();
+        let mut h = Hashes::new(file);
+        let text = fs::read(&h.file).unwrap_or_default();
         for line in text.split(|&b| b == b'\n') {
             let mut f = line.splitn(8, |&b| b == b' ');
             let mut num = || str::from_utf8(f.next()?).ok()?.parse::<i64>().ok();
@@ -864,20 +877,57 @@ impl Hashes {
                 mtime: (mt, mtn),
                 ctime: (ct, ctn),
             };
-            map.insert(
+            h.lines += 1;
+            h.map.insert(
                 PathBuf::from(OsString::from_vec(path.to_vec())),
                 (stamp, sha),
             );
         }
-        Hashes { file, map }
+        h
     }
 
-    fn save(&self) {
+    /// Keeps `path`'s hash, to be saved.
+    fn keep(&mut self, path: PathBuf, stamp: Stamp, sha: [u8; 32]) {
+        self.map.insert(path.clone(), (stamp, sha));
+        self.new.push(path);
+    }
+
+    /// Writes the hashes kept since the last save, if any.
+    fn save(&mut self) {
+        if self.new.is_empty() {
+            return;
+        }
+        if let Some(dir) = self.file.parent() {
+            let _ = fs::create_dir_all(dir);
+        }
         let mut out = Vec::new();
-        for (p, (s, sha)) in &self.map {
+        let new = mem::take(&mut self.new);
+        if self.lines + new.len() > 2 * self.map.len() {
+            for (p, (s, sha)) in &self.map {
+                line(p, s, sha, &mut out);
+            }
+            self.lines = self.map.len();
+            let _ = write_new(&self.file, &out, true);
+            return;
+        }
+        for p in &new {
+            let (s, sha) = &self.map[p];
+            line(p, s, sha, &mut out);
+        }
+        self.lines += new.len();
+        // One write: appends of other xtasks don't interleave with it. One
+        // landing on a file another just replaced is lost, a hash to do
+        // again.
+        let _ = fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(&self.file)
+            .and_then(|mut f| f.write_all(&out));
+
+        fn line(p: &Path, s: &Stamp, sha: &[u8; 32], out: &mut Vec<u8>) {
             let p = p.as_os_str().as_bytes();
             if p.contains(&b'\n') {
-                continue;
+                return;
             }
             out.extend_from_slice(
                 format!(
@@ -895,7 +945,6 @@ impl Hashes {
             out.extend_from_slice(p);
             out.push(b'\n');
         }
-        let _ = write_new(&self.file, &out, true);
     }
 
     /// The kept hash of `path`, if it's unchanged.
@@ -986,6 +1035,41 @@ mod tests {
 
     use super::*;
 
+    /// Saved hashes load back, a later one for a path replacing the
+    /// earlier, and the file is rewritten once most lines are replaced.
+    #[test]
+    fn hashes_save_and_load() {
+        let file = env::temp_dir().join(format!("purebin-host-hashes-{}", process::id()));
+        let _ = fs::remove_file(&file);
+        let stamp = |size| Stamp {
+            ino: 1,
+            size,
+            mtime: (2, 3),
+            ctime: (4, 5),
+        };
+        let mut h = Hashes::load(file.clone());
+        h.keep("/a".into(), stamp(1), [1; 32]);
+        h.keep("/b".into(), stamp(2), [2; 32]);
+        h.save();
+        let mut h = Hashes::load(file.clone());
+        assert_eq!(h.lines, 2);
+        h.save();
+        h.keep("/a".into(), stamp(3), [3; 32]);
+        h.save();
+        let mut h = Hashes::load(file.clone());
+        assert_eq!(h.lines, 3);
+        assert_eq!(h.map[Path::new("/a")], (stamp(3), [3; 32]));
+        assert_eq!(h.map[Path::new("/b")], (stamp(2), [2; 32]));
+        h.keep("/a".into(), stamp(4), [4; 32]);
+        h.keep("/b".into(), stamp(5), [5; 32]);
+        h.save();
+        let h = Hashes::load(file.clone());
+        assert_eq!(h.lines, 2);
+        assert_eq!(h.map[Path::new("/a")], (stamp(4), [4; 32]));
+        assert_eq!(h.map[Path::new("/b")], (stamp(5), [5; 32]));
+        fs::remove_file(&file).unwrap();
+    }
+
     /// After each edit, FSEvents brings the root to what a scan of the
     /// directory gives.
     #[test]
@@ -1008,10 +1092,7 @@ mod tests {
         .unwrap();
         let listings = watched.listings.clone();
         let scanned = || {
-            let h = Mutex::new(Hashes {
-                file: base.join("unused"),
-                map: HashMap::new(),
-            });
+            let h = Mutex::new(Hashes::new(base.join("unused")));
             format!(
                 "{}\n",
                 hex(&scan(&dir, None, &h).unwrap().0.hash(&listings))
@@ -1118,10 +1199,7 @@ mod tests {
         .unwrap();
         let listings = watched.listings.clone();
         let listed = || {
-            let h = Mutex::new(Hashes {
-                file: base.join("unused"),
-                map: HashMap::new(),
-            });
+            let h = Mutex::new(Hashes::new(base.join("unused")));
             format!(
                 "{}\n",
                 hex(&scan(&dir, Some(&lister), &h).unwrap().0.hash(&listings))
