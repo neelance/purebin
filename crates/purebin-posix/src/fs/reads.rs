@@ -553,17 +553,17 @@ fn observe(
     path: &[u8],
     was: &Seen,
 ) -> Seen {
-    if was.id.is_some() {
-        return Seen {
-            id: tree
-                .filter(|t| !t.by_contents())
-                .and_then(|t| t.named_at(path)),
-            ..Seen::default()
-        };
-    }
     let mut now = Seen::default();
+    // A variable cached as one: its identity's digest. Also for a named
+    // tree's root (a Nix store), which has its name too.
     if was.whole.is_some() {
         now.whole = Some(tree.map_or([0; 32], |t| identity_digest(&t.at_bytes(path))));
+    }
+    if was.id.is_some() {
+        now.id = tree
+            .filter(|t| !t.by_contents())
+            .and_then(|t| t.named_at(path));
+        return now;
     }
     let node = fs.lookup(path);
     if was.kind.is_some() {

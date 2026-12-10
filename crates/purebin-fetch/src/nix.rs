@@ -162,7 +162,8 @@ impl Nix {
     /// as one read-only tree, at `/<hash>-<name>`, to mount at `/nix/store`
     /// where store paths name each other. It's a value: there once every
     /// closure is, so a program mounting it starts then, and holding
-    /// nothing else (not another program's store paths).
+    /// nothing else (not another program's store paths). Cached as one:
+    /// a run records its name, not each path it read.
     pub fn store_of(&'static self, closures: &[&'static Closure]) -> &'static dyn Var {
         assert!(!closures.is_empty(), "nix: store_of needs a closure");
         let mut tops: Vec<&str> = closures.iter().map(|c| &*c.top).collect();
@@ -554,6 +555,10 @@ impl Var for StoreDir {
             })
             .clone()
     }
+    /// Cached as one, by its name ([`ClosureStore::as_one`]).
+    fn as_one(&self) -> bool {
+        true
+    }
 }
 
 /// Closures' store paths as one tree ([`Nix::store_of`]) of each store
@@ -603,6 +608,14 @@ impl Var for ClosureStore {
                 b.finish().named(self.identity.clone())
             })
             .clone()
+    }
+    /// Cached as one (`purebin_posix::fs::cache_as_one`): a run that
+    /// reads any of it records its name, one line, instead of each path
+    /// it read (hundreds for Node: its loader and libraries). Nothing is
+    /// lost, as a store never changes under its name: what as one costs
+    /// elsewhere, a miss on any change, read or not, can't happen.
+    fn as_one(&self) -> bool {
+        true
     }
 }
 
