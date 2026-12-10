@@ -45,11 +45,8 @@ pub(crate) fn failures(each: &mut dyn FnMut(fmt::Arguments<'_>)) {
     }
 }
 
-/// How often (ns) idle subsystems are asked again while the CPU has nothing
-/// to do.
-pub const IDLE_POLL_NS: u64 = 100_000_000;
-
-/// While no thread can run: asks the subsystems to act
+/// While no thread can run, when the idle duty's pace says so
+/// (`purebin_duty::Pace`): asks the subsystems to act
 /// ([`Subsystem::idle`]; the graph's evaluator takes a step). If none does
 /// and the exit code is known, it exits with it. Asking for the exit code
 /// may begin its next phase. True if something was done.
@@ -57,17 +54,8 @@ pub const IDLE_POLL_NS: u64 = 100_000_000;
 /// The exit code is asked for only if something may have changed it since
 /// it was last: a subsystem acted, or an event came ([`cores::event`]: a
 /// process ended, a device poll woke a thread). Asking can take long (a
-/// map's status looks at each of its runs), and while threads run on
-/// other cores the idle duty asks after every pause, under the kernel
-/// lock.
+/// map's status looks at each of its runs), under the kernel lock.
 pub(crate) fn idle() -> bool {
-    let events = cores::events();
-    let did = act();
-    SETTLED_AT.store(if did { u64::MAX } else { events }, Relaxed);
-    did
-}
-
-fn act() -> bool {
     // SAFETY: the kernel lock; hooks are only added, never removed.
     for hook in unsafe { (*addr_of!(IDLE_HOOKS)).iter().flatten() } {
         hook();
@@ -84,18 +72,6 @@ fn act() -> bool {
     CHECKED_AT.store(events, Relaxed);
     exit_code_known()
 }
-
-/// True if the subsystems last found nothing to do ([`idle`]) and no
-/// event came since: asked again, they'd find nothing again, since what
-/// their work waits for comes as an event (or with time: they're asked at
-/// least every [`IDLE_POLL_NS`] regardless).
-pub(crate) fn settled() -> bool {
-    SETTLED_AT.load(Relaxed) == cores::events()
-}
-
-/// The count of events when the subsystems last found nothing to do;
-/// `u64::MAX` after they did something.
-static SETTLED_AT: AtomicU64 = AtomicU64::new(u64::MAX);
 
 /// A subsystem acted since the exit code was last asked for.
 static ACTED: AtomicBool = AtomicBool::new(true);

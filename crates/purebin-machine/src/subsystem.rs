@@ -75,7 +75,7 @@ pub trait Subsystem {
     /// into calls that say they acted, and goes on at the next (the graph's
     /// steps; [`changes`] says what may have changed in between). While the
     /// CPU stays idle, it's called again every
-    /// [`IDLE_POLL_NS`](crate::goals::IDLE_POLL_NS).
+    /// [`IDLE_POLL_NS`](purebin_duty::IDLE_POLL_NS).
     fn idle(&self) -> bool {
         false
     }
@@ -168,7 +168,7 @@ static POLL_AT: Padded<AtomicU64> = Padded(AtomicU64::new(u64::MAX));
 const POLL_AT_MIN_NS: u64 = 1_000_000;
 
 /// A connection the kernel serves (a host bridge, a kernel listener's)
-/// changed: the devices are polled soon ([`poll_if_due`]), now if the
+/// changed: the devices are polled soon (`poll_if_due`), now if the
 /// kernel lock is free, else when it's let go of.
 pub fn poll_soon() {
     DUE.store(true, SeqCst);

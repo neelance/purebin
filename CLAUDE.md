@@ -18,6 +18,9 @@ To write a kernel for a program, read `README.md` first.
   - `purebin-graph` (no dependencies; tested on the host): the graph a
     kernel evaluates and its scheduler's step: `Node`, `Step`,
     `ExitCode`, `walk`, `step`, `Evaluator`.
+  - `purebin-duty` (no dependencies; tested on the host): the idle
+    duty's decisions from one snapshot: when the subsystems act (`Pace`),
+    and whether the kernel goes on (`decide`).
   - `purebin-machine`: the machine processes run on; its crate docs hold
     the project's goal and principles. Start from `Kernel` (what `setup`
     configures), `cores` (the locks and their order), `domain` (a
@@ -100,8 +103,8 @@ aarch64-unknown-linux-musl (Rust test programs). rustup is keg-only: prefix with
 - `cargo xtask trace <program> [--only=futex,clone]` — same, logging every syscall (or just those)
   (`run`, `trace` and `test` add `<function+off>` to `pc`/`lr` addresses in kernel reports)
 - `cargo xtask test [program...]` — build, boot, compare stdout/exit code with expectations
-  (runs `purebin-graph`'s host tests, builds every kernel, then boots up to 8 at once;
-  results in name order). `cargo test -p purebin-graph -p xtask`: just the host's tests (the graph's rules, host directories' trees).
+  (runs `purebin-graph`'s and `purebin-duty`'s host tests, builds every kernel, then boots up to 8 at once;
+  results in name order). `cargo test -p purebin-graph -p purebin-duty -p xtask`: just the host's tests (the graph's rules, the idle duty's, host directories' trees).
 - run/trace/test use the Mac's hypervisor (HVF) where there is one (Apple
   Silicon), else they emulate the CPU. `--emulate` asks for emulation
   (instruction tracing, a second check), `--accel` insists on HVF (what

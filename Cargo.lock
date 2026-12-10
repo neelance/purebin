@@ -875,6 +875,7 @@ dependencies = [
  "purebin-cache",
  "purebin-dashboard",
  "purebin-dashboard-files",
+ "purebin-duty",
  "purebin-fetch",
  "purebin-git",
  "purebin-graph",
@@ -920,6 +921,10 @@ dependencies = [
  "purebin-net",
  "purebin-posix",
 ]
+
+[[package]]
+name = "purebin-duty"
+version = "0.1.0"
 
 [[package]]
 name = "purebin-fetch"
@@ -968,6 +973,7 @@ name = "purebin-machine"
 version = "0.1.0"
 dependencies = [
  "bitmap-allocator",
+ "purebin-duty",
  "sha2",
  "virtio-drivers",
 ]

@@ -72,3 +72,10 @@ opt-level = 3
 
 [profile.dev.package.sha2]
 opt-level = 3
+
+# The idle duty's decisions run at every pass of the idle core. Unoptimized,
+# devserver's transfer from the action cache took ~0.25 s longer (debug,
+# 2.20 s against 1.88 s; release showed no difference), though they're a
+# few thousand calls of small functions: why isn't known.
+[profile.dev.package.purebin-duty]
+opt-level = 3

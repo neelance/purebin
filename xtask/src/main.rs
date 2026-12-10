@@ -7,7 +7,7 @@
 //!   cargo xtask trace <program> [--release]   same, logging every syscall
 //!       [--only=futex,clone]                  ... or only these syscalls
 //!   cargo xtask test [program...]             build, boot, compare with expectations
-//!                                             (and purebin-graph's and xtask's host tests)
+//!                                             (and purebin-graph's, purebin-duty's and xtask's host tests)
 //!                                             (up to 8 boots at once)
 //! ```
 //!
@@ -1468,8 +1468,9 @@ fn test(names: &[&str], opts: &Options) -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    // The host's tests, without QEMU: the graph's rules (`purebin_graph`)
-    // and xtask's own (host directories' trees).
+    // The host's tests, without QEMU: the graph's rules (`purebin_graph`),
+    // the idle duty's (`purebin_duty`) and xtask's own (host directories'
+    // trees).
     let graph = Command::new(env::var("CARGO").unwrap_or("cargo".into()))
         .current_dir(root())
         .args([
@@ -1478,6 +1479,8 @@ fn test(names: &[&str], opts: &Options) -> ExitCode {
             "--package",
             "purebin-graph",
             "--package",
+            "purebin-duty",
+            "--package",
             "xtask",
         ])
         .output();
@@ -1485,7 +1488,7 @@ fn test(names: &[&str], opts: &Options) -> ExitCode {
         Ok(out) if out.status.success() => {}
         Ok(out) => {
             println!(
-                "FAIL host tests (cargo test -p purebin-graph -p xtask)\n{}",
+                "FAIL host tests (cargo test -p purebin-graph -p purebin-duty -p xtask)\n{}",
                 indent(&String::from_utf8_lossy(&out.stdout))
             );
             return ExitCode::FAILURE;

@@ -1,0 +1,15 @@
+[package]
+name = "purebin-duty"
+version = "0.1.0"
+edition = "2024"
+
+# No dependencies: the idle duty's decisions, as data and pure functions,
+# tested on the host (`cargo test -p purebin-duty`).
+[lib]
+# Its tests are unit tests: no doc-tests to run at every `xtask test`.
+doctest = false
+
+[dependencies]
+
+[lints]
+workspace = true

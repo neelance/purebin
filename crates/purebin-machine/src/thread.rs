@@ -46,8 +46,9 @@ use alloc::vec::Vec;
 use core::arch::asm;
 use core::ops::{Deref, DerefMut};
 use core::sync::atomic::Ordering::{Acquire, Relaxed, Release};
-use core::sync::atomic::{AtomicBool, AtomicU64};
 use core::{mem, ptr, slice};
+
+use purebin_duty::{IDLE_POLL_NS, Pace, Then, View};
 
 use crate::cores::{self, MAX_CORES, Padded};
 use crate::domain::{self, Domain, Tid};
@@ -1199,19 +1200,6 @@ fn switch_if_needed(frame: &mut TrapFrame) -> bool {
     signal_ready(t, next)
 }
 
-/// The longest (ns) the subsystems act in a row while no thread can run,
-/// before the devices are polled.
-const BATCH_NS: u64 = 20_000_000;
-
-/// A deadline closer than this (ns) is just waited for, without asking idle
-/// subsystems: a program sleeping briefly isn't idle.
-const IDLE_SOON_NS: u64 = 10_000_000;
-
-/// While threads run on other cores, how long (ns) the idle duty waits
-/// after the subsystems' work did something before it asks them again:
-/// their syscalls get the kernel lock meanwhile.
-const STEP_PAUSE_NS: u64 = 2_000_000;
-
 /// The earliest deadline of the threads core `me` ran last: it sees to
 /// those (it wakes for them, `arm_timer`). Threads that never ran don't
 /// wait.
@@ -1223,25 +1211,8 @@ fn earliest_of(t: &Threads, me: usize) -> Option<u64> {
         .min()
 }
 
-/// The threads as a core without one sees them, all read under one hold
-/// of [`SCHED`] (a `&Threads`): what decides whether the kernel goes on is
-/// never put together from moments apart.
-struct View {
-    /// The earliest deadline of a blocked thread.
-    earliest: Option<u64>,
-    /// That of the threads this core ran last, whose deadlines it sees to
-    /// (`arm_timer`).
-    mine: Option<u64>,
-    /// Another core runs a thread.
-    elsewhere: bool,
-    /// A thread is runnable (a core is waking to take it).
-    runnable: bool,
-    /// A thread that isn't a helper's waits for the host
-    /// (`Ctx::block_for_host`; a helper's subsystem says if it expects
-    /// work).
-    program_waits_for_host: bool,
-}
-
+/// The threads as a core without one sees them ([`View`]), all read
+/// under one hold of [`SCHED`] (a `&Threads`).
 fn view(t: &Threads, me: usize) -> View {
     let deadline = |s: &Thread| match s.state {
         State::Blocked => s.wait.and_then(|w| w.deadline),
@@ -1300,7 +1271,7 @@ fn pick(cur: usize) -> usize {
             if !mem::replace(&mut nudged, true) {
                 cores::nudge_duty(v.earliest, !v.elsewhere);
             }
-            let poll = now + goals::IDLE_POLL_NS;
+            let poll = now + IDLE_POLL_NS;
             wait(v.mine.map_or(poll, |d| d.min(poll)));
             continue;
         }
@@ -1320,113 +1291,51 @@ fn any_takeable(me: usize) -> bool {
     (0..t.slots.len()).any(|i| takeable(t, me, i))
 }
 
+/// When the subsystems last acted and what came of it: the idle duty's,
+/// under the kernel lock. Held only to copy it, taking no other lock.
+static PACE: Locked<Pace> = Locked::new(Pace::new());
+
 /// What the core with the idle duty does while it has no thread, under the
-/// kernel lock: it polls the devices and lets the subsystems act, and
-/// decides whether the kernel goes on ([`decide`]). Returns until when it
+/// kernel lock: it polls the devices, lets the subsystems act when they're
+/// due ([`Pace`]), and decides whether the kernel goes on
+/// ([`purebin_duty::decide`], from one [`View`]). Returns until when it
 /// then waits, or `None` to look for a thread again at once.
 fn idle_duty(me: usize, now: u64) -> Option<u64> {
-    let View {
-        earliest,
-        mine,
-        elsewhere,
-        ..
-    } = view_now(me);
-    // While threads run on other cores, the subsystems' work holds the
-    // kernel lock those threads' syscalls may need. So the subsystems act
-    // when something they may act on happened (`cores::event`: a process
-    // ended, a poll did something), STEP_PAUSE_NS after they did something
-    // (a step cut short goes on), at once after they started a thread, and
-    // at least every IDLE_POLL_NS. Once they settle, the threads' syscalls
-    // don't wake them: what they wait for comes as an event. When they
-    // found nothing to do, events wait until twice as long as that took has
-    // passed: a step over a big graph, asked at every packet of a transfer,
-    // would otherwise hold the lock most of the time. The devices are
-    // polled when they're due (`subsystem::poll_if_due`), and here.
-    if elsewhere {
-        static SEEN: AtomicU64 = AtomicU64::new(u64::MAX);
-        static LAST: AtomicU64 = AtomicU64::new(0);
-        // They did something: they look again after the pause.
-        static MORE: AtomicBool = AtomicBool::new(false);
-        // Before this, events wait (they found nothing to do).
-        static RESTED: AtomicU64 = AtomicU64::new(0);
-        subsystem::poll_devices();
-        let events = cores::events();
-        let rested = RESTED.load(Relaxed);
-        if (events != SEEN.load(Relaxed) && now >= rested)
-            || MORE.swap(false, Relaxed)
-            || now >= LAST.load(Relaxed) + goals::IDLE_POLL_NS
-        {
-            SEEN.store(events, Relaxed);
-            LAST.store(now, Relaxed);
-            let work = cores::work();
-            let more = goals::idle();
-            MORE.store(more, Relaxed);
-            if !more {
-                let took = clock::uptime_ns() - now;
-                RESTED.store(now + 3 * took, Relaxed);
-            }
-            if cores::work() != work {
-                return None; // it started something: maybe more at once
-            }
-        }
-        let next = if MORE.load(Relaxed) {
-            now + STEP_PAUSE_NS
-        } else {
-            match RESTED.load(Relaxed) {
-                r if r > now && events != SEEN.load(Relaxed) => r,
-                _ => LAST.load(Relaxed) + goals::IDLE_POLL_NS,
-            }
-        };
-        return Some(mine.map_or(next, |d| d.min(next)));
-    }
-    // Idle. Devices first (a packet may wake a thread).
-    if subsystem::poll_devices() {
+    // Devices first: a thread a packet woke runs before the subsystems act,
+    // unless threads run elsewhere (then another core takes it).
+    let woke = subsystem::poll_devices();
+    let v = view_now(me);
+    if woke && !v.elsewhere {
         return None;
     }
-    // Unless a deadline is about to pass, subsystems may act (start a
-    // process); they are asked again every IDLE_POLL_NS. They're asked at
-    // least that often also when deadlines keep coming soon: a program
-    // with a short timer in a loop would starve them. Not again before
-    // then if they found nothing and no event came since: a thread that
-    // waits a moment for the host (a file, at every open) would otherwise
-    // set off a step over the whole graph, under the kernel lock its next
-    // syscall needs.
-    static LAST_IDLE: AtomicU64 = AtomicU64::new(0);
-    let overdue = now >= LAST_IDLE.load(Relaxed) + goals::IDLE_POLL_NS;
-    if (earliest.is_none_or(|d| d > now + IDLE_SOON_NS) && !goals::settled()) || overdue {
-        LAST_IDLE.store(now, Relaxed);
-        if goals::idle() {
-            // More steps before the devices are polled, so what they queue
-            // for the outside (the action cache's lookups) goes in one
-            // round, not a round per step (`Subsystem::idle`). Not while
-            // another core waits for the kernel.
-            let until = earliest.map_or(now + BATCH_NS, |d| d.min(now + BATCH_NS));
-            while !any_takeable(me)
-                && clock::uptime_ns() < until
-                && !cores::contended()
-                && goals::idle()
-            {}
-            return None;
+    let mut pace = *PACE.lock();
+    let mut events = cores::events();
+    if pace.due(now, events, &v) {
+        // While their work does something, more steps before the devices
+        // are polled, so what they queue for the outside (the action
+        // cache's lookups) goes in one round, not a round per step
+        // (`Subsystem::idle`), unless threads run elsewhere
+        // (`Pace::batch_end`). Not while another core waits for the kernel
+        // or a thread can run.
+        let work = cores::work();
+        let until = Pace::batch_end(now, &v);
+        let mut did = goals::idle();
+        while did && !any_takeable(me) && clock::uptime_ns() < until && !cores::contended() {
+            events = cores::events();
+            did = goals::idle();
+        }
+        pace.acted(now, clock::uptime_ns(), events, did);
+        *PACE.lock() = pace;
+        if cores::work() != work {
+            return None; // it started something: maybe more at once
         }
     }
     // Kept alive only changes under the kernel lock, held here.
     let kept_alive = goals::kept_alive();
-    Some(decide(&view_now(me), now, kept_alive))
-}
-
-/// The one place the kernel decides to go on, exit or report a deadlock,
-/// from one [`View`]: until when the idle duty waits, else the end. It
-/// goes on while a thread runs on another core or is runnable, a thread
-/// waits for the host (not a helper's: its subsystem says if it expects
-/// work), a subsystem expects work from outside (`kept_alive`), or a
-/// thread has a deadline.
-fn decide(v: &View, now: u64, kept_alive: bool) -> u64 {
-    let live = v.elsewhere || v.runnable || v.program_waits_for_host || kept_alive;
-    let poll = now + goals::IDLE_POLL_NS;
-    match (v.earliest, live) {
-        (Some(_), false) => v.mine.unwrap_or(poll),
-        (Some(_), true) | (None, true) => v.mine.map_or(poll, |d| d.min(poll)),
-        (None, false) => finish(),
+    let v = view_now(me);
+    match purebin_duty::decide(&v, clock::uptime_ns(), &pace, cores::events(), kept_alive) {
+        Then::Wait(until) => Some(until),
+        Then::Finish => finish(),
     }
 }
 
