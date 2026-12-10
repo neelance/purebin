@@ -919,6 +919,11 @@ impl Worker {
         self.reads.iter().flat_map(|r| r.lines()).collect()
     }
 
+    /// How many [`read_lines`](Self::read_lines) there are.
+    pub(super) fn read_count(&self) -> usize {
+        self.reads.iter().map(|r| r.count()).sum()
+    }
+
     /// Ends its execution without a result (its run's inputs changed
     /// under it): nothing is stored, the engine's claim ends, and the run
     /// isn't given the end. The process is released once the kernel is

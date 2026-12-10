@@ -255,7 +255,7 @@ impl Dashboard {
                 path: text(&path),
                 at_ms,
             }),
-            reads: r.last_reads().len(),
+            reads: r.last_reads_count(),
             output,
         }
     }

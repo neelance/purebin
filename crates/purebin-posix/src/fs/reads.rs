@@ -368,6 +368,28 @@ impl Reads {
         lines(&self.at, &self.merged())
     }
 
+    /// How many [`lines`](Self::lines) there are, without making them.
+    pub fn count(&self) -> usize {
+        let seen = self.seen.borrow();
+        match &*self.base.borrow() {
+            None => seen.len(),
+            Some(base) => {
+                base.0.seen.len()
+                    + seen
+                        .keys()
+                        .filter(|p| !base.0.seen.contains_key(*p))
+                        .count()
+            }
+        }
+    }
+
+    /// How many [`lines_of`](Self::lines_of) `exported` has, without
+    /// making them: one per path.
+    #[doc(hidden)]
+    pub fn count_of(exported: &[u8]) -> usize {
+        exported.iter().filter(|&&b| b == b'\n').count()
+    }
+
     /// As [`lines`](Self::lines), for what a stored result read:
     /// `exported`, one read set from [`export`](Self::export), of a file
     /// system mounted at `at`.

@@ -401,6 +401,25 @@ impl Run {
         if let State::Running(w) = *self.state.borrow() {
             return w.read_lines();
         }
+        self.result_read_sets(Reads::lines_of)
+            .into_iter()
+            .flatten()
+            .collect()
+    }
+
+    /// How many lines [`last_reads`](Self::last_reads) has, without making
+    /// them (a run reads up to hundreds of thousands of paths).
+    pub fn last_reads_count(&self) -> usize {
+        if let State::Running(w) = *self.state.borrow() {
+            return w.read_count();
+        }
+        self.result_read_sets(|_, set| Reads::count_of(set))
+            .into_iter()
+            .sum()
+    }
+
+    /// `each` of its result's read sets, with its mount point.
+    fn result_read_sets<T>(&self, each: impl Fn(&str, &[u8]) -> T) -> Vec<T> {
         let read = self.read.borrow();
         let root = self.tool.root_base().map(|_| "/");
         let own = self.tool.own_files().into_iter().map(|(at, _)| at);
@@ -411,8 +430,7 @@ impl Run {
             .chain(root)
             .chain(own)
             .zip(read.iter())
-            .filter_map(|(at, set)| set.as_ref().map(|set| Reads::lines_of(at, set)))
-            .flatten()
+            .filter_map(|(at, set)| set.as_ref().map(|set| each(at, set)))
             .collect()
     }
 
