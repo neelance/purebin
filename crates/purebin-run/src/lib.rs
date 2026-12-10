@@ -198,6 +198,12 @@ pub struct Run {
     /// boot).
     aborts: Cell<(u32, u64)>,
     hits: Cell<u32>,
+    /// Deciding again because something it read changed (not its first
+    /// decision): a hit is logged then, like an execution, so an edit
+    /// answered from the cache shows. (A result that still holds, nothing
+    /// it read changed, isn't: a map's thousands of runs would each say
+    /// so.)
+    again: Cell<bool>,
     goods: Cell<u32>,
     /// The last output with exit status 0: what its [`RunOutput`] holds.
     good: RefCell<Tree>,
@@ -612,6 +618,9 @@ impl Run {
         );
         let state = match answer {
             Answer::Hit(status, tree, terminal, reads) => {
+                if self.again.replace(false) {
+                    purebin_machine::klog!("{}: `{label}` answered from the cache", self.name());
+                }
                 self.read(reads);
                 self.hits.set(self.hits.get() + 1);
                 let mut last = Execution::new(ExecutionState::Exited(status), None);
@@ -627,6 +636,7 @@ impl Run {
             }
             Answer::Asking(lookup) => State::Waiting(lookup),
             Answer::Execute => {
+                self.again.set(false);
                 self.executions.set(self.executions.get() + 1);
                 State::Running(started.expect("tool: the execution started"))
             }
@@ -719,6 +729,7 @@ impl Node for Run {
             w.cancel(&self.key);
             *self.seen.borrow_mut() = now;
             self.ready_in.set(None);
+            self.again.set(true);
             self.ask();
             return Step::Moved;
         }
@@ -727,11 +738,13 @@ impl Node for Run {
             let stands = matches!(*self.state.borrow(), State::Ended(..))
                 && self.contents_here(false).is_ok()
                 && self.still_holds();
+            let again = self.seen.borrow().is_some();
             *self.seen.borrow_mut() = now;
             self.ready_in.set(None);
             if stands {
                 return Step::Settled;
             }
+            self.again.set(again);
             self.ask();
             return self.moved();
         }

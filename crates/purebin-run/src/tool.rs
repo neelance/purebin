@@ -572,6 +572,7 @@ impl Tool {
             next_cause: RefCell::default(),
             aborts: Cell::new((0, 0)),
             hits: Cell::new(0),
+            again: Cell::new(false),
             goods: Cell::new(0),
             good: RefCell::new(Tree::empty()),
             last: RefCell::new(Execution::new(ExecutionState::Waiting, None)),
