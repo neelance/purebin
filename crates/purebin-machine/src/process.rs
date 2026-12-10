@@ -829,8 +829,9 @@ impl Process {
 
     /// A child process with a copy of this one's memory (`fork`). As
     /// [`fork_vm`](Self::fork_vm), but in its own address space
-    /// ([`mmu::copy_space`]: private pages copied at once), and the caller
-    /// doesn't wait. Release it once it exited.
+    /// ([`mmu::share_space`]: each page copied on its first write in
+    /// either, under the domain they share), and the caller doesn't wait.
+    /// Release it once it exited.
     pub fn fork(
         &'static self,
         frame: TrapFrame,
@@ -854,7 +855,7 @@ impl Process {
         };
         // Its own copies: the parent may exec or go while it runs.
         let (child, index, pid) = self.program().new_process(argv, domain, None);
-        child.set_space(if copy { mmu::copy_space(space) } else { space });
+        child.set_space(if copy { mmu::share_space(space) } else { space });
         {
             let mut s = child.state();
             s.process = info;

@@ -53,9 +53,6 @@ Reference paths are relative to the upstream repositories:
 - **Files in page-sized pieces.** `Ram` contents need physically
   contiguous runs (`mmu::alloc_contiguous`), which pages freed one by one
   don't provide.
-- **Copy-on-write `fork`**, reusing the `SHARED` bit and
-  `mmu::copy_on_write` plus reference counts on frames: for a big process
-  that forks workers.
 
 ## Threads and signals
 

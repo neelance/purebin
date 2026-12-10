@@ -48,10 +48,9 @@
 //! - **`wait4`** waits for a child to exit and reaps it, releasing its
 //!   process. `getppid` gives the parent's pid.
 //!
-//! - **`fork`** (`clone` without `CLONE_VM`) copies the caller's memory
-//!   at once, with no copy-on-write between processes. That's fine for a
-//!   fork that execs soon (git's `start_command`), costly for a big
-//!   process.
+//! - **`fork`** (`clone` without `CLONE_VM`) shares the caller's memory
+//!   with the child, each page copied on its first write in either
+//!   (`Process::fork`). A fork costs time per page table, not per page.
 //!
 //! **Why exec, and not library loading, is the harness's decision**:
 //! permissions belong to the process, not to the code. Whatever runs in a
@@ -408,7 +407,8 @@ pub mod handlers {
         /// `CLONE_VM | CLONE_VFORK` makes a child process that runs in the
         /// caller's memory on `stack` until it execs or exits, while the
         /// caller waits. Without `CLONE_VM` (`fork`), the child gets a copy
-        /// of the caller's memory, made at once, and the caller goes on.
+        /// of the caller's memory, each page copied on its first write, and
+        /// the caller goes on.
         /// Returns the child's pid. `CLONE_CHILD_SETTID`,
         /// `CLONE_CHILD_CLEARTID` and `CLONE_PARENT_SETTID` (glibc's fork)
         /// work as on Linux.

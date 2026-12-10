@@ -884,14 +884,6 @@ fn user_l3_entries(root: usize, mut f: impl FnMut(usize, usize, usize)) {
     });
 }
 
-/// Calls `f` with each L3 table of program pages under `root`, and the
-/// address its range starts at.
-fn user_l3_tables(root: usize, mut f: impl FnMut(usize, usize)) {
-    user_l3_entries(root, |base, l2, i2| {
-        f(base, (table(l2)[i2] & ADDR_MASK) as usize);
-    });
-}
-
 /// The level-3 table for `va` under root table `root`, made with the
 /// tables above it if missing, and the space's own ([`own_l3`]).
 fn l3_made_in(root: usize, va: usize) -> usize {
@@ -907,8 +899,9 @@ fn l3_made_in(root: usize, va: usize) -> usize {
 /// core's loaded space: if the L3 table there is shared ([`share_space`]),
 /// the space gets its own. That's a copy, holding every page again, or the
 /// table itself if no other space has it: then no other can get it, since
-/// only a space no program runs in is shared. Its pages stay shared, each
-/// copied on its first write ([`copy_on_write`]). Returns the table.
+/// only a space that has a table shares it ([`share_space`], under that
+/// space's domain lock, which the caller holds). Its pages stay shared,
+/// each copied on its first write ([`copy_on_write`]). Returns the table.
 fn own_l3(l2: usize, i2: usize) -> usize {
     let entry = table(l2)[i2];
     let shared = (entry & ADDR_MASK) as usize;
@@ -1001,11 +994,14 @@ fn release_space(idx: usize) {
 }
 
 /// A new address space sharing space `src`'s program pages, each copied on
-/// its first write in either ([`copy_on_write`]). It's for the space of a
-/// stopped process ([`Stopped`](crate::process::Stopped)), which no
-/// program runs in again: a core that still has it loaded forgets its
+/// its first write in either ([`copy_on_write`]): a fork child's, or a
+/// clone of a stopped process ([`Stopped`](crate::process::Stopped)).
+/// Cores that have `src` loaded (its other threads, running on) forget its
 /// translations, made read-only here. The demand-zero regions are the
 /// same. Returns its number.
+///
+/// Called under `src`'s domain lock. Only a space that has a table shares
+/// it, so that lock is what [`own_l3`] relies on.
 ///
 /// The spaces share `src`'s level-3 tables too, so this takes time per
 /// 2 MiB of the program, not per page. A shared table's entry above it
@@ -1052,46 +1048,14 @@ pub fn share_space(src: usize) -> usize {
     idx
 }
 
-/// A new address space with a copy of space `src`'s program pages
-/// (`fork`). Private pages are copied now, not shared copy-on-write
-/// between running processes. Shared ones (embedded data) stay shared. The
-/// demand-zero regions are the same. Returns its number.
-pub fn copy_space(src: usize) -> usize {
-    let idx = new_space();
-    let (from, to) = (root_of(src), root_of(idx));
-    user_l3_tables(from, |base, l3| {
-        let new_l3 = l3_made_in(to, base);
-        for k in 0..512 {
-            let e3 = table(l3)[k];
-            if e3 & VALID == 0 {
-                continue;
-            }
-            table(new_l3)[k] = if e3 & SHARED != 0 {
-                hold_frame((e3 & ADDR_MASK) as usize);
-                e3
-            } else {
-                let frame = alloc_frame();
-                let old = (e3 & ADDR_MASK) as usize;
-                // SAFETY: both are whole frames of RAM, identity-mapped;
-                // `frame` is fresh, so they don't overlap.
-                unsafe { ptr::copy_nonoverlapping(old as *const u8, frame as *mut u8, PAGE_SIZE) };
-                frame as u64 | (e3 & !ADDR_MASK)
-            };
-        }
-    });
-    let lazy = with_lazy(src, |l| *l);
-    with_lazy(idx, |l| *l = lazy);
-    idx
-}
-
 /// Loads root table `root` into TTBR0. There are no ASIDs, so it forgets
 /// the old table's translations and any instructions cached for its
 /// addresses.
 ///
 /// The instruction cache is invalidated here even where it is physically
 /// tagged (an `ic iallu`: ~50 ns accelerated, beside the TLB's refill):
-/// code the kernel copies without [`sync_icache`] (a fork's pages, an
-/// `mremap`'s) is then fetched afresh by any core that runs it, with no
+/// code the kernel copies without [`sync_icache`] (an `mremap`'s pages)
+/// is then fetched afresh by any core that runs it, with no
 /// rule for each copy to follow.
 fn switch_to_table(root: usize) {
     // A space freed elsewhere while this core had it loaded (`free_space`)
