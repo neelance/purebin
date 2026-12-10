@@ -1203,10 +1203,11 @@ pub fn map_user_shared(va: usize, pa: usize) {
     SHARED_PAGES.fetch_add(1, Ordering::Relaxed);
 }
 
-/// Pages mapped shared so far, and how many of them were copied on write,
-/// for the summary.
+/// Pages mapped shared so far, how many of them were copied on write, and
+/// how many taken by their last holder instead, for the summary.
 pub static SHARED_PAGES: AtomicUsize = AtomicUsize::new(0);
 pub static COPIED_PAGES: AtomicUsize = AtomicUsize::new(0);
+pub static TAKEN_PAGES: AtomicUsize = AtomicUsize::new(0);
 
 /// Writes the level-3 entry for `va`. Something mapped there before is
 /// replaced break before make, as other cores may run the space: the
@@ -1311,10 +1312,15 @@ pub fn is_shared(va: usize) -> bool {
     pte(va).is_some_and(|e| e & SHARED != 0)
 }
 
-/// If `va`'s page is shared, replaces it with a private copy and returns
-/// true: a faulting write can be retried. Also true if it's private and
-/// writable already: another thread of the space copied it since the
-/// write faulted.
+/// If `va`'s page is shared, makes it private and returns true: a
+/// faulting write can be retried. Also true if it's private and writable
+/// already: another thread of the space made it so since the write
+/// faulted.
+///
+/// A page no one else holds any more (the other side of a fork exec'd, a
+/// snapshot was freed) is taken as it is; any other is copied. Only its
+/// holder can give a page another holder (sharing its space, under its
+/// domain lock, which the caller holds), so a count of one stays one.
 pub fn copy_on_write(va: usize) -> bool {
     let page = align_down(va, PAGE_SIZE);
     let Some(entry) = pte(page) else {
@@ -1325,9 +1331,22 @@ pub fn copy_on_write(va: usize) -> bool {
         // writable now.
         return entry & VALID != 0 && entry & AP_EL0 != 0 && entry & AP_RO == 0;
     }
+    // Its own table first: taking a shared one holds every page again.
+    let l3 = l3_table_made(page);
+    let entry = table(l3)[index(page, 3)];
+    let old = (entry & ADDR_MASK) as usize;
+    if holders(old) == 1 {
+        unhold_frame(old); // private now: no count
+        // Break before make: a core running the space may hold the
+        // read-only translation.
+        table(l3)[index(page, 3)] = 0;
+        invalidate_page(page, loaded_elsewhere_now());
+        table(l3)[index(page, 3)] = old as u64 | USER_PAGE;
+        TAKEN_PAGES.fetch_add(1, Ordering::Relaxed);
+        return true;
+    }
     // The copy writes all of it: zeroing first would double the writes.
     let frame = alloc_frame_unzeroed();
-    let old = (entry & ADDR_MASK) as usize;
     // SAFETY: both are whole frames of RAM, identity-mapped; `frame` is
     // fresh, so they don't overlap.
     unsafe { ptr::copy_nonoverlapping(old as *const u8, frame as *mut u8, PAGE_SIZE) };

@@ -480,12 +480,13 @@ pub(crate) fn print_summary() {
     if process::processes().next().is_some() {
         use core::sync::atomic::Ordering::Relaxed;
         let used = (mmu::RAM_SIZE - mmu::free_memory()) >> 20;
-        let (shared, copied) = (
+        let (shared, copied, taken) = (
             mmu::SHARED_PAGES.load(Relaxed),
             mmu::COPIED_PAGES.load(Relaxed),
+            mmu::TAKEN_PAGES.load(Relaxed),
         );
         klog!(
-            "  memory: {used} MiB of {} MiB RAM used (kernel image included); {shared} pages shared with embedded binaries; {copied} shared pages copied on write",
+            "  memory: {used} MiB of {} MiB RAM used (kernel image included); {shared} pages shared with embedded binaries; {copied} shared pages copied on write, {taken} taken by their last holder",
             mmu::RAM_SIZE >> 20
         );
         klog!(
