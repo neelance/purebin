@@ -189,8 +189,14 @@ document.addEventListener('click', (e) => {
   if (last) draw(last);
 });
 
-refreshState().catch(() => {});
-setInterval(() => refreshState().catch(() => {}), 1000);
+// One request at a time: the next a second after the last answered (the
+// kernel serves one at a time, and slowly when it's busy).
+(async () => {
+  for (;;) {
+    await refreshState().catch(() => {});
+    await new Promise((done) => setTimeout(done, 1000));
+  }
+})();
 </script>
 </body>
 </html>

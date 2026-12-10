@@ -47,16 +47,19 @@ function currentPath() {
   return decodeURIComponent(location.hash.slice(1)) || '/';
 }
 
+// Shows the current path; false if it changed while asking (nothing shown).
 async function refreshFiles() {
   const path = currentPath();
   const res = await fetch('/api/files?path=' + encodeURIComponent(path));
+  if (path !== currentPath()) return false;
   const el = document.getElementById('files');
   document.getElementById('where').textContent = path;
   if (!res.ok) {
     el.innerHTML = `<p class="muted">Not there (any more). <a href="#/">Back to the top</a></p>`;
-    return;
+    return true;
   }
   const f = await res.json();
+  if (path !== currentPath()) return false;
   const up = path === '/' ? '' : `<a href="#${esc(path.replace(/\/[^/]*$/, '') || '/')}">..</a>`;
   if (f.kind === 'dir') {
     const base = path === '/' ? '' : path;
@@ -70,12 +73,24 @@ async function refreshFiles() {
   } else {
     el.innerHTML = `<p>${up} <span class="muted">${size(f.size)}${f.truncated ? ', first 64 KiB shown' : ''}</span></p><pre>${esc(f.text)}</pre>`;
   }
+  return true;
 }
 
-// Refreshes itself: what the kernel's programs write shows up.
-window.addEventListener('hashchange', () => refreshFiles().catch(() => {}));
-refreshFiles().catch(() => {});
-setInterval(() => refreshFiles().catch(() => {}), 1000);
+// Refreshes itself, so what the kernel's programs write shows up: one
+// request at a time (the kernel serves one at a time), the next a second
+// after the last answered, or at once when another path is chosen.
+let wake = () => {};
+window.addEventListener('hashchange', () => wake());
+(async () => {
+  for (;;) {
+    const shown = await refreshFiles().catch(() => true);
+    if (!shown) continue;
+    await new Promise((done) => {
+      wake = done;
+      setTimeout(done, 1000);
+    });
+  }
+})();
 </script>
 </body>
 </html>
