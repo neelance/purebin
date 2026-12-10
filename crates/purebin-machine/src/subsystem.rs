@@ -237,6 +237,11 @@ pub(crate) fn all_subsystems() -> impl Iterator<Item = &'static dyn Subsystem> {
 /// Lets the machine call `s`'s hooks. Subsystems do this when they are
 /// created. While a process made at run time is set up (a spawn, a fork
 /// child, an `execve`), `s` becomes that process's own.
+///
+/// `s` is `&'static` because handlers capture it, so an instance is never
+/// dropped. That is why a process made at run time hands its setup (its
+/// image) to the next process of its program instead of freeing it
+/// ([`Process::release`]).
 pub fn register_subsystem(s: &'static dyn Subsystem) {
     let k = get();
     // SAFETY: the kernel lock: the kernel never runs concurrently with itself.

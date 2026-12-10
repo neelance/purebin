@@ -107,6 +107,11 @@ impl ProgramState {
 /// being set up again, and its instances take on the new process
 /// ([`Subsystem::attached`]). So processes made at run time cost nothing
 /// once a program has as many images as it had processes at once.
+///
+/// Images are pooled because they can't be freed: the handlers in the
+/// table hold their instances as `&'static`
+/// ([`register_subsystem`](crate::subsystem::register_subsystem)), so
+/// dropping an image would leave what its setup made behind.
 pub(crate) struct Image {
     pub(crate) syscalls: [Option<Registered>; nr::MAX + 1],
     /// Its subsystem instances, which its process's hooks reach.
