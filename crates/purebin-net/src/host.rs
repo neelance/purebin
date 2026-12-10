@@ -13,9 +13,10 @@
 //!   it (no route, no DNS). xtask names its MAC address and the address in
 //!   fw_cfg (`opt/purebin/net`).
 //!
-//! There are no interrupts: the stack runs only when the kernel polls
-//! devices, whenever no thread can run and continually while the CPU
-//! waits.
+//! The stack runs when the kernel polls the devices: after a card's
+//! interrupt, after a program used a bridged connection, at the stack's
+//! own deadlines (`poll_at`: retransmissions, delayed acknowledgements),
+//! and whenever no thread can run.
 
 use alloc::boxed::Box;
 use alloc::rc::Rc;
@@ -285,6 +286,7 @@ impl Link {
                                 },
                             );
                             program_end.host = true;
+                            program_end.kernel = true;
                             listener
                                 .queue
                                 .borrow_mut()
@@ -481,6 +483,7 @@ impl HostNet {
         let handle = link.sockets.add(s);
         let (mut program_end, host_end) = Stream::pair(Addr { ip: link.ip, port }, to);
         program_end.host = true;
+        program_end.kernel = true;
         link.conns.push(Conn {
             handle,
             port,
@@ -591,6 +594,18 @@ impl Subsystem for HostNet {
             link.iface.poll(now(), &mut link.device, &mut link.sockets);
         }
         woke
+    }
+
+    /// The stacks' own next deadline.
+    fn poll_at(&self) -> Option<u64> {
+        let mut inner = self.inner.borrow_mut();
+        let inner = &mut *inner;
+        [inner.out.as_mut(), inner.own.as_mut()]
+            .into_iter()
+            .flatten()
+            .filter_map(|link| link.iface.poll_at(now(), &link.sockets))
+            .map(|at| at.total_micros().max(0) as u64 * 1000)
+            .min()
     }
 
     fn keeps_alive(&self) -> bool {

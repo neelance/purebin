@@ -424,7 +424,6 @@ pub(crate) fn dispatch(frame: &mut TrapFrame) {
         let f: fn(usize) = unsafe { mem::transmute::<usize, fn(usize)>(f) };
         f(me.after_arg.load(Relaxed));
     }
-    subsystem::poll_devices_if_due();
     thread::schedule_if_needed(frame);
 }
 

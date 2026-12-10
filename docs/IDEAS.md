@@ -203,8 +203,6 @@ Reference paths are relative to the upstream repositories:
 - **Keep the listening socket across a restart**: a host connection that
   arrives while the server restarts is reset; the kernel could hold it
   until the new run listens.
-- **Interrupts**: a program computing without syscalls delays packets
-  until the timer's next poll.
 - **Mapping ports** (`8080 => 80`), if a program needs a number other than
   its own.
 

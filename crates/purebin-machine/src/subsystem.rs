@@ -1,12 +1,14 @@
 //! [`Subsystem`], its registration (the kernel's, or one process's
-//! image's), and polling devices.
+//! image's), and polling devices when they're due ([`poll_soon`]).
 
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::Ordering::{Relaxed, SeqCst};
+use core::sync::atomic::{AtomicBool, AtomicU64};
 use core::{fmt, slice};
 
+use crate::cores::Padded;
 use crate::kernel::get;
 use crate::process::{Process, ProcessState, processes};
-use crate::{Bytes, clock, cores};
+use crate::{Bytes, clock, cores, virtio};
 
 /// The subsystems whose hooks a process's start and end reach: the ones
 /// made for it ([`Program::spawn`]), then the registered ones.
@@ -100,18 +102,36 @@ pub trait Subsystem {
     /// [`EXIT_BEHIND_FAILURE`](crate::thread::EXIT_BEHIND_FAILURE) instead
     /// of reporting a deadlock.
     fn failed(&self, _report: &mut dyn FnMut(fmt::Arguments<'_>)) {}
-    /// Check devices (e.g. a network card for received packets). Called
-    /// whenever no thread can run, and continually while the CPU waits,
-    /// since devices raise no interrupts. True if it woke a thread.
+    /// Check devices (e.g. a network card for received packets) and the
+    /// connections the kernel serves. Called when they're due
+    /// ([`poll_soon`]: a device's interrupt, a program's change to such a
+    /// connection, a deadline from [`Subsystem::poll_at`]) and whenever no
+    /// thread can run. True if it woke a thread.
     fn poll(&self) -> bool {
         false
     }
+    /// When (ns since boot) it needs [`Subsystem::poll`] again with
+    /// nothing having come (a protocol's timer: a retransmission, a delayed
+    /// acknowledgement). Asked after each poll.
+    fn poll_at(&self) -> Option<u64> {
+        None
+    }
 }
 
-/// Polls the subsystems' devices. True if one woke a thread.
+/// Polls the subsystems' devices, after acknowledging their interrupts
+/// (what comes after this raises one again). True if one woke a thread.
+/// Under the kernel lock.
 pub(crate) fn poll_devices() -> bool {
-    LAST_DEVICE_POLL.store(clock::uptime_ns(), Ordering::Relaxed);
+    DUE.store(false, SeqCst);
+    virtio::ack_interrupts();
     let woke = subsystems().fold(false, |woke, s| s.poll() | woke);
+    let next = subsystems().filter_map(|s| s.poll_at()).min();
+    let next = next.map_or(u64::MAX, |t| t.max(clock::uptime_ns() + POLL_AT_MIN_NS));
+    if next < POLL_AT.swap(next, Relaxed) {
+        // This core's timer is armed again for it before it goes back to
+        // a program (`thread::arm_timer`), as is a waiting core's.
+        cores::mine().timer_kept.store(false, Relaxed);
+    }
     if woke {
         cores::event();
     }
@@ -135,35 +155,66 @@ pub fn changed() {
     cores::event();
 }
 
-/// When devices were last polled (ns since boot).
-static LAST_DEVICE_POLL: AtomicU64 = AtomicU64::new(0);
+/// The devices are due a poll: an interrupt came, or a connection the
+/// kernel serves changed ([`poll_soon`]).
+static DUE: Padded<AtomicBool> = Padded(AtomicBool::new(false));
 
-/// How often (ns) devices are polled while threads keep running.
-const BUSY_POLL_NS: u64 = 1_000_000;
+/// When the devices are due a poll anyway (ns since boot, `u64::MAX`:
+/// never): the earliest [`Subsystem::poll_at`].
+static POLL_AT: Padded<AtomicU64> = Padded(AtomicU64::new(u64::MAX));
 
-/// Polls devices if they weren't for [`BUSY_POLL_NS`]. Called after every
-/// syscall, so a program that polls in a loop (a socket that is always
-/// writable) doesn't keep its own packets out.
-/// Devices are the kernel lock's: a trap without it polls them only if
-/// it's free, else they wait for the next trap or the idle duty. One core
-/// claims each due poll: the others, ending their syscalls at about the
-/// same time, would each take the lock to poll again right after it.
-pub(crate) fn poll_devices_if_due() {
-    let now = clock::uptime_ns();
-    let last = LAST_DEVICE_POLL.load(Ordering::Relaxed);
-    if now < last + BUSY_POLL_NS
-        || LAST_DEVICE_POLL
-            .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
-            .is_err()
+/// The soonest after a poll that a deadline polls again (ns): a stack that
+/// can't send what it has yet (its device's queue full) asks for at once.
+const POLL_AT_MIN_NS: u64 = 1_000_000;
+
+/// A connection the kernel serves (a host bridge, a kernel listener's)
+/// changed: the devices are polled soon ([`poll_if_due`]), now if the
+/// kernel lock is free, else when it's let go of.
+pub fn poll_soon() {
+    DUE.store(true, SeqCst);
+    if !cores::held() {
+        poll_if_due();
+    }
+}
+
+/// A device's interrupt came (`irq`).
+pub(crate) fn devices_interrupted() {
+    DUE.store(true, SeqCst);
+}
+
+/// When the devices are due a poll with nothing having come (ns since
+/// boot): a waiting core wakes for it, a running one's timer fires.
+pub(crate) fn poll_at() -> u64 {
+    POLL_AT.load(Relaxed)
+}
+
+/// Polls the devices if they're due (a deadline that passed makes them
+/// due once: it's cleared as it's taken). True if it polled here.
+///
+/// - If the core with the idle duty sleeps, it's woken to poll them: not
+///   the core whose syscall made them due, whose thread would wait for
+///   the poll (a program that streams through a kernel-served connection
+///   would wait for one at each read and write).
+/// - Else here, if the kernel lock is free.
+/// - Else its holder polls them: it looks after letting go
+///   ([`cores::unlock`]), and whoever made them due did so before trying.
+///   So a caller that didn't poll leaves it at that: looking again while
+///   the lock is held would only spin on it.
+pub(crate) fn poll_if_due() -> bool {
+    let at = POLL_AT.load(Relaxed);
+    if clock::uptime_ns() >= at
+        && POLL_AT
+            .compare_exchange(at, u64::MAX, Relaxed, Relaxed)
+            .is_ok()
     {
-        return;
+        DUE.store(true, SeqCst);
     }
-    if cores::held() {
-        poll_devices();
-    } else if cores::try_lock() {
-        poll_devices();
-        cores::unlock();
+    if !DUE.load(SeqCst) || cores::wake_duty() || !cores::try_lock() {
+        return false;
     }
+    poll_devices();
+    cores::unlock();
+    true
 }
 
 /// Makes `s` one of `p`'s own subsystem instances (its `Fds`, its
@@ -190,7 +241,7 @@ pub fn register_subsystem(s: &'static dyn Subsystem) {
     let k = get();
     // SAFETY: the kernel lock: the kernel never runs concurrently with itself.
     match unsafe { SETTING_UP } {
-        Some(p) if k.subsystems.frozen.load(Ordering::Relaxed) => {
+        Some(p) if k.subsystems.frozen.load(Relaxed) => {
             p.state().image().own.grow(s);
         }
         _ => {

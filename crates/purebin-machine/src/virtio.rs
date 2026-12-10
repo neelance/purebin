@@ -4,22 +4,55 @@
 //! the kernel's device mapping. xtask passes `-global
 //! virtio-mmio.force-legacy=false`, for the modern interface.
 //!
-//! The drivers are used without interrupts. What a device returns
-//! (packets, the host's answers) is picked up when the kernel polls devices
-//! ([`Subsystem::poll`](crate::Subsystem::poll)).
+//! A device's interrupt only makes the devices due a poll: what it returns
+//! (packets, the host's answers) is picked up when the kernel polls them
+//! ([`Subsystem::poll`](crate::Subsystem::poll)), after acknowledging every
+//! device's interrupt ([`ack_interrupts`]). Slot `i`'s interrupt is SPI
+//! `16 + i`.
 
 use core::ptr;
 use core::ptr::NonNull;
+use core::sync::atomic::AtomicU32;
+use core::sync::atomic::Ordering::Relaxed;
 
 use virtio_drivers::transport::DeviceType;
 use virtio_drivers::transport::mmio::{MmioTransport, VirtIOHeader};
 use virtio_drivers::{BufferDirection, PhysAddr};
 
+use crate::irq;
 use crate::mmu::{self, PAGE_SIZE};
 
 const MMIO_BASE: usize = 0x0a00_0000;
 const SLOT_SIZE: usize = 0x200;
 const SLOTS: usize = 32;
+/// Slot 0's interrupt (SPI 16).
+const FIRST_INTID: u32 = 48;
+/// `InterruptStatus` and `InterruptACK`.
+const INTERRUPT_STATUS: usize = 0x60;
+const INTERRUPT_ACK: usize = 0x64;
+
+/// The slots a driver took, a bit each: their interrupts are enabled.
+static TAKEN: AtomicU32 = AtomicU32::new(0);
+
+/// Acknowledges the taken devices' interrupts: each lowers its line, and
+/// raises it again (a new edge, `irq::enable_device`) for what it returns
+/// after this. Before the drivers look at their queues, so nothing they
+/// return goes unannounced. Under the kernel lock.
+pub(crate) fn ack_interrupts() {
+    let mut taken = TAKEN.load(Relaxed);
+    while taken != 0 {
+        let base = MMIO_BASE + taken.trailing_zeros() as usize * SLOT_SIZE;
+        taken &= taken - 1;
+        // SAFETY: a taken slot's registers, device memory mapped by
+        // `mmu::init`; acknowledging changes only its interrupt status.
+        unsafe {
+            let status = ptr::read_volatile((base + INTERRUPT_STATUS) as *const u32);
+            if status != 0 {
+                ptr::write_volatile((base + INTERRUPT_ACK) as *mut u32, status);
+            }
+        }
+    }
+}
 
 /// DMA memory for the drivers: whole pages from [`mmu::alloc_contiguous`].
 /// Kernel RAM is identity-mapped, so its addresses are physical ones.
@@ -68,6 +101,10 @@ impl Slot {
     /// Takes the device: its transport, for a driver. Dropping the
     /// transport resets the device.
     pub fn transport(self) -> MmioTransport<'static> {
+        let i = (self.base - MMIO_BASE) / SLOT_SIZE;
+        if TAKEN.fetch_or(1 << i, Relaxed) & 1 << i == 0 {
+            irq::enable_device(FIRST_INTID + i as u32);
+        }
         let header = NonNull::new(self.base as *mut VirtIOHeader).unwrap();
         // SAFETY: the slot is device memory in the kernel's device mapping,
         // and a slot is taken once (drivers keep their transports).

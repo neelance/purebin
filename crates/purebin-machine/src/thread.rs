@@ -1087,7 +1087,8 @@ fn wake_expired(t: &mut Threads, now: u64) {
 }
 
 /// The timer's interrupt from a program (`irq::handle`). Threads whose
-/// deadline passed wake, devices are polled if due, and the running thread
+/// deadline passed wake, devices are polled if due (their deadline,
+/// `subsystem::poll_at`), and the running thread
 /// gives way if its slice is up and another can run. This keeps a thread
 /// that computes (or spins, waiting for another) without making syscalls
 /// from starving the others.
@@ -1095,7 +1096,7 @@ pub(crate) fn preempt(frame: &mut TrapFrame) {
     {
         wake_expired(&mut sched(), clock::uptime_ns());
     }
-    subsystem::poll_devices_if_due();
+    subsystem::poll_if_due();
     schedule_if_needed(frame);
 }
 
@@ -1109,7 +1110,8 @@ pub(crate) fn arm_timer() {
 fn arm_timer_in(t: &mut Threads) {
     let slice_end = t.core().running_since + SLICE_NS;
     let mine = earliest_of(t, cores::index());
-    irq::timer_at(mine.map_or(slice_end, |d| d.min(slice_end)));
+    let until = slice_end.min(subsystem::poll_at());
+    irq::timer_at(mine.map_or(until, |d| d.min(until)));
     irq::timer_armed();
 }
 
@@ -1205,9 +1207,10 @@ const BATCH_NS: u64 = 20_000_000;
 /// subsystems: a program sleeping briefly isn't idle.
 const IDLE_SOON_NS: u64 = 10_000_000;
 
-/// The longest (ns) the idle duty waits between device polls while threads
-/// run on other cores.
-const IDLE_PAUSE_NS: u64 = 2_000_000;
+/// While threads run on other cores, how long (ns) the idle duty waits
+/// after the subsystems' work did something before it asks them again:
+/// their syscalls get the kernel lock meanwhile.
+const STEP_PAUSE_NS: u64 = 2_000_000;
 
 /// The earliest deadline of the threads core `me` ran last: it sees to
 /// those (it wakes for them, `arm_timer`). Threads that never ran don't
@@ -1233,10 +1236,9 @@ struct View {
     elsewhere: bool,
     /// A thread is runnable (a core is waking to take it).
     runnable: bool,
-    /// A thread waits for the host (`Ctx::block_for_host`): what wakes it
-    /// comes from a device poll.
-    host_waits: bool,
-    /// One that isn't a helper's (its subsystem says if it expects work).
+    /// A thread that isn't a helper's waits for the host
+    /// (`Ctx::block_for_host`; a helper's subsystem says if it expects
+    /// work).
     program_waits_for_host: bool,
 }
 
@@ -1254,7 +1256,6 @@ fn view(t: &Threads, me: usize) -> View {
             .iter()
             .any(|s| s.on != NOT_ON && s.on as usize != me),
         runnable: t.slots.iter().any(|s| s.state == State::Runnable),
-        host_waits: t.slots.iter().any(for_host),
         program_waits_for_host: t
             .slots
             .iter()
@@ -1300,14 +1301,14 @@ fn pick(cur: usize) -> usize {
                 cores::nudge_duty(v.earliest, !v.elsewhere);
             }
             let poll = now + goals::IDLE_POLL_NS;
-            wait(v.mine.map_or(poll, |d| d.min(poll)), false);
+            wait(v.mine.map_or(poll, |d| d.min(poll)));
             continue;
         }
         cores::lock();
         let then = idle_duty(me, now);
         cores::unlock();
-        if let Some((until, poll)) = then {
-            wait(until, poll);
+        if let Some(until) = then {
+            wait(until);
         }
     }
 }
@@ -1322,9 +1323,8 @@ fn any_takeable(me: usize) -> bool {
 /// What the core with the idle duty does while it has no thread, under the
 /// kernel lock: it polls the devices and lets the subsystems act, and
 /// decides whether the kernel goes on ([`decide`]). Returns until when it
-/// then waits (and whether it polls the devices meanwhile), or `None` to
-/// look for a thread again at once.
-fn idle_duty(me: usize, now: u64) -> Option<(u64, bool)> {
+/// then waits, or `None` to look for a thread again at once.
+fn idle_duty(me: usize, now: u64) -> Option<u64> {
     let View {
         earliest,
         mine,
@@ -1332,19 +1332,16 @@ fn idle_duty(me: usize, now: u64) -> Option<(u64, bool)> {
         ..
     } = view_now(me);
     // While threads run on other cores, the subsystems' work holds the
-    // kernel lock those threads' syscalls may need. So the devices are
-    // polled every IDLE_PAUSE_NS, and the subsystems act when something
-    // they may act on happened (`cores::event`: a process ended, a poll did
-    // something), after each pause while they still do something (a step
-    // cut short goes on), at once after they started a thread, and at
-    // least every IDLE_POLL_NS. Once they settle, the threads' syscalls
+    // kernel lock those threads' syscalls may need. So the subsystems act
+    // when something they may act on happened (`cores::event`: a process
+    // ended, a poll did something), STEP_PAUSE_NS after they did something
+    // (a step cut short goes on), at once after they started a thread, and
+    // at least every IDLE_POLL_NS. Once they settle, the threads' syscalls
     // don't wake them: what they wait for comes as an event. When they
     // found nothing to do, events wait until twice as long as that took has
     // passed: a step over a big graph, asked at every packet of a transfer,
-    // would otherwise hold the lock most of the time. While a thread
-    // waits for the host, the devices are polled throughout the pause (its
-    // answer would otherwise wait for it, and a pause can last several
-    // times as long as asked).
+    // would otherwise hold the lock most of the time. The devices are
+    // polled when they're due (`subsystem::poll_if_due`), and here.
     if elsewhere {
         static SEEN: AtomicU64 = AtomicU64::new(u64::MAX);
         static LAST: AtomicU64 = AtomicU64::new(0);
@@ -1372,13 +1369,15 @@ fn idle_duty(me: usize, now: u64) -> Option<(u64, bool)> {
                 return None; // it started something: maybe more at once
             }
         }
-        let pause = now + IDLE_PAUSE_NS;
-        let pause = match RESTED.load(Relaxed) {
-            r if r > now && events != SEEN.load(Relaxed) => pause.min(r),
-            _ => pause,
+        let next = if MORE.load(Relaxed) {
+            now + STEP_PAUSE_NS
+        } else {
+            match RESTED.load(Relaxed) {
+                r if r > now && events != SEEN.load(Relaxed) => r,
+                _ => LAST.load(Relaxed) + goals::IDLE_POLL_NS,
+            }
         };
-        let host_waits = view_now(me).host_waits;
-        return Some((mine.map_or(pause, |d| d.min(pause)), host_waits));
+        return Some(mine.map_or(next, |d| d.min(next)));
     }
     // Idle. Devices first (a packet may wake a thread).
     if subsystem::poll_devices() {
@@ -1412,7 +1411,7 @@ fn idle_duty(me: usize, now: u64) -> Option<(u64, bool)> {
     }
     // Kept alive only changes under the kernel lock, held here.
     let kept_alive = goals::kept_alive();
-    Some((decide(&view_now(me), now, kept_alive), true))
+    Some(decide(&view_now(me), now, kept_alive))
 }
 
 /// The one place the kernel decides to go on, exit or report a deadlock,
@@ -1431,50 +1430,26 @@ fn decide(v: &View, now: u64, kept_alive: bool) -> u64 {
     }
 }
 
-/// How often (ns) the idle duty polls the devices while it waits polling,
-/// at first: often enough that an answer from the host isn't kept waiting,
-/// seldom enough that it rarely holds the kernel lock when another core's
-/// syscall needs it. Each poll that finds nothing doubles the pause, up to
-/// [`WAIT_POLL_MAX_NS`]; the core sleeps meanwhile.
-const WAIT_POLL_NS: u64 = 10_000;
-
-/// The longest pause between polls while waiting: how late an answer from
-/// the host may be seen after a long quiet time.
-const WAIT_POLL_MAX_NS: u64 = 250_000;
-
-/// Waits, holding no lock, until `until` (ns since boot), or until another
-/// core offers work (`cores::offer`), or a device poll did something. With
-/// `poll` (the idle duty's, while no other core runs a thread, so none
-/// polls the devices after its syscalls, or while a thread waits for the
-/// host) it polls them meanwhile, sleeping between polls
-/// ([`WAIT_POLL_NS`]); else it sleeps.
-fn wait(until: u64, poll: bool) {
-    if cores::has_duty() {
+/// Waits, holding no lock, until `until` (ns since boot), until another
+/// core offers work (`cores::offer`), or until it polled the devices
+/// (`subsystem::poll_if_due`: an interrupt, a wake-up for the idle duty,
+/// and for the idle duty their deadline, `subsystem::poll_at`).
+fn wait(until: u64) {
+    let until = if cores::has_duty() {
         cores::duty_waits_until(until);
-    }
+        until.min(subsystem::poll_at())
+    } else {
+        until
+    };
     mmu::park();
     let seen = cores::work();
-    if poll {
-        let mut pause = WAIT_POLL_NS;
-        while cores::work() == seen && clock::uptime_ns() < until {
-            // The kernel lock taken elsewhere: that core polls after its
-            // syscall, or this one again soon.
-            if cores::try_lock() {
-                let polled = subsystem::poll_devices();
-                cores::unlock();
-                if polled {
-                    return;
-                }
-            }
-            let next = clock::uptime_ns() + pause;
-            pause = (pause * 2).min(WAIT_POLL_MAX_NS);
-            cores::sleep_until(next.min(until), seen);
-        }
-    } else {
-        while cores::work() == seen && clock::uptime_ns() < until {
-            cores::sleep_until(until, seen);
+    while cores::work() == seen && clock::uptime_ns() < until {
+        cores::sleep_until(until, seen);
+        if subsystem::poll_if_due() {
+            return;
         }
     }
+    subsystem::poll_if_due();
 }
 
 /// Nothing can happen any more. With no thread left (but helpers', which

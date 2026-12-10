@@ -218,7 +218,9 @@ static WANTING: Padded<AtomicUsize> = Padded(AtomicUsize::new(0));
 
 /// Takes the kernel lock if no core holds it or waits for it.
 pub(crate) fn try_lock() -> bool {
-    let s = SERVING.load(Relaxed);
+    // After the store that made the devices due (`subsystem::poll_if_due`),
+    // so a holder letting go meanwhile sees that, or this sees it gone.
+    let s = SERVING.load(SeqCst);
     let taken = NEXT
         .compare_exchange(s, s.wrapping_add(1), Acquire, Relaxed)
         .is_ok();
@@ -229,6 +231,10 @@ pub(crate) fn try_lock() -> bool {
 }
 
 /// Lets go of the kernel lock, waking the core next in line if it sleeps.
+/// Devices that became due while it was held are polled then
+/// (`subsystem::poll_if_due`: by the idle duty's core if it sleeps, else
+/// by this one if no other waits for the lock, else by that one when it
+/// lets go).
 pub(crate) fn unlock() {
     debug_assert!(
         held(),
@@ -241,6 +247,7 @@ pub(crate) fn unlock() {
     if waiting != 0 {
         irq::wake(waiting - 1);
     }
+    crate::subsystem::poll_if_due();
 }
 
 /// True if another core waits for the kernel lock (held by the caller),
@@ -328,6 +335,17 @@ pub(crate) fn event() {
             irq::wake(holder - 1);
         }
     }
+}
+
+/// Wakes the core with the idle duty if it sleeps and isn't the caller:
+/// work it can do instead of a core that runs threads. True if it did.
+pub(crate) fn wake_duty() -> bool {
+    let holder = DUTY.load(Relaxed);
+    if holder == 0 || holder == index() + 1 || SLEEPING.load(SeqCst) & 1 << (holder - 1) == 0 {
+        return false;
+    }
+    irq::wake(holder - 1);
+    true
 }
 
 /// Until when (ns since boot) the core with the idle duty waits.

@@ -1,7 +1,10 @@
 //! Interrupts: the GICv3 of QEMU's `virt` machine (xtask asks for version
-//! 3 in both modes), each core's virtual timer and the interrupt one core
-//! wakes another with (an SGI, [`wake`]). The timer preempts a program
-//! that runs past its time slice ([`crate::thread`]).
+//! 3 in both modes), each core's virtual timer, the interrupt one core
+//! wakes another with (an SGI, [`wake`]) and the virtio devices'
+//! ([`enable_device`]). The timer preempts a program that runs past its
+//! time slice ([`crate::thread`]). A device's interrupt only says that the
+//! devices are due a poll (`subsystem::poll_if_due`): it wakes the core
+//! they go to, or takes it from its program.
 //!
 //! Interrupts are taken only while a program runs. The kernel runs with
 //! them masked: taking an exception masks them, and boot starts masked. So
@@ -16,8 +19,8 @@ use core::ptr;
 use core::sync::atomic::Ordering::Relaxed;
 
 use crate::cores::{self, MAX_CORES};
-use crate::thread;
 use crate::trap::TrapFrame;
+use crate::{subsystem, thread};
 
 /// QEMU `virt`'s GICv3 distributor.
 const GICD: usize = 0x0800_0000;
@@ -33,6 +36,8 @@ const WAKE_INTID: u32 = 0;
 pub const TIMER_INTID: u32 = 27;
 /// What `ICC_IAR1_EL1` reads when nothing is pending.
 const SPURIOUS: u32 = 1023;
+/// The first shared peripheral interrupt: from here on, the devices'.
+const FIRST_SPI: u32 = 32;
 
 fn write32(addr: usize, v: u32) {
     // SAFETY: GIC registers in the device region, mapped by `mmu::init`.
@@ -141,6 +146,26 @@ pub fn init_core() {
     }
 }
 
+/// Enables device interrupt `intid` (an SPI): edge-triggered, so a device
+/// whose interrupt stays raised until it's acknowledged
+/// (`virtio::ack_interrupts`, before its queues are drained) sends one per
+/// change, and to the boot core, as QEMU's GIC may not route one to any
+/// core of a set. Under the kernel lock.
+pub(crate) fn enable_device(intid: u32) {
+    let n = intid as usize;
+    let (word, bit) = (4 * (n / 32), 1 << (n % 32));
+    write32(GICD + 0x80 + word, read32(GICD + 0x80 + word) | bit); // group 1
+    // SAFETY: a byte of GICD_IPRIORITYR, and GICD_IROUTER, in the mapped
+    // device region.
+    unsafe {
+        ptr::write_volatile((GICD + 0x400 + n) as *mut u8, 0x80);
+        ptr::write_volatile((GICD + 0x6000 + 8 * n) as *mut u64, mpidr(0));
+    }
+    let cfg = GICD + 0xc00 + 4 * (n / 16);
+    write32(cfg, read32(cfg) | 2 << (2 * (n % 16))); // edge
+    write32(GICD + 0x100 + word, bit);
+}
+
 /// Fires the timer's interrupt at `ns` since boot (now, if that's past).
 pub fn timer_at(ns: u64) {
     cores::mine().timer_kept.store(false, Relaxed);
@@ -189,7 +214,8 @@ pub(crate) fn wake(core: usize) {
 
 /// After a sleeping core woke: acknowledges every pending interrupt, with
 /// interrupts still masked, so the next sleep isn't cut short. The timer
-/// goes off; the kernel arms it again before returning to a program.
+/// goes off; the kernel arms it again before returning to a program. A
+/// device's makes the devices due (the core polls them when it can).
 pub(crate) fn drain() {
     loop {
         let intid: u64;
@@ -201,6 +227,9 @@ pub(crate) fn drain() {
         }
         if intid == TIMER_INTID {
             stop_timer();
+        }
+        if intid >= FIRST_SPI {
+            subsystem::devices_interrupted();
         }
         // SAFETY: ICC_EOIR1_EL1: the end of the interrupt just acknowledged.
         unsafe {
@@ -233,8 +262,12 @@ pub(crate) fn handle(frame: &mut TrapFrame) {
     // SAFETY: ICC_EOIR1_EL1: the end of the interrupt just acknowledged.
     unsafe { asm!("msr S3_0_C12_C12_1, {}", "isb", in(reg) intid as u64, options(nomem, nostack)) };
     // Another core's wake-up while this one runs a program: it may have to
-    // leave its thread (a stop, `thread::take_out`).
-    if intid == TIMER_INTID || intid == WAKE_INTID {
+    // leave its thread (a stop, `thread::take_out`). A device's: they're
+    // polled now, if the kernel lock is free (else by its holder).
+    if intid >= FIRST_SPI {
+        subsystem::devices_interrupted();
+        subsystem::poll_if_due();
+    } else if intid == TIMER_INTID || intid == WAKE_INTID {
         thread::preempt(frame);
     }
 }

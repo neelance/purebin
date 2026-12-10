@@ -80,7 +80,7 @@ use core::net::Ipv4Addr;
 use purebin_graph::{Node, Step};
 use purebin_machine::args::{FdNum, UserPtr};
 use purebin_machine::syscall::{Ctx, Errno};
-use purebin_machine::{Process, handler, record};
+use purebin_machine::{Process, handler, record, subsystem};
 use purebin_posix::fd;
 use purebin_posix::fd::{
     EPOLLHUP, EPOLLIN, EPOLLOUT, Fds, O_CLOEXEC, O_NONBLOCK, O_RDWR, Open, OpenFile, S_IFSOCK,
@@ -373,6 +373,7 @@ impl Net {
     pub fn listen_in_kernel(&'static self, port: u16) -> Result<KernelListener, Errno> {
         let port = self.bind(Addr { ip: [0; 4], port })?;
         port.listening.set(true);
+        port.in_kernel.set(true);
         Ok(KernelListener { port })
     }
 
@@ -394,6 +395,7 @@ impl Net {
             net: self,
             addr,
             listening: Cell::new(false),
+            in_kernel: Cell::new(false),
             queue: RefCell::new(VecDeque::new()),
         });
         self.ports
@@ -421,6 +423,8 @@ struct Port {
     net: &'static Net,
     addr: Addr,
     listening: Cell<bool>,
+    /// The kernel listens on it ([`Net::listen_in_kernel`]).
+    in_kernel: Cell<bool>,
     /// Accepted ends of new connections, with the peer's address and the
     /// program that connected (none for the host).
     queue: RefCell<VecDeque<(Stream, Addr, Option<&'static Process>)>>,
@@ -447,6 +451,11 @@ struct Stream {
     /// The other end is bridged to the host (`host.rs`): only the
     /// host's packets end a wait on this one.
     host: bool,
+    /// The other end is the kernel's (bridged to the host, or a kernel
+    /// listener's connection), served when the devices are polled: what
+    /// this end does makes them due (`subsystem::poll_soon`). Only a
+    /// program's end has it.
+    kernel: bool,
 }
 
 impl Stream {
@@ -460,6 +469,7 @@ impl Stream {
                 local: a,
                 peer: b,
                 host: false,
+                kernel: false,
             },
             Stream {
                 recv: ab,
@@ -467,8 +477,32 @@ impl Stream {
                 local: b,
                 peer: a,
                 host: false,
+                kernel: false,
             },
         )
+    }
+
+    /// Sends what fits of `data` (`Chan::send`), from a program.
+    fn send(&self, data: &[u8]) -> Result<usize, Errno> {
+        self.served(self.send.send(data))
+    }
+
+    /// Takes what came, or (`peek`) copies it, into `out`, for a program.
+    fn recv(&self, out: &mut [u8], peek: bool) -> Result<usize, Errno> {
+        if peek {
+            self.recv.peek(out)
+        } else {
+            self.served(self.recv.recv(out))
+        }
+    }
+
+    /// `r`, after making the devices due if the kernel serves the other
+    /// end and this one changed something.
+    fn served(&self, r: Result<usize, Errno>) -> Result<usize, Errno> {
+        if self.kernel && r.is_ok() {
+            subsystem::poll_soon();
+        }
+        r
     }
 
     fn shutdown_read(&self) {
@@ -507,6 +541,9 @@ impl Drop for Stream {
     fn drop(&mut self) {
         self.shutdown_read();
         self.shutdown_write();
+        if self.kernel {
+            subsystem::poll_soon();
+        }
     }
 }
 
@@ -554,11 +591,11 @@ impl Socket {
 
 impl OpenFile for Socket {
     fn read(&self, buf: &mut [u8], _off: usize) -> Result<usize, Errno> {
-        self.with_stream(|s| s.recv.recv(buf))
+        self.with_stream(|s| s.recv(buf, false))
     }
 
     fn write(&self, _ctx: &mut Ctx<'_>, buf: &[u8], _off: usize) -> Result<usize, Errno> {
-        self.with_stream(|s| s.send.send(buf))
+        self.with_stream(|s| s.send(buf))
     }
 
     fn stat(&self) -> Stat {
@@ -836,9 +873,13 @@ pub mod handlers {
             if remote.ip == [0; 4] {
                 remote.ip = Addr::LOOPBACK;
             }
-            let (mine, theirs) = Stream::pair(local, remote);
+            let (mut mine, theirs) = Stream::pair(local, remote);
             listener.queue.borrow_mut().push_back((theirs, local, Some(ctx.caller())));
             fd::readiness_changed();
+            if listener.in_kernel.get() {
+                mine.kernel = true;
+                subsystem::poll_soon();
+            }
             *state = State::Connected(mine, Some(bound));
             Ok(0)
         }
@@ -941,7 +982,7 @@ pub mod handlers {
             if !addr.is_null() {
                 return Err(Errno::EISCONN);
             }
-            match buf.drain_to(ctx, len, |_, data| s.with_stream(|st| st.send.send(data))) {
+            match buf.drain_to(ctx, len, |_, data| s.with_stream(|st| st.send(data))) {
                 Err(Errno::EAGAIN) => Ok(wait_ready(ctx, open.nonblock() || flags & MSG_DONTWAIT != 0, s.host())? as u64),
                 r => Ok(r? as u64),
             }
@@ -961,7 +1002,7 @@ pub mod handlers {
             }
             // One chunk: a peek must not see the same bytes twice, and a
             // shorter read than asked is fine.
-            let recv = |_: &mut Ctx<'_>, out: &mut [u8]| s.with_stream(|st| if flags & MSG_PEEK != 0 { st.recv.peek(out) } else { st.recv.recv(out) });
+            let recv = |_: &mut Ctx<'_>, out: &mut [u8]| s.with_stream(|st| st.recv(out, flags & MSG_PEEK != 0));
             let n = match buf.fill_from(ctx, len.min(purebin_machine::CHUNK), recv) {
                 Err(Errno::EAGAIN) => return Ok(wait_ready(ctx, open.nonblock() || flags & MSG_DONTWAIT != 0, s.host())? as u64),
                 r => r?,

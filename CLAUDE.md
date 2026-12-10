@@ -177,8 +177,10 @@ the commit message which kind of bug it rules out.
   scope, never across calls back into the kernel.
 - Never make a `virtio-drivers` transport just to look at a device:
   dropping one resets it (`virtio::devices`, `Slot::transport`).
-- Devices raise no interrupts; they are polled (`Subsystem::poll`,
-  `subsystem::poll_devices_if_due`).
+- A device's interrupt only makes the devices due a poll; the idle
+  duty's core polls them if it sleeps, else whoever lets go of the
+  kernel lock (`subsystem::poll_if_due`). A connection the kernel serves
+  makes them due when a program changes it (`subsystem::poll_soon`).
 - Handlers never wait: they call `ctx.block(..)`, and open files return
   `EAGAIN` for `purebin_posix::fd::Open::or_wait` to block on. Kernel
   code runs with interrupts masked and is never preempted (`irq`,
