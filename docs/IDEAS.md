@@ -245,3 +245,12 @@ Reference paths are relative to the upstream repositories:
   a wake, and the syscall restarts or returns `EINTR` by its kind.
 - PI futexes, `FUTEX_WAKE_OP`, futex hash buckets; VMA trees; dentry trees,
   mounts, permissions; RCU fd tables: built for many processes and cores.
+- The heap in what the machine always runs (dropping "nothing it always
+  runs allocates", which `hello-asm` checks). It would remove only
+  `alloc_frames`, `leak_in_frames`, the `ManuallyDrop` around `Owned`,
+  and `IDLE_HOOKS` and `MAX_MODULES` as fixed arrays (~30-50 lines).
+  `Table`, `MAX_SPACES` and `MAX_LAZY` stay, for reads without a lock;
+  in-place `init`s stay, for structs too big for the kernel stack. The
+  rule keeps the smallest kernels without a heap, and keeps the trap
+  path and code holding `mmu::MEM` (taken after the heap's lock) from
+  allocating.
