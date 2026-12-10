@@ -59,9 +59,8 @@
 <ul id="tools"></ul>
 
 <script>
-// A run's output or reads opened or closed by hand, by key: kept across
-// refreshes. Otherwise output is open while its run runs or after it
-// failed, and reads are closed.
+// A run's output opened or closed by hand, by key: kept across refreshes.
+// Otherwise output is open while its run runs or after it failed.
 const chosen = new Map();
 
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
@@ -83,7 +82,7 @@ const groupKind = (g) => g.failed ? 'fail' : g.executing ? 'run' : g.waiting ? '
 const says = (status) => status.replace(/^exited \((\d+)\)/, 'exited $1').replace(', from the cache', ' · from the cache');
 
 // A run: its name and status, its command, and a line of facts with its
-// output and reads to unfold.
+// output to unfold, and a link to the paths it read.
 function tool(r, now) {
   const k = kind(r.status);
   const hits = Number(r.note.match(/^(\d+) cache hits/)?.[1] ?? 0);
@@ -97,15 +96,12 @@ function tool(r, now) {
   }
   const isOpen = (key, dflt) => (chosen.has(key) ? chosen.get(key) : dflt);
   const lines = r.output.trim() ? plain(r.output).trimEnd().split('\n').length : 0;
-  const outKey = `output ${r.label}`, readsKey = `reads ${r.label}`;
+  const outKey = `output ${r.label}`;
   const outOpen = lines > 0 && isOpen(outKey, k === 'fail' || k === 'run');
-  const readsOpen = isOpen(readsKey, false);
   facts.push(lines
     ? `<span class="toggle ${outOpen ? 'open' : ''}" data-key="${esc(outKey)}" data-open="${outOpen}">${plural(lines, 'line', 'lines')} of output</span>`
     : '<span>no output</span>');
-  const reads = r.reads_total > r.reads.length
-    ? `${r.reads.length} of ${r.reads_total.toLocaleString('en')}` : r.reads_total.toLocaleString('en');
-  facts.push(`<span class="toggle ${readsOpen ? 'open' : ''}" data-key="${esc(readsKey)}" data-open="${readsOpen}">${reads} paths read</span>`);
+  facts.push(`<a href="/reads?run=${r.id}">${r.reads.toLocaleString('en')} paths read</a>`);
   return `
     <li class="tool ${k}">
       <div class="head"><span class="dot"></span><span class="name">${esc(r.name)}</span>
@@ -113,7 +109,6 @@ function tool(r, now) {
       <code class="command" title="${esc(r.label)}">${esc(r.label)}</code>
       <div class="facts">${facts.join('')}</div>
       ${outOpen ? `<pre class="output" data-output="${esc(r.label)}">${esc(plain(r.output))}</pre>` : ''}
-      ${readsOpen ? `<pre>${esc(r.reads.join('\n'))}</pre>` : ''}
     </li>`;
 }
 

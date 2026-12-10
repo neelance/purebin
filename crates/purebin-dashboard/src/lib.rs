@@ -16,20 +16,23 @@
 //!
 //! It's a program (`bin/dashboard`, from `user/`: Rust std, static) with
 //! its own syscall table, like the file tree. It sees only what the harness
-//! hands it, as one file: `/state/state.json`, made by the kernel each time
-//! it's opened ([`purebin_posix::fs::Generated`]). Its page
-//! (`user/src/dashboard.html`, with a little JavaScript, no external assets) asks
-//! for that file as `/api/state` once a second. The HTTP server is the
-//! `user/` crate's library, which the file tree uses too.
+//! hands it, as files the kernel makes each time they're opened
+//! ([`purebin_posix::fs::Generated`]): `/state/state.json`, and
+//! `/state/reads-<id>` for each run shown so far. Its page
+//! (`user/src/dashboard.html`, with a little JavaScript, no external
+//! assets) asks for the state as `/api/state`, again a second after each
+//! answer. The HTTP server is the `user/` crate's library, which the file
+//! tree uses too.
 //!
 //! The page is a list of tools. Each run is shown by its name
 //! ([`Run::name`]: the tool's, or one per run such as Node's script), the
-//! command line,
-//! and its last execution ([`Run::last_execution`]), one that happened or
-//! one restored from the action cache: its state, what started it, its
-//! terminal output (unfolded while it runs or after it failed). Nothing
-//! else about it is asked for. A group shows its counts and a bar, and its
-//! runs executing or failed.
+//! command line, and its last execution ([`Run::last_execution`]), one
+//! that happened or one restored from the action cache: its state, what
+//! started it, its terminal output (unfolded while it runs or after it
+//! failed), and how many paths it read, linking to a page that lists them
+//! all (`user/src/reads.html`, `/api/reads?run=<id>`). Nothing else about
+//! it is asked for. A group shows its counts and a bar, and its runs
+//! executing or failed.
 //!
 //! Shortcuts: one response per connection (`Connection: close`), GET
 //! only, one request at a time. A link goes to the same host as the page
@@ -44,6 +47,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::RefCell;
+use core::ptr;
 
 use purebin_machine::{Kernel, clock};
 use purebin_net::{Net, Sockets};
@@ -60,11 +64,12 @@ pub struct Dashboard {
     runs: RefCell<Vec<&'static Run>>,
     groups: RefCell<Vec<(&'static str, Box<dyn Fn() -> Vec<&'static Run>>)>>,
     links: RefCell<Vec<(&'static str, u16)>>,
+    /// The directory the program sees at `/state`.
+    files: &'static Generated,
+    /// Each run shown so far; its position is its id, and file
+    /// `reads-<id>` in `files` what its last execution read.
+    shown: RefCell<Vec<&'static Run>>,
 }
-
-/// The paths read shown per run, of however many: the state goes out
-/// every second.
-const READS_SHOWN: usize = 50;
 
 /// The dashboard's port in its network namespace.
 pub const PORT: u16 = 7000;
@@ -80,14 +85,16 @@ pub fn serve(k: &mut Kernel, net: &'static Net) -> &'static Dashboard {
     );
     p.named("dashboard");
     k.serve(p); // runs for as long as the kernel does
+    // All it sees: its state and each run's reads, made at each open.
+    let state = Generated::new();
     let dash: &'static Dashboard = Box::leak(Box::new(Dashboard {
         net,
         runs: RefCell::default(),
         groups: RefCell::default(),
         links: RefCell::default(),
+        files: state,
+        shown: RefCell::default(),
     }));
-    // All it sees: its state, made at each open.
-    let state = Generated::new();
     state.file("state.json", move || dash.state());
     let fds = Fds::new(p);
     let files = Files::new(fds, Tree::empty());
@@ -147,8 +154,8 @@ impl Dashboard {
     }
 
     /// `/state/state.json`, the page's `/api/state`.
-    fn state(&self) -> Vec<u8> {
-        let runs = self.runs.borrow().iter().map(|r| view(r)).collect();
+    fn state(&'static self) -> Vec<u8> {
+        let runs = self.runs.borrow().iter().map(|r| self.view(r)).collect();
         let groups = self
             .groups
             .borrow()
@@ -180,7 +187,7 @@ impl Dashboard {
                         }
                     };
                     if show {
-                        group.shown.push(view(r));
+                        group.shown.push(self.view(r));
                     }
                 }
                 group
@@ -201,38 +208,56 @@ impl Dashboard {
     }
 }
 
-/// What the page shows of `r`.
-fn view(r: &Run) -> RunView {
-    let run = r.last_execution();
-    let mut status = match run.state {
-        ExecutionState::Waiting => String::from("waiting"),
-        ExecutionState::Running => String::from("running"),
-        ExecutionState::Exited(code) => format!("exited ({code})"),
-        ExecutionState::Aborted(why) => format!("aborted: {why} (retried)"),
-    };
-    if run.cached {
-        status += ", from the cache";
+impl Dashboard {
+    /// `r`'s id: its position among the runs shown so far. A run shown for
+    /// the first time gets file `reads-<id>`: what its last execution read.
+    fn id(&'static self, r: &'static Run) -> usize {
+        if let Some(id) = self.shown.borrow().iter().position(|&s| ptr::eq(s, r)) {
+            return id;
+        }
+        let id = self.shown.borrow().len();
+        self.shown.borrow_mut().push(r);
+        let name: &'static str = Box::leak(format!("reads-{id}").into_boxed_str());
+        self.files.file(name, move || {
+            json(&Reads {
+                name: r.name(),
+                label: r.label(),
+                reads: r.last_reads(),
+            })
+        });
+        id
     }
-    let mut output = text(&run.terminal);
-    if run.dropped > 0 {
-        output = format!("[{} bytes before this not kept]\n{output}", run.dropped);
-    }
-    let mut reads = r.last_reads();
-    let reads_total = reads.len();
-    reads.truncate(READS_SHOWN);
-    RunView {
-        name: r.name(),
-        label: r.label(),
-        status,
-        executions: r.executions(),
-        note: format!("{} cache hits, {} cancelled", r.hits(), r.cancels()),
-        cause: run.cause.map(|(path, at_ms)| Cause {
-            path: text(&path),
-            at_ms,
-        }),
-        reads,
-        reads_total,
-        output,
+
+    /// What the page shows of `r`.
+    fn view(&'static self, r: &'static Run) -> RunView {
+        let run = r.last_execution();
+        let mut status = match run.state {
+            ExecutionState::Waiting => String::from("waiting"),
+            ExecutionState::Running => String::from("running"),
+            ExecutionState::Exited(code) => format!("exited ({code})"),
+            ExecutionState::Aborted(why) => format!("aborted: {why} (retried)"),
+        };
+        if run.cached {
+            status += ", from the cache";
+        }
+        let mut output = text(&run.terminal);
+        if run.dropped > 0 {
+            output = format!("[{} bytes before this not kept]\n{output}", run.dropped);
+        }
+        RunView {
+            id: self.id(r),
+            name: r.name(),
+            label: r.label(),
+            status,
+            executions: r.executions(),
+            note: format!("{} cache hits, {} cancelled", r.hits(), r.cancels()),
+            cause: run.cause.map(|(path, at_ms)| Cause {
+                path: text(&path),
+                at_ms,
+            }),
+            reads: r.last_reads().len(),
+            output,
+        }
     }
 }
 
@@ -267,8 +292,19 @@ struct Link {
     port: u16,
 }
 
+/// `/state/reads-<id>`: what a run's last execution read so far, a line
+/// per path.
+#[derive(Serialize)]
+struct Reads {
+    name: String,
+    label: String,
+    reads: Vec<String>,
+}
+
 #[derive(Serialize)]
 struct RunView {
+    /// Its id ([`Dashboard::id`]): its reads are `/state/reads-<id>`.
+    id: usize,
     /// What it's called ([`Run::name`]).
     name: String,
     /// Its arguments, as a command line: what tells a tool's runs apart.
@@ -282,10 +318,9 @@ struct RunView {
     /// What made the last execution start: the path whose change
     /// cancelled the one before.
     cause: Option<Cause>,
-    /// What its last execution read so far, a line per path: the first
-    /// [`READS_SHOWN`] of `reads_total`.
-    reads: Vec<String>,
-    reads_total: usize,
+    /// How many paths its last execution read so far (listed by
+    /// `/state/reads-<id>`).
+    reads: usize,
     /// The last execution's terminal output (stdout and stderr).
     output: String,
 }
