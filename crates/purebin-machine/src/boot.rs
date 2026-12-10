@@ -17,8 +17,9 @@ _start:
     cbnz    x1, 9f
     msr     tpidr_el1, xzr          // core 0 (cores.rs)
 
-    // The kernel's one stack (trap.rs), below the frame `enter_user`
-    // writes at its top. Zeroing .bss below doesn't touch it.
+    // Core 0's stack (trap.rs; the others' come from RAM), below the
+    // frame `enter_user` writes at its top. Zeroing .bss below doesn't
+    // touch it.
     adrp    x1, {stack}
     add     x1, x1, :lo12:{stack}
     ldr     x2, ={top}

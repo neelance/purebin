@@ -66,10 +66,9 @@ pub(crate) fn idle() -> bool {
     }
     let acted = ACTED.swap(false, Relaxed);
     let events = cores::events();
-    if !acted && CHECKED_AT.swap(events, Relaxed) == events {
+    if CHECKED_AT.swap(events, Relaxed) == events && !acted {
         return false;
     }
-    CHECKED_AT.store(events, Relaxed);
     exit_code_known()
 }
 

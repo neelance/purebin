@@ -8,8 +8,8 @@
 //!
 //! Interrupts are taken only while a program runs. The kernel runs with
 //! them masked: taking an exception masks them, and boot starts masked. So
-//! kernel code is never interrupted (and runs on one core at a time,
-//! [`crate::cores`]). Programs run with them unmasked (their `PSTATE` has
+//! kernel code is never interrupted (cores run it at once, under the locks
+//! [`crate::cores`] describes). Programs run with them unmasked (their `PSTATE` has
 //! `I` clear). A timer that fires while the kernel runs waits until it
 //! returns to the program. A sleeping core is woken by a masked one
 //! without taking it ([`drain`]).

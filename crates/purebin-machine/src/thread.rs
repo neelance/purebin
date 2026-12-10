@@ -584,8 +584,9 @@ pub(crate) fn first_runnable() -> TrapFrame {
 }
 
 /// Creates the main thread of process `process` (index), id `tid`. It
-/// starts with registers `frame`, zeroed FP/SIMD registers and TLS, and
-/// runs once the running thread blocks, yields or exits.
+/// starts with registers `frame`, zeroed FP/SIMD registers and TLS. It's
+/// offered to the cores: an idle one runs it at once, else it waits for a
+/// thread to block, yield or exit.
 pub(crate) fn spawn_main(frame: TrapFrame, process: usize, tid: u64) {
     new_thread(&mut sched(), process, tid, frame).expect("out of memory for a thread");
 }
