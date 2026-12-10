@@ -245,8 +245,9 @@ handler can serve several syscalls (`purebin_posix::ignore` for `MUNMAP`,
 Handler sets register the entries that reach nothing beyond the process
 (`purebin_posix`'s crate docs): `process::startup`, `mem::heap` or
 `fd::heap`, `fd::io`, and `fs::glibc` for a dynamically linked glibc
-program. A syscall registered twice panics, so the harness's own table
-lists only what its sets don't have.
+program. A syscall registered twice with a different handler panics, so
+the harness's own table lists only what its sets don't have (the same
+handler again is accepted).
 
 Typical sets (see `programs/*/src/main.rs`):
 

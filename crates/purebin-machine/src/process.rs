@@ -355,9 +355,12 @@ impl Process {
     }
 
     /// Installs the handler for syscall number `nr` ([`crate::nr`]) in this
-    /// process's own table. A syscall registered twice is a mistake: it
-    /// panics at boot, naming the syscall and the harness line. The
-    /// handler's name is recorded for the syscall summary.
+    /// process's own table. A syscall registered twice with different
+    /// handlers is a mistake: it panics when the table is made, naming the
+    /// syscall and the harness line. The same handler again (the same
+    /// function, bound to the same instance) is no conflict: a library's
+    /// table may grow to cover what a harness registers too. The handler's
+    /// name is recorded for the syscall summary.
     /// [`syscalls!`](crate::syscalls) registers several at once.
     ///
     /// The handler is a ready-made one from `purebin_posix`, your own `fn`
@@ -370,18 +373,22 @@ impl Process {
     #[track_caller]
     pub fn syscall<F: HandlerFn>(&self, nr: usize, handler: F) -> &Self {
         assert!(nr <= nr::MAX, "syscall number {nr} out of range");
+        let r = registered(handler);
         let (index, old) = {
             let mut s = self.state();
-            (self.index(), s.image().syscalls[nr].map(|r| r.name))
+            (self.index(), s.image().syscalls[nr])
         };
         if let Some(old) = old {
+            if old.name == r.name && old.data == r.data {
+                return self;
+            }
             panic!(
-                "{}syscall {} is registered twice (already: {old})",
+                "{}syscall {} is registered twice (already: {})",
                 LabelOf(index),
-                nr::name(nr).unwrap_or("?")
+                nr::name(nr).unwrap_or("?"),
+                old.name
             );
         }
-        let r = registered(handler);
         self.state().image().syscalls[nr] = Some(r);
         self.program.get().state().handlers[nr] = Some(r.name);
         self

@@ -348,6 +348,19 @@ impl Tool {
         }
     }
 
+    /// What the syscall summary calls it: its runs' name if they share
+    /// one, else the first's and how many others there are.
+    fn summary_name(&self) -> String {
+        let runs = self.runs.borrow();
+        let mut names: Vec<String> = runs.keys().map(|(argv, _)| self.run_name(argv)).collect();
+        names.dedup();
+        match &names[..] {
+            [] => String::from(self.shown_name()),
+            [one] => one.clone(),
+            [first, rest @ ..] => alloc::format!("{first} and {} others", rest.len()),
+        }
+    }
+
     /// What reports call its run with arguments `argv`.
     pub(super) fn run_name(&self, argv: &[String]) -> String {
         match self.naming.get() {
@@ -725,7 +738,7 @@ impl Subsystem for Tool {
     fn summary(&self) {
         purebin_machine::klog!(
             "  tool {}: ran {} times (at most {} at once), {} cache hits",
-            self.name,
+            self.summary_name(),
             self.runs(),
             self.most_at_once(),
             self.hits()
