@@ -10,7 +10,8 @@
 //! A stamp, `bin/.built`, holds a hash of the files under `user/` (but
 //! `target/`) the last build was made from. A build runs again when they
 //! changed, or when the stamp is missing (a fresh checkout). Out-of-date
-//! ones build side by side.
+//! ones build side by side. So everything a binary is built from is under
+//! `user/`, a page it embeds too: a file elsewhere wouldn't rebuild it.
 //!
 //! Links in `bin/` to another program's binary (`programs/lazy/bin/gen` to
 //! codegen's) are in the repository. Every out-of-date `user/` is built

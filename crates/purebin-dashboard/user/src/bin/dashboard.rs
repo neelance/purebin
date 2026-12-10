@@ -5,7 +5,7 @@
 
 use std::io::Read;
 
-const PAGE: &str = include_str!("../../../src/dashboard.html");
+const PAGE: &str = include_str!("../dashboard.html");
 const STATE: &str = "/state/state.json";
 
 fn main() {

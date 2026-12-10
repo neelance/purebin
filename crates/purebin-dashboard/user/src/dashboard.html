@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>purebin</title>
+<style>
+  :root { --bg: #fff; --fg: #1d1d1f; --muted: #6e6e73; --line: #e5e5ea; --accent: #0a66c2; --code: #f5f5f7;
+          --ok: #1f883d; --fail: #cf222e; --run: #0a66c2; --wait: #8c8c91; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #161618; --fg: #f2f2f2; --muted: #9a9aa0; --line: #2c2c30; --accent: #6cb4ff; --code: #202024;
+            --ok: #3fb950; --fail: #f85149; --run: #6cb4ff; --wait: #7d7d83; }
+  }
+  body { margin: 0 auto; max-width: 900px; padding: 16px; background: var(--bg); color: var(--fg);
+         font: 14px/1.45 -apple-system, system-ui, sans-serif; }
+  header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin-bottom: 12px; }
+  h1 { font-size: 18px; margin: 0; }
+  .muted { color: var(--muted); }
+  code, pre, .path { font-family: ui-monospace, Menlo, monospace; font-size: 12.5px; }
+  a { color: var(--accent); text-decoration: none; }
+  ul { list-style: none; margin: 0; padding: 0; }
+  li.tool { border-bottom: 1px solid var(--line); padding: 8px 0; }
+  li.tool:first-child { border-top: 1px solid var(--line); }
+  .head { display: flex; align-items: baseline; gap: 8px; }
+  .name { font-weight: 600; }
+  .status { margin-left: auto; text-align: right; white-space: nowrap; color: var(--muted); }
+  .dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; flex: none; align-self: center; }
+  .ok > .head .dot { background: var(--ok); }
+  .fail > .head .dot { background: var(--fail); }
+  .run > .head .dot { background: var(--run); animation: pulse 1s ease-in-out infinite alternate; }
+  .wait > .head .dot { box-shadow: inset 0 0 0 1.5px var(--wait); }
+  .fail > .head .status { color: var(--fail); }
+  .run > .head .status { color: var(--run); }
+  @keyframes pulse { from { opacity: 1; } to { opacity: .3; } }
+  .command { display: block; color: var(--muted); margin: 2px 0 0 17px; overflow: hidden; text-overflow: ellipsis;
+             white-space: nowrap; }
+  .facts { margin: 2px 0 0 17px; color: var(--muted); font-size: 12.5px; }
+  .facts > * + *::before { content: " · "; }
+  .toggle { cursor: pointer; color: var(--accent); user-select: none; }
+  .toggle::after { content: " ▸"; font-size: 10px; }
+  .toggle.open::after { content: " ▾"; }
+  pre { background: var(--code); padding: 8px; margin: 4px 0 0 17px; overflow: auto; max-height: 40vh;
+        white-space: pre-wrap; word-break: break-all; }
+  .bar { height: 4px; background: var(--line); border-radius: 2px; margin: 6px 0 0 17px; display: flex; overflow: hidden; }
+  .bar span { display: block; height: 100%; }
+  ul.shown { margin: 4px 0 0 17px; }
+  ul.shown li.tool:first-child { border-top: none; }
+  ul.shown li.tool:last-child { border-bottom: none; padding-bottom: 0; }
+</style>
+</head>
+<body>
+<header>
+  <h1>purebin</h1>
+  <span class="muted" id="summary"></span>
+  <span class="muted" id="uptime"></span>
+  <span id="links"></span>
+</header>
+
+<ul id="tools"></ul>
+
+<script>
+// A run's output or reads opened or closed by hand, by key: kept across
+// refreshes. Otherwise output is open while its run runs or after it
+// failed, and reads are closed.
+const chosen = new Map();
+
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+// Terminal escape sequences (colors, cursor moves) aren't shown.
+const plain = (s) => s.replace(/\x1b\[[0-9;?]*[ -\/]*[@-~]/g, '').replace(/\x1b\][^\x07]*(\x07|\x1b\\)/g, '');
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+
+// running, waiting, ok or fail, from a status such as `exited (0), from the cache`.
+function kind(status) {
+  if (status.startsWith('running')) return 'run';
+  if (status.startsWith('waiting')) return 'wait';
+  return status.startsWith('exited (0)') ? 'ok' : 'fail';
+}
+
+// A group's kind: failed if any run did, else running, waiting or ok.
+const groupKind = (g) => g.failed ? 'fail' : g.executing ? 'run' : g.waiting ? 'wait' : 'ok';
+
+// A short name from a command line: the script or package it runs, and
+// the subcommand of a package's generic entry point (`npm ci`).
+function title(r) {
+  const words = r.label.split(' ');
+  if (words[0] !== 'node') return r.tool;
+  const rest = words.slice(1).filter((w) => !w.startsWith('-'));
+  const script = rest[0] || 'node';
+  const file = script.split('/').pop().replace(/\.(ts|js|mjs|cjs)$/, '');
+  const pkg = script.match(/node_modules\/((@[^/]+\/)?[^/]+)\//);
+  if (!pkg || !['index', 'cli', 'main', 'bin', 'npm-cli'].includes(file)) return file;
+  const sub = rest[1] && /^[a-z][a-z-]*$/.test(rest[1]) ? ` ${rest[1]}` : '';
+  return pkg[1] + sub;
+}
+
+// The status, shorter: `exited 0 · from the cache`.
+const says = (status) => status.replace(/^exited \((\d+)\)/, 'exited $1').replace(', from the cache', ' · from the cache');
+
+// A run: its name and status, its command, and a line of facts with its
+// output and reads to unfold.
+function tool(r, now) {
+  const k = kind(r.status);
+  const hits = Number(r.note.match(/^(\d+) cache hits/)?.[1] ?? 0);
+  const cancels = Number(r.note.match(/(\d+) cancelled/)?.[1] ?? 0);
+  const facts = [];
+  if (r.executions) facts.push(`<span>${plural(r.executions, 'execution', 'executions')}</span>`);
+  if (hits) facts.push(`<span>${plural(hits, 'cache hit', 'cache hits')}</span>`);
+  if (cancels) facts.push(`<span>${cancels} cancelled</span>`);
+  if (r.cause) {
+    facts.push(`<span><span class="path">${esc(r.cause.path)}</span> changed ${Math.round((now - r.cause.at_ms) / 1000)} s ago</span>`);
+  }
+  const isOpen = (key, dflt) => (chosen.has(key) ? chosen.get(key) : dflt);
+  const lines = r.output.trim() ? plain(r.output).trimEnd().split('\n').length : 0;
+  const outKey = `output ${r.label}`, readsKey = `reads ${r.label}`;
+  const outOpen = lines > 0 && isOpen(outKey, k === 'fail' || k === 'run');
+  const readsOpen = isOpen(readsKey, false);
+  facts.push(lines
+    ? `<span class="toggle ${outOpen ? 'open' : ''}" data-key="${esc(outKey)}" data-open="${outOpen}">${plural(lines, 'line', 'lines')} of output</span>`
+    : '<span>no output</span>');
+  const reads = r.reads_total > r.reads.length
+    ? `${r.reads.length} of ${r.reads_total.toLocaleString('en')}` : r.reads_total.toLocaleString('en');
+  facts.push(`<span class="toggle ${readsOpen ? 'open' : ''}" data-key="${esc(readsKey)}" data-open="${readsOpen}">${reads} paths read</span>`);
+  return `
+    <li class="tool ${k}">
+      <div class="head"><span class="dot"></span><span class="name">${esc(title(r))}</span>
+        <span class="status">${esc(says(r.status))}</span></div>
+      <code class="command" title="${esc(r.label)}">${esc(r.label)}</code>
+      <div class="facts">${facts.join('')}</div>
+      ${outOpen ? `<pre class="output" data-output="${esc(r.label)}">${esc(plain(r.output))}</pre>` : ''}
+      ${readsOpen ? `<pre>${esc(r.reads.join('\n'))}</pre>` : ''}
+    </li>`;
+}
+
+// A group: its counts in words and as a bar, then its runs executing or failed.
+function group(g, now) {
+  const done = g.runs - g.executing - g.waiting - g.failed;
+  const pct = (n) => (g.runs ? (100 * n) / g.runs : 0).toFixed(2);
+  const counts = [g.executing && `${g.executing} executing`, g.waiting && `${g.waiting} waiting`,
+                  g.failed && `${g.failed} failed`].filter(Boolean);
+  return `
+    <li class="tool ${groupKind(g)}">
+      <div class="head"><span class="dot"></span><span class="name">${esc(g.name)}</span>
+        <span class="status">${counts.length ? counts.join(', ') : 'all done'}</span></div>
+      <div class="facts"><span>${plural(g.runs, 'run', 'runs')}</span><span>${done} done</span></div>
+      <div class="bar">
+        <span style="width:${pct(done)}%;background:var(--ok)"></span>
+        <span style="width:${pct(g.failed)}%;background:var(--fail)"></span>
+        <span style="width:${pct(g.executing)}%;background:var(--run)"></span>
+      </div>
+      ${g.shown.length ? `<ul class="shown">${g.shown.map((r) => tool(r, now)).join('')}</ul>` : ''}
+    </li>`;
+}
+
+let last = null; // the state shown, drawn again when a toggle changes
+
+async function refreshState() {
+  last = await (await fetch('/api/state')).json();
+  draw(last);
+}
+
+function draw(s) {
+  const now = s.uptime_ms;
+  document.getElementById('uptime').textContent = `up ${Math.round(now / 1000)} s`;
+  const kinds = [...s.runs.map((r) => kind(r.status)), ...s.groups.map(groupKind)];
+  const count = (k) => kinds.filter((x) => x === k).length;
+  document.getElementById('summary').textContent = [
+    plural(kinds.length, 'tool', 'tools'),
+    count('fail') && `${count('fail')} failed`,
+    count('run') && `${count('run')} running`,
+    count('wait') && `${count('wait')} waiting`,
+  ].filter(Boolean).join(' · ');
+  // Other pages of this kernel: the same host, their own port.
+  document.getElementById('links').innerHTML = s.links.map((l) =>
+    `· <a href="${location.protocol}//${location.hostname}:${l.port}/">${esc(l.label)}</a>`).join(' ');
+  // Where each output box was scrolled (at the end: it follows the end).
+  const scroll = {};
+  for (const el of document.querySelectorAll('pre.output')) {
+    scroll[el.dataset.output] = el.scrollHeight - el.scrollTop - el.clientHeight < 4 ? 'end' : el.scrollTop;
+  }
+  // Only the tools that changed are drawn again: a click on one that
+  // didn't isn't lost to a redraw.
+  const items = [...s.runs.map((r) => tool(r, now)), ...s.groups.map((g) => group(g, now))];
+  const list = document.getElementById('tools');
+  if (list.children.length !== items.length) list.innerHTML = items.map(() => '<li></li>').join('');
+  items.forEach((html, i) => {
+    const el = list.children[i];
+    if (el.drawn !== html) {
+      el.outerHTML = html;
+      list.children[i].drawn = html;
+    }
+  });
+  for (const el of document.querySelectorAll('pre.output')) {
+    const at = scroll[el.dataset.output];
+    el.scrollTop = at === undefined || at === 'end' ? el.scrollHeight : at;
+  }
+}
+
+// A click on a toggle opens or closes what it names, from then on.
+document.addEventListener('click', (e) => {
+  const t = e.target.closest('.toggle');
+  if (!t) return;
+  chosen.set(t.dataset.key, t.dataset.open !== 'true');
+  if (last) draw(last);
+});
+
+refreshState().catch(() => {});
+setInterval(() => refreshState().catch(() => {}), 1000);
+</script>
+</body>
+</html>

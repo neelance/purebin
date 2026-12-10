@@ -1,6 +1,6 @@
 //! The file tree: a program (`bin/files`, from `user/`: Rust std, static)
 //! serving a page on [`PORT`] in a `Net` that browses the trees the harness
-//! shows it. The page (`files.html`) refreshes itself once a second.
+//! shows it. The page (`user/src/files.html`) refreshes itself once a second.
 //!
 //! ```ignore
 //! let tree = purebin_dashboard_files::serve(k, net);

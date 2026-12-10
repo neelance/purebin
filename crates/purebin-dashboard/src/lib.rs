@@ -18,14 +18,17 @@
 //! its own syscall table, like the file tree. It sees only what the harness
 //! hands it, as one file: `/state/state.json`, made by the kernel each time
 //! it's opened ([`purebin_posix::fs::Generated`]). Its page
-//! (`dashboard.html`, with a little JavaScript, no external assets) asks
+//! (`user/src/dashboard.html`, with a little JavaScript, no external assets) asks
 //! for that file as `/api/state` once a second. The HTTP server is the
 //! `user/` crate's library, which the file tree uses too.
 //!
-//! Each run is shown by its command line with its last execution
-//! ([`Run::last_execution`]), one that happened or one restored from the
-//! action cache: its state, what started it, its terminal output. Nothing
-//! else about it is asked for.
+//! The page is a list of tools. Each run is shown by a name the page takes
+//! from its command line (the script or package it runs), the command line,
+//! and its last execution ([`Run::last_execution`]), one that happened or
+//! one restored from the action cache: its state, what started it, its
+//! terminal output (unfolded while it runs or after it failed). Nothing
+//! else about it is asked for. A group shows its counts and a bar, and its
+//! runs executing or failed.
 //!
 //! Shortcuts: one response per connection (`Connection: close`), GET
 //! only, one request at a time. A link goes to the same host as the page
