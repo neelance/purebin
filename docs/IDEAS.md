@@ -129,6 +129,21 @@ Reference paths are relative to the upstream repositories:
   `true`, an `uname -m`) instead of a process.
 - **A refused exec as a STOP** (like an unimplemented syscall), so missing
   handler cases show while developing a harness.
+- **Processes owning their subsystem instances**, so the image pool
+  (`program.rs`: `Image`, its pool, `Subsystem::attached`/`released`,
+  `subsystem::setting_up`) goes. Two changes, both needed:
+  - Handlers take their instance from `Ctx` instead of capturing it
+    (`fds.read()`). The syscall table is then per program and the
+    16-byte trampoline goes. Sharing between processes (two bound to one
+    `Fds`) needs another way to be said; every harness's table changes.
+  - Instances are owned by their process and dropped with it, instead
+    of `&'static` (`register_subsystem`). Only this ends the pool, which
+    exists because a run-time process's setup leaked what it made.
+  - Rules out: a reused image carrying a previous process's state (its
+    working directory once). Do it if that recurs, or when something
+    else needs instances that can be freed; until then a test that runs
+    a reused image as a fresh one (as `run-limit` does for the working
+    directory) is the cheaper guard. Size: L.
 
 ## Outputs and runs
 
