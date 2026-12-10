@@ -79,20 +79,6 @@ function kind(status) {
 // A group's kind: failed if any run did, else running, waiting or ok.
 const groupKind = (g) => g.failed ? 'fail' : g.executing ? 'run' : g.waiting ? 'wait' : 'ok';
 
-// A short name from a command line: the script or package it runs, and
-// the subcommand of a package's generic entry point (`npm ci`).
-function title(r) {
-  const words = r.label.split(' ');
-  if (words[0] !== 'node') return r.tool;
-  const rest = words.slice(1).filter((w) => !w.startsWith('-'));
-  const script = rest[0] || 'node';
-  const file = script.split('/').pop().replace(/\.(ts|js|mjs|cjs)$/, '');
-  const pkg = script.match(/node_modules\/((@[^/]+\/)?[^/]+)\//);
-  if (!pkg || !['index', 'cli', 'main', 'bin', 'npm-cli'].includes(file)) return file;
-  const sub = rest[1] && /^[a-z][a-z-]*$/.test(rest[1]) ? ` ${rest[1]}` : '';
-  return pkg[1] + sub;
-}
-
 // The status, shorter: `exited 0 · from the cache`.
 const says = (status) => status.replace(/^exited \((\d+)\)/, 'exited $1').replace(', from the cache', ' · from the cache');
 
@@ -122,7 +108,7 @@ function tool(r, now) {
   facts.push(`<span class="toggle ${readsOpen ? 'open' : ''}" data-key="${esc(readsKey)}" data-open="${readsOpen}">${reads} paths read</span>`);
   return `
     <li class="tool ${k}">
-      <div class="head"><span class="dot"></span><span class="name">${esc(title(r))}</span>
+      <div class="head"><span class="dot"></span><span class="name">${esc(r.name)}</span>
         <span class="status">${esc(says(r.status))}</span></div>
       <code class="command" title="${esc(r.label)}">${esc(r.label)}</code>
       <div class="facts">${facts.join('')}</div>

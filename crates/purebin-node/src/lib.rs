@@ -29,6 +29,8 @@
 
 extern crate alloc;
 
+use alloc::format;
+use alloc::string::String;
 use alloc::vec::Vec;
 
 use purebin_fetch::download::Downloads;
@@ -132,6 +134,55 @@ impl Node {
         });
         tool.root(Tree::empty().dir("/root").dir("/tmp"))
             .env(&["HOME=/root", "PATH=/usr/bin"])
+            .names_runs(Node::script_name)
+    }
+
+    /// A name for a run of Node, from its arguments (`node`, Node's
+    /// options, the script, its arguments): the script's file name
+    /// (`patch-typings` for `src/tools/patch-typings.ts`), or for a
+    /// package's generic entry point (`index`, `cli`, `main`,
+    /// `bin`, `<package>-cli`) the package and the subcommand after it (`npm ci`,
+    /// `wrangler types`); `node` for code given with `-e`. What [`node_tool`](Self::node_tool)s name their
+    /// runs by, unless the harness names them ([`Tool::named`]).
+    pub fn script_name(argv: &[String]) -> String {
+        let mut args = argv.iter().skip(1).peekable();
+        while let Some(option) = args.next_if(|a| a.starts_with('-')) {
+            if ["-e", "--eval", "-p", "--print"].contains(&option.as_str()) {
+                return String::from("node");
+            }
+        }
+        let Some(script) = args.next() else {
+            return String::from("node");
+        };
+        let file = script.rsplit('/').next().unwrap_or(script);
+        let file = [".ts", ".mjs", ".cjs", ".js"]
+            .iter()
+            .find_map(|ext| file.strip_suffix(ext))
+            .unwrap_or(file);
+        let package = script.rsplit_once("node_modules/").map(|(_, path)| {
+            let mut parts = path.splitn(3, '/');
+            let first = parts.next().unwrap_or(path);
+            match parts.next() {
+                Some(second) if first.starts_with('@') => &path[..first.len() + 1 + second.len()],
+                _ => first,
+            }
+        });
+        let generic = |package: &str| {
+            ["index", "cli", "main", "bin"].contains(&file)
+                || file.strip_suffix("-cli") == Some(package.rsplit('/').next().unwrap_or(package))
+        };
+        match package {
+            Some(package) if generic(package) => match args.next() {
+                Some(sub)
+                    if sub.starts_with(|c: char| c.is_ascii_lowercase())
+                        && sub.chars().all(|c| c.is_ascii_lowercase() || c == '-') =>
+                {
+                    format!("{package} {sub}")
+                }
+                _ => String::from(package),
+            },
+            _ => String::from(file),
+        }
     }
 
     /// Where Node's binary is in a tool's files: its store path. A child

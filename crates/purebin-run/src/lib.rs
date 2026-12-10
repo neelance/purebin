@@ -416,9 +416,11 @@ impl Run {
             .collect()
     }
 
-    /// Its tool's binary's file name.
-    pub fn tool_name(&self) -> &'static str {
-        self.tool.name
+    /// What reports and the dashboard call it: its tool's name
+    /// ([`Tool::named`], [`Tool::names_runs`]), by default the binary's
+    /// file name.
+    pub fn name(&self) -> String {
+        self.tool.run_name(&self.key.argv)
     }
 
     /// An evaluation uses it.
@@ -434,8 +436,8 @@ impl Run {
     pub fn lost(&self) -> bool {
         if matches!(*self.state.borrow(), State::Ended(..)) {
             purebin_machine::klog!(
-                "tool {}: `{}`'s output lost a file: deciding again",
-                self.tool.name,
+                "{}: `{}`'s output lost a file: deciding again",
+                self.name(),
                 self.label()
             );
             *self.state.borrow_mut() = State::Asking;
@@ -503,8 +505,8 @@ impl Run {
                 Err(Some(key)) => return Err(Some(key)),
                 Err(None) if i.var().lost() => {
                     purebin_machine::klog!(
-                        "tool {}: an input of `{}` can't be had: made again",
-                        self.tool.name,
+                        "{}: an input of `{}` can't be had: made again",
+                        self.name(),
                         self.label()
                     );
                     return Err(None);
@@ -563,7 +565,7 @@ impl Run {
         };
         let mut started = None;
         let mut start = || {
-            purebin_machine::klog!("tool {}: running `{label}`", self.tool.name);
+            purebin_machine::klog!("{}: running `{label}`", self.name());
             self.started_ms.set(now_ms());
             let me = *self.me.get().expect("a run knows itself");
             *self.started_with.borrow_mut() = self.hashes();
@@ -602,10 +604,7 @@ impl Run {
                 return;
             }
             Answer::Wait(flight) => {
-                purebin_machine::klog!(
-                    "tool {}: `{label}` is in flight: waiting for it",
-                    self.tool.name
-                );
+                purebin_machine::klog!("{}: `{label}` is in flight: waiting for it", self.name());
                 State::Waiting(flight)
             }
             Answer::Asking(lookup) => State::Waiting(lookup),
@@ -615,8 +614,8 @@ impl Run {
             }
             Answer::Miss => {
                 purebin_machine::klog!(
-                    "tool {}: `{label}` must execute: fetching its inputs",
-                    self.tool.name
+                    "{}: `{label}` must execute: fetching its inputs",
+                    self.name()
                 );
                 State::Fetching
             }
@@ -692,8 +691,8 @@ impl Node for Run {
                 return Step::Waits;
             };
             purebin_machine::klog!(
-                "tool {}: {} changed: cancelling `{}`",
-                self.tool.name,
+                "{}: {} changed: cancelling `{}`",
+                self.name(),
                 str::from_utf8(&path).unwrap_or("?"),
                 self.label()
             );
@@ -719,11 +718,7 @@ impl Node for Run {
             return self.moved();
         }
         if self.retry_due() {
-            purebin_machine::klog!(
-                "tool {}: retrying `{}` (aborted)",
-                self.tool.name,
-                self.label()
-            );
+            purebin_machine::klog!("{}: retrying `{}` (aborted)", self.name(), self.label());
             self.ask();
             return self.moved();
         }
@@ -829,7 +824,7 @@ impl Node for RunOutput {
             report(format_args!(
                 "`{}` ({}) failed (exit {status})",
                 self.0.label(),
-                self.0.tool.name
+                self.0.name()
             ));
         }
     }

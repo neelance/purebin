@@ -22,8 +22,9 @@
 //! for that file as `/api/state` once a second. The HTTP server is the
 //! `user/` crate's library, which the file tree uses too.
 //!
-//! The page is a list of tools. Each run is shown by a name the page takes
-//! from its command line (the script or package it runs), the command line,
+//! The page is a list of tools. Each run is shown by its name
+//! ([`Run::name`]: the tool's, or one per run such as Node's script), the
+//! command line,
 //! and its last execution ([`Run::last_execution`]), one that happened or
 //! one restored from the action cache: its state, what started it, its
 //! terminal output (unfolded while it runs or after it failed). Nothing
@@ -220,7 +221,7 @@ fn view(r: &Run) -> RunView {
     let reads_total = reads.len();
     reads.truncate(READS_SHOWN);
     RunView {
-        tool: r.tool_name(),
+        name: r.name(),
         label: r.label(),
         status,
         executions: r.executions(),
@@ -268,7 +269,8 @@ struct Link {
 
 #[derive(Serialize)]
 struct RunView {
-    tool: &'static str,
+    /// What it's called ([`Run::name`]).
+    name: String,
     /// Its arguments, as a command line: what tells a tool's runs apart.
     label: String,
     /// `running`, `waiting`, `exited (code)` or `aborted: why (retried)`,

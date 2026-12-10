@@ -83,8 +83,11 @@ impl Var for Slot {
 /// where each execution gets its inputs (see the [crate docs](crate)).
 /// Lives for the rest of the boot.
 pub struct Tool {
-    /// Its binary's file name: what reports call it.
+    /// Its binary's file name: its runs' `argv[0]`, and what reports call
+    /// it unless it's [`named`](Self::named).
     pub(super) name: &'static str,
+    /// What reports and the dashboard call its runs.
+    naming: Cell<Naming>,
     /// Its binary's path in an execution's view.
     pub(super) path: &'static str,
     /// Its position among the kernel's tools (the first made is 0): what
@@ -119,6 +122,14 @@ pub struct Tool {
     snapshots: Cell<(u32, u32)>,
     /// Its runs by arguments and input ids, each made when first asked for.
     runs: RefCell<BTreeMap<(Vec<String>, Vec<usize>), &'static Run>>,
+}
+
+/// How a tool's runs are named ([`Tool::named`], [`Tool::names_runs`]).
+#[derive(Clone, Copy)]
+enum Naming {
+    Binary,
+    Fixed(&'static str),
+    ByArgs(fn(&[String]) -> String),
 }
 
 impl Tool {
@@ -167,6 +178,7 @@ impl Tool {
             points,
             root: Cell::new(None),
             own: RefCell::default(),
+            naming: Cell::new(Naming::Binary),
             identity: Cell::new(None),
             stdout_to: Cell::new(None),
             read_only: RefCell::default(),
@@ -311,6 +323,39 @@ impl Tool {
         self
     }
 
+    /// What reports and the dashboard call its runs, instead of its
+    /// binary's file name (`node`): `cspell`. Not part of its runs' keys.
+    pub fn named(&'static self, name: &'static str) -> &'static Tool {
+        self.naming.set(Naming::Fixed(name));
+        self
+    }
+
+    /// Names each of its runs from its arguments (`argv`, the binary's
+    /// name first), for a tool whose runs do different things: Node's
+    /// name the script they run (`purebin_node::Node::script_name`). Not
+    /// part of their keys.
+    pub fn names_runs(&'static self, name: fn(&[String]) -> String) -> &'static Tool {
+        self.naming.set(Naming::ByArgs(name));
+        self
+    }
+
+    /// What reports call it: its [`named`](Self::named) name, else its
+    /// binary's file name.
+    pub fn shown_name(&self) -> &'static str {
+        match self.naming.get() {
+            Naming::Fixed(name) => name,
+            Naming::Binary | Naming::ByArgs(_) => self.name,
+        }
+    }
+
+    /// What reports call its run with arguments `argv`.
+    pub(super) fn run_name(&self, argv: &[String]) -> String {
+        match self.naming.get() {
+            Naming::ByArgs(name) => name(argv),
+            Naming::Binary | Naming::Fixed(_) => String::from(self.shown_name()),
+        }
+    }
+
     /// Its input at mount point `at` is mounted read-only (writes fail
     /// with `EROFS`, as on a read-only mount: [`Files::mount_read_only`]).
     /// At setup.
@@ -432,7 +477,7 @@ impl Tool {
                     _ => unreachable!("not stopped yet, or no execution"),
                 };
                 process.thaw();
-                purebin_machine::klog!("tool {}: no snapshot: {why}", self.name);
+                purebin_machine::klog!("tool {}: no snapshot: {why}", self.shown_name());
                 *self.refused.borrow_mut() = Some(why);
                 return;
             }
@@ -798,8 +843,8 @@ impl Worker {
         let terminal = run.last.borrow().terminal.clone();
         let ms = crate::now_ms() - run.started_ms.get();
         purebin_machine::klog!(
-            "tool {}: `{label}` ended ({ended:?}) after {}.{} s",
-            self.tool.name,
+            "{}: `{label}` ended ({ended:?}) after {}.{} s",
+            run.name(),
             ms / 1000,
             ms % 1000 / 100
         );
@@ -807,7 +852,7 @@ impl Worker {
             Ended::Exited(status) => (status, ExecutionState::Exited(status)),
             Ended::Killed(signal) => (128 + signal, ExecutionState::Exited(128 + signal)),
             Ended::Aborted(why) => {
-                purebin_machine::klog!("tool {}: `{label}` aborted: {why}", self.tool.name);
+                purebin_machine::klog!("{}: `{label}` aborted: {why}", run.name());
                 (EXIT_ABORTED, ExecutionState::Aborted(why))
             }
         };
@@ -816,8 +861,8 @@ impl Worker {
         let output = if let Ended::Exited(_) = ended {
             for path in self.files.deleted_inputs() {
                 purebin_machine::klog!(
-                    "tool {}: `{label}` deleted {path}: not in its output",
-                    self.tool.name
+                    "{}: `{label}` deleted {path}: not in its output",
+                    run.name()
                 );
             }
             self.files.output_tree()
@@ -825,11 +870,7 @@ impl Worker {
             Tree::empty()
         };
         if let Err(e) = engine().store(&run.key, ended, &output, &self.reads, &terminal) {
-            purebin_machine::klog!(
-                "tool {}: storing `{label}` failed: errno {}",
-                self.tool.name,
-                e.0
-            );
+            purebin_machine::klog!("{}: storing `{label}` failed: errno {}", run.name(), e.0);
         }
         process.release_when_idle();
         run.last.borrow_mut().state = state;
@@ -883,7 +924,7 @@ impl Worker {
         ) {
             purebin_machine::klog!(
                 "tool {}: ending a cancelled execution's claim failed: errno {}",
-                self.tool.name,
+                self.tool.shown_name(),
                 e.0
             );
         }
