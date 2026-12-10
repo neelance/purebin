@@ -8,3 +8,65 @@ xtask = "run --quiet --package xtask --"
 # joined with any config above, such as a worktree's enclosing checkout.)
 [target.aarch64-unknown-none-softfloat]
 rustflags = ['--cfg', 'sha2_backend="soft"']
+
+# The build profiles are here, not in the workspace's Cargo.toml: Cargo
+# reads a manifest's only at the root of the workspace it builds, and a
+# kernel elsewhere (`cargo xtask run ../project/harness`) is a workspace of
+# its own. xtask builds every kernel from this directory, so these apply
+# to all of them.
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+
+# The network path's crates are optimized in debug builds too: without it
+# smoltcp, virtio-net and the bridge to programs' sockets hold a debug
+# kernel's network to a third of release's, which every kernel that
+# fetches pays.
+[profile.dev.package.smoltcp]
+opt-level = 3
+
+[profile.dev.package.virtio-drivers]
+opt-level = 3
+
+[profile.dev.package.purebin-net]
+opt-level = 3
+
+# The kernel's core (syscalls, memory, descriptors, files) at level 1:
+# nearly level 3's speed (a debug suite ~30% faster, large transfers
+# twice as fast) while keeping more for debugging (less inlining, more
+# variables kept); overflow checks and debug assertions stay on.
+[profile.dev.package.purebin-machine]
+opt-level = 1
+
+[profile.dev.package.purebin-posix]
+opt-level = 1
+
+[profile.dev.package.purebin-run]
+opt-level = 1
+
+# The frame allocator's segment tree (`mmu`): searched on every page.
+[profile.dev.package.bitmap-allocator]
+opt-level = 3
+
+[profile.dev.package.bit_field]
+opt-level = 3
+
+[profile.dev.package.prost]
+opt-level = 3
+
+# xtask hashes host directories (`host_tree.rs`): gigabytes on a first
+# boot, a hundred thousand files' metadata on every boot.
+[profile.dev.package.xtask]
+opt-level = 3
+
+[profile.dev.package.sha2]
+opt-level = 3
+
+# The idle duty's decisions run at every pass of the idle core. Unoptimized,
+# devserver's transfer from the action cache took ~0.25 s longer (debug,
+# 2.20 s against 1.88 s; release showed no difference), though they're a
+# few thousand calls of small functions: why isn't known.
+[profile.dev.package.purebin-duty]
+opt-level = 3
