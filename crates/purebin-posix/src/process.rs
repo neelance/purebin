@@ -7,7 +7,8 @@ use purebin_machine::syscall::Errno;
 use purebin_machine::{Process, clock, handler, mmu, process, thread};
 
 use crate::fd::Fds;
-use crate::{console, fd, mem, signal};
+use crate::poll::Poll;
+use crate::{console, fd, mem, random, signal, time};
 
 /// Registers on `p` what a static musl program does to start and exit,
 /// whatever else it does: `set_tid_address`, `sched_getaffinity` (one
@@ -42,11 +43,40 @@ pub(crate) fn start(p: &Process) {
 /// nothing, so every page stays accessible. None reaches beyond the
 /// process.
 pub fn rust_std(p: &Process, fds: &'static Fds) {
+    rust_start(p, fds);
+    purebin_machine::syscalls!(p, {
+        PPOLL          => console::ppoll_none_ready,
+    });
+}
+
+/// [`rust_std`] for a program on tokio's reactor (an async server): its
+/// `ppoll` waits, and the reactor's eventfd and epoll are there, on
+/// `fds`, in the returned [`Poll`]; random keys for its hash maps
+/// (nothing secret: the same bytes at each boot, apart from the other
+/// programs': [`random::getrandom_apart`]), its thread's id and the
+/// clock.
+pub fn rust_tokio(p: &Process, fds: &'static Fds) -> &'static Poll {
+    rust_start(p, fds);
+    let poll = Poll::new(fds);
+    purebin_machine::syscalls!(p, {
+        PPOLL          => poll.ppoll(),
+        EVENTFD2       => poll.eventfd2(),
+        EPOLL_CREATE1  => poll.epoll_create1(),
+        EPOLL_CTL      => poll.epoll_ctl(),
+        EPOLL_PWAIT    => poll.epoll_pwait(),
+        GETRANDOM      => random::getrandom_apart,
+        GETTID         => crate::thread::gettid,
+        CLOCK_GETTIME  => time::clock_gettime,
+    });
+    poll
+}
+
+/// [`rust_std`] without `ppoll`.
+fn rust_start(p: &Process, fds: &'static Fds) {
     startup(p);
     mem::heap(p);
     fd::io(p, fds);
     purebin_machine::syscalls!(p, {
-        PPOLL          => console::ppoll_none_ready,
         RT_SIGACTION   => signal::rt_sigaction_ignore,
         RT_SIGPROCMASK => signal::rt_sigprocmask_ignore,
         SIGALTSTACK    => signal::sigaltstack_ignore,

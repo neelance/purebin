@@ -36,5 +36,5 @@ server: listening on port 8080
 fetch: HTTP/1.1 200 OK: Hi there, world! (3 is odd: true)
    [npm ran 4x, 3 cache hits, 5 published, last exit 1 from the cache; server ran 8x; fetch ran 6x]
 -- the file tree's view of /node_modules/is-odd
-fetch: HTTP/1.1 200 OK: {"path":"/node_modules/is-odd","kind":"dir","entries":[{"name":"LICENSE","kind":"file","size":1091},{"name":"README.md","kind":"file","size":3495},{"name":"index.js","kind":"file","size":543},{"name":"package.json","kind":"file","size":1381}]}
+fetch: HTTP/1.0 200 OK: {"path":"/node_modules/is-odd","kind":"dir","entries":[{"name":"LICENSE","kind":"file","size":1091},{"name":"README.md","kind":"file","size":3495},{"name":"index.js","kind":"file","size":543},{"name":"package.json","kind":"file","size":1381}]}
 -- done

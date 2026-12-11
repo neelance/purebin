@@ -34,9 +34,11 @@
 //! it is asked for. A group shows its counts and a bar, and its runs
 //! executing or failed.
 //!
-//! Shortcuts: one response per connection (`Connection: close`), GET
-//! only, one request at a time. A link goes to the same host as the page
-//! at the linked port (the kernel's own address).
+//! The server is hyper on one thread (`user/src/lib.rs`, shared with
+//! `purebin-dashboard-files`): connections kept open and answered side by
+//! side, so one a browser opened ahead of time and left idle holds up no
+//! other. Shortcut: GET (and HEAD) only. A link goes to the same host as
+//! the page at the linked port (the kernel's own address).
 
 #![no_std]
 
@@ -100,9 +102,9 @@ pub fn serve(k: &mut Kernel, net: &'static Net) -> &'static Dashboard {
     let files = Files::new(fds, Tree::empty());
     files.mount("/state", state);
     Sockets::new(net, fds).register(p);
-    process::rust_std(p, fds);
+    process::rust_tokio(p, fds); // hyper's server
     purebin_machine::syscalls!(p, {
-        // Connections are closed after each response; a panic message goes
+        // Sockets' flags (tokio's are non-blocking); a panic message goes
         // to stderr.
         FCNTL          => fds.fcntl(),
 

@@ -4,8 +4,8 @@
 //! a file's text up to 64 KiB, or a link's target).
 //!
 //! What it can see is what the kernel mounts under `/srv` (read-only);
-//! the port comes as its only argument. One request per connection
-//! (`Connection: close`), GET only, one at a time (`http`).
+//! the port comes as its only argument. GET only (`http`, the dashboard's
+//! server).
 
 use std::fs;
 use std::io::Read;

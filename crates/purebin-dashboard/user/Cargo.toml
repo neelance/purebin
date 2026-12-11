@@ -12,5 +12,12 @@ edition = "2024"
 name = "http"
 path = "src/lib.rs"
 
+[dependencies]
+# The server: HTTP/1.1 on tokio's reactor, on one thread.
+http-body-util = "0.1"
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+tokio = { version = "1", features = ["rt", "net"] }
+
 [profile.release]
 opt-level = "s"

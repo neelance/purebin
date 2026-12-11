@@ -141,5 +141,6 @@
     r!(nr::GETTIMEOFDAY, purebin_posix::time::gettimeofday_host, "the host's real time (as clock_gettime_host); time zone UTC"),
     r!(nr::CLOCK_GETRES, purebin_posix::time::clock_getres, "one hardware counter tick, for every clock"),
     r!(nr::GETRANDOM, purebin_posix::random::getrandom_deterministic, "same bytes every run"),
+    r!(nr::GETRANDOM, purebin_posix::random::getrandom_apart, "same bytes every run, apart from the other programs' (a helper's)"),
     b!(nr::GETRANDOM, entropy.getrandom(), purebin_posix::random::Entropy, ENTROPY, "real randomness from the host (virtio-rng)"),
 ]

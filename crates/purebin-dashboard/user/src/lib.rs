@@ -1,10 +1,19 @@
 //! What the dashboard's programs share (the dashboard and
-//! `purebin-dashboard-files`): a tiny HTTP server (GET only, one
-//! request per connection, `Connection: close`, one at a time) and JSON
+//! `purebin-dashboard-files`): an HTTP server (GET and HEAD, hyper on
+//! one thread, connections kept open and answered side by side) and JSON
 //! strings.
 
-use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::convert::Infallible;
+use std::sync::Arc;
+
+use http_body_util::Full;
+use hyper::body::{Bytes, Incoming};
+use hyper::header::{CACHE_CONTROL, CONTENT_TYPE};
+use hyper::server::conn::http1;
+use hyper::service::service_fn;
+use hyper::{Method, Request, StatusCode};
+use hyper_util::rt::TokioIo;
+use tokio::net::TcpListener;
 
 /// A response: status line (`"200 OK"`), content type, body.
 pub type Response = (&'static str, &'static str, Vec<u8>);
@@ -14,38 +23,43 @@ pub fn port_arg() -> u16 {
     std::env::args().nth(1).and_then(|p| p.parse().ok()).expect("usage: <program> <port>")
 }
 
-/// Answers GET requests on `port` (all addresses) with `respond(path,
-/// query)`, forever.
-pub fn serve(port: u16, respond: impl Fn(&str, &str) -> Response) -> ! {
-    let listener = TcpListener::bind(("0.0.0.0", port)).expect("bind");
-    loop {
-        if let Ok((conn, _)) = listener.accept() {
-            let _ = answer(conn, &respond);
+/// Answers GET (and HEAD) requests on `port` (all addresses) with
+/// `respond(path, query)`, forever. Each connection is a task of its own,
+/// so one that sends nothing (a browser opens some ahead of time) holds up
+/// no other.
+pub fn serve(port: u16, respond: impl Fn(&str, &str) -> Response + Send + Sync + 'static) -> ! {
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_io().build().expect("runtime");
+    let respond = Arc::new(respond);
+    runtime.block_on(async move {
+        let listener = TcpListener::bind(("0.0.0.0", port)).await.expect("bind");
+        loop {
+            let Ok((conn, _)) = listener.accept().await else { continue };
+            let respond = respond.clone();
+            tokio::spawn(async move {
+                let service = service_fn(move |req: Request<Incoming>| {
+                    let answer = answer(&req, &*respond);
+                    async move { Ok::<_, Infallible>(answer) }
+                });
+                // A connection's errors (gone, not HTTP) end it alone.
+                let _ = http1::Builder::new().serve_connection(TokioIo::new(conn), service).await;
+            });
         }
-    }
+    })
 }
 
-fn answer(mut conn: TcpStream, respond: &impl Fn(&str, &str) -> Response) -> std::io::Result<()> {
-    let mut request = Vec::new();
-    let mut buf = [0u8; 4096];
-    while !request.windows(4).any(|w| w == b"\r\n\r\n") {
-        let n = conn.read(&mut buf)?;
-        if n == 0 || request.len() > 16 << 10 {
-            return Ok(()); // gone, or not HTTP
-        }
-        request.extend_from_slice(&buf[..n]);
-    }
-    let line = String::from_utf8_lossy(request.split(|&b| b == b'\r').next().unwrap_or(b""));
-    let mut parts = line.split(' ');
-    let (method, target) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
-    let (path, query) = target.split_once('?').unwrap_or((target, ""));
-    let (status, kind, body) = if method == "GET" { respond(path, query) } else { ("405 Method Not Allowed", "text/plain", b"GET only\n".to_vec()) };
-    let head = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
-        body.len()
-    );
-    conn.write_all(head.as_bytes())?;
-    conn.write_all(&body)
+fn answer(req: &Request<Incoming>, respond: &impl Fn(&str, &str) -> Response) -> hyper::Response<Full<Bytes>> {
+    let (status, kind, body) = match *req.method() {
+        // hyper leaves out a HEAD response's body.
+        Method::GET | Method::HEAD => respond(req.uri().path(), req.uri().query().unwrap_or("")),
+        _ => ("405 Method Not Allowed", "text/plain", b"GET only\n".to_vec()),
+    };
+    let code = status.split(' ').next().and_then(|c| c.parse().ok()).and_then(|c| StatusCode::from_u16(c).ok());
+    hyper::Response::builder()
+        .status(code.unwrap_or(StatusCode::INTERNAL_SERVER_ERROR))
+        .header(CONTENT_TYPE, kind)
+        .header(CACHE_CONTROL, "no-store")
+        .body(Full::new(Bytes::from(body)))
+        .expect("response")
 }
 
 /// 404, as text.

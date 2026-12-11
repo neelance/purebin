@@ -15,21 +15,28 @@ use purebin_machine::{Errno, handler, virtio};
 
 static STATE: AtomicU64 = AtomicU64::new(0x9e37_79b9_7f4a_7c15);
 
-fn next() -> u64 {
+/// The stream of [`getrandom_apart`].
+static APART: AtomicU64 = AtomicU64::new(0x6a09_e667_f3bc_c908);
+
+fn next(state: &AtomicU64) -> u64 {
     // xorshift64*
-    let mut x = STATE.load(Ordering::Relaxed);
+    let mut x = state.load(Ordering::Relaxed);
     x ^= x >> 12;
     x ^= x << 25;
     x ^= x >> 27;
-    STATE.store(x, Ordering::Relaxed);
+    state.store(x, Ordering::Relaxed);
     x.wrapping_mul(0x2545_f491_4f6c_dd1d)
 }
 
 /// Fills `out` with the deterministic pseudo-random bytes, which
 /// `getrandom_deterministic` and `/dev/urandom` give.
 pub(crate) fn fill_deterministic(out: &mut [u8]) {
+    fill(&STATE, out);
+}
+
+fn fill(state: &AtomicU64, out: &mut [u8]) {
     for chunk in out.chunks_mut(8) {
-        let r = next().to_le_bytes();
+        let r = next(state).to_le_bytes();
         chunk.copy_from_slice(&r[..chunk.len()]);
     }
 }
@@ -39,6 +46,19 @@ handler! {
     pub fn getrandom_deterministic(ctx, buf: UserPtr<u8>, len: usize) -> SysResult {
         Ok(buf.fill_from(ctx, len, |_, out| {
             fill_deterministic(out);
+            Ok(out.len())
+        })? as u64)
+    }
+}
+
+handler! {
+    /// `getrandom(buf, len, flags)`: like [`getrandom_deterministic`], from
+    /// a stream of its own, for the kernel's helper programs (the
+    /// dashboard's): what they draw doesn't change the bytes the programs
+    /// under test get, so those stay the same whatever helpers run.
+    pub fn getrandom_apart(ctx, buf: UserPtr<u8>, len: usize) -> SysResult {
+        Ok(buf.fill_from(ctx, len, |_, out| {
+            fill(&APART, out);
             Ok(out.len())
         })? as u64)
     }

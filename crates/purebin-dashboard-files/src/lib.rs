@@ -54,9 +54,9 @@ pub fn serve(k: &mut Kernel, net: &'static Net) -> &'static FileTree {
     let fds = Fds::new(p);
     let files = Files::new(fds, Tree::empty().dir("/srv"));
     Sockets::new(net, fds).register(p);
-    process::rust_std(p, fds);
+    process::rust_tokio(p, fds); // hyper's server
     purebin_machine::syscalls!(p, {
-        // Connections are closed after each response; a panic message goes
+        // Sockets' flags (tokio's are non-blocking); a panic message goes
         // to stderr.
         FCNTL          => fds.fcntl(),
 

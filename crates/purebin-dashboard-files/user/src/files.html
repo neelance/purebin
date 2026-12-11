@@ -77,8 +77,9 @@ async function refreshFiles() {
 }
 
 // Refreshes itself, so what the kernel's programs write shows up: one
-// request at a time (the kernel serves one at a time), the next a second
-// after the last answered, or at once when another path is chosen.
+// request at a time (they wouldn't pile up when the kernel is busy), the
+// next a second after the last answered, or at once when another path is
+// chosen.
 let wake = () => {};
 window.addEventListener('hashchange', () => wake());
 (async () => {

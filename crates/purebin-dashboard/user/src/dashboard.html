@@ -184,8 +184,8 @@ document.addEventListener('click', (e) => {
   if (last) draw(last);
 });
 
-// One request at a time: the next a second after the last answered (the
-// kernel serves one at a time, and slowly when it's busy).
+// One request at a time: the next a second after the last answered (they
+// wouldn't pile up when the kernel is busy and answers slowly).
 (async () => {
   for (;;) {
     await refreshState().catch(() => {});
