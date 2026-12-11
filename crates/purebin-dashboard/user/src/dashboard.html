@@ -77,7 +77,7 @@ function kind(status) {
 }
 
 // A group's kind: failed if any run did, else running, waiting or ok.
-const groupKind = (g) => g.failed ? 'fail' : g.executing ? 'run' : g.waiting || g.behind ? 'wait' : 'ok';
+const groupKind = (g) => g.failed ? 'fail' : g.executing ? 'run' : g.waiting || g.behind || !g.ready ? 'wait' : 'ok';
 
 // The status in words: `done`, `exited with code 1`.
 const says = (status) => status.replace(/^exited \(0\)/, 'done').replace(/^exited \((\d+)\)/, 'exited with code $1');
@@ -149,7 +149,7 @@ function group(g, now) {
   return `
     <li class="tool ${groupKind(g)}">
       <div class="head"><span class="dot"></span><span class="name">${esc(g.name)}</span>
-        <span class="status">${counts.length ? counts.join(', ') : 'done'}</span></div>
+        <span class="status">${counts.length ? counts.join(', ') : g.input_failed ? 'input failed' : g.ready ? 'done' : 'waiting'}</span></div>
       <div class="facts">${fold}<span>${done} done</span></div>
       ${done === g.runs ? '' : `<div class="bar">
         <span style="width:${pct(done)}%;background:var(--ok)"></span>

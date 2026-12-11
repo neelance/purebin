@@ -206,6 +206,8 @@ impl Dashboard {
             waiting: 0,
             failed: 0,
             behind: 0,
+            ready: step.ready(),
+            input_failed: !step.ready() && step.failed(),
             parts: Vec::new(),
         };
         for &part in parts {
@@ -400,6 +402,11 @@ struct GroupView {
     failed: usize,
     /// Behind a failure: an input failed.
     behind: usize,
+    /// The step has its result. A map without its input has no runs yet,
+    /// so the counts alone can't say it's waiting.
+    ready: bool,
+    /// Not ready, behind a failure (an input of the step failed).
+    input_failed: bool,
     /// Its parts in order: all of them, else those executing or failed.
     parts: Vec<Entry>,
 }
