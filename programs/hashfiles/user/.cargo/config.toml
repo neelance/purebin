@@ -3,3 +3,9 @@ target = "aarch64-unknown-linux-musl"
 
 [target.aarch64-unknown-linux-musl]
 linker = "rust-lld"
+
+# Cargo reads purebin's .cargo/config.toml above this one too, whose
+# profiles are the kernels' (they abort on a panic): a Linux program
+# unwinds.
+[profile.release]
+panic = "unwind"
