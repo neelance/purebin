@@ -1,5 +1,7 @@
 # purebin
 
+**Every binary a pure function.**
+
 Tiny per-program kernels (Rust, AArch64, QEMU `virt`) that each run one
 Linux binary: static, or dynamically linked with its libraries as files.
 You don't implement Linux; you implement exactly the syscalls this binary
