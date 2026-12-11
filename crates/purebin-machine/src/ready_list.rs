@@ -97,7 +97,7 @@
     b!(nr::WAITID, procs.waitid(), purebin_posix::spawn::Processes, PROCS, "P_PID/P_ALL, WEXITED (WNOHANG, WNOWAIT); infop: SIGCHLD, how it ended, pid"),
     b!(nr::KILL, procs.kill(), purebin_posix::spawn::Processes, PROCS, "ends a child (any signal: none is delivered); 0 asks; others UNSUPPORTED"),
     b!(nr::GETPPID, procs.getppid(), purebin_posix::spawn::Processes, PROCS, "the parent's pid; 0 at boot"),
-    r!(nr::CLONE3, purebin_posix::thread::clone3, "like clone (threads only), arguments in struct clone_args; glibc 2.34+ pthread_create"),
+    r!(nr::CLONE3, purebin_posix::thread::clone3, "like clone (threads only; else ENOSYS, so glibc uses clone), arguments in struct clone_args; glibc 2.34+ pthread_create"),
     r!(nr::FUTEX, purebin_posix::thread::futex, "WAIT, WAIT_BITSET, WAKE, WAKE_BITSET, REQUEUE, CMP_REQUEUE; others UNSUPPORTED"),
     r!(nr::SET_ROBUST_LIST, purebin_posix::thread::set_robust_list, "checks the length; the list is never walked (no robust mutexes held at thread exit)"),
     r!(nr::RSEQ, purebin_posix::unavailable, "ENOSYS: no restartable sequences (glibc works without)"),

@@ -57,7 +57,10 @@ unsafe impl purebin_machine::Plain for CloneArgs {}
 
 handler! {
     /// `clone3(args, size)`: [`clone`] with its arguments in a struct, which
-    /// glibc 2.34+ uses for `pthread_create`. Threads only, as for `clone`.
+    /// glibc 2.34+ uses for `pthread_create`. Threads only: anything else
+    /// (glibc's `posix_spawn`, a vfork) is `ENOSYS`, so glibc makes that
+    /// call with `clone` instead, which a kernel with child processes
+    /// serves (`purebin_posix::spawn::Processes`).
     /// The new thread's stack pointer is `stack + stack_size`. `set_tid`
     /// and `cgroup`, past the first 64 bytes, are UNSUPPORTED if given. The
     /// exit signal is ignored.
@@ -67,6 +70,9 @@ handler! {
             return Err(Errno::EINVAL);
         }
         let a = args.read(ctx)?;
+        if a.flags & CLONE_THREAD == 0 {
+            return Err(Errno::ENOSYS);
+        }
         // Fields after the first version (set_tid, set_tid_size, cgroup) must be zero.
         let extra = UserPtr::<u8>::new(args.addr() + CLONE_ARGS_SIZE_VER0 as u64).to_vec(ctx, size - CLONE_ARGS_SIZE_VER0)?;
         if extra.iter().any(|&b| b != 0) {
