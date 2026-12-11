@@ -2,6 +2,7 @@
 name = "purebin-machine"
 version = "0.1.0"
 edition = "2024"
+license.workspace = true
 
 [dependencies]
 purebin-duty = { path = "../purebin-duty" }

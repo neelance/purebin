@@ -2,6 +2,7 @@
 name = "purebin-cache"
 version = "0.1.0"
 edition = "2024"
+license.workspace = true
 description = "The action cache: runs' results reused when what they read is the same"
 
 [dependencies]

@@ -2,6 +2,7 @@
 name = "purebin-git"
 version = "0.1.0"
 edition = "2024"
+license.workspace = true
 description = "A git repository's tree at a commit, branch or tag"
 
 [dependencies]

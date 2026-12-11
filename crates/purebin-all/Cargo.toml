@@ -2,6 +2,7 @@
 name = "purebin-all"
 version = "0.1.0"
 edition = "2024"
+license.workspace = true
 description = "Every purebin crate, and a compile-time check of the ready-made handler list"
 
 [dependencies]

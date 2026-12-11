@@ -2,6 +2,7 @@
 name = "purebin-dashboard"
 version = "0.1.0"
 edition = "2024"
+license.workspace = true
 description = "The dashboard program: re-runs, terminal output, links"
 
 [dependencies]

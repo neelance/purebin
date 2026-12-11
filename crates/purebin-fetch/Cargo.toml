@@ -2,6 +2,7 @@
 name = "purebin-fetch"
 version = "0.1.0"
 edition = "2024"
+license.workspace = true
 description = "Downloads pinned by hash, and store paths from Nix binary caches"
 
 [dependencies]

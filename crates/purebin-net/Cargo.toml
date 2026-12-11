@@ -2,6 +2,7 @@
 name = "purebin-net"
 version = "0.1.0"
 edition = "2024"
+license.workspace = true
 description = "TCP between programs, and ports and destinations on the host"
 
 [dependencies]

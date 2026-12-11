@@ -8,6 +8,11 @@ exclude = ["programs/.cargo"]
 # programs/ in programs/.cargo/config.toml); usually go through `cargo xtask`.
 default-members = ["xtask"]
 
+# Every crate under crates/ and xtask take it (`license.workspace = true`):
+# LICENSE-MIT and LICENSE-APACHE, at the user's choice.
+[workspace.package]
+license = "MIT OR Apache-2.0"
+
 # The workspace's lints (docs/CONVENTIONS.md); every crate has
 # `[lints] workspace = true`.
 [workspace.lints.rust]
