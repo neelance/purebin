@@ -14,8 +14,9 @@ fn setup(k: &mut Kernel) {
         &["hello"],
     );
     purebin_machine::syscalls!(p, {
-        WRITE      => console::write,
-        EXIT_GROUP => process::exit,
+        SET_TID_ADDRESS => process::set_tid_address,
+        WRITE           => console::write,
+        EXIT_GROUP      => process::exit,
     });
     k.exit_code(p);
 }

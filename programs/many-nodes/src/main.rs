@@ -28,8 +28,9 @@ unsafe impl Sync for Reports {}
 fn setup(k: &mut Kernel) {
     let hello = Tool::new(k, "/bin/hello", &[], |p, _, _| {
         purebin_machine::syscalls!(p, {
-            WRITE      => console::write,
-            EXIT_GROUP => process::exit,
+            SET_TID_ADDRESS => process::set_tid_address,
+            WRITE           => console::write,
+            EXIT_GROUP      => process::exit,
         });
     })
     .files(

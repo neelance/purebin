@@ -1,5 +1,5 @@
 # Symbols this kernel must not contain (checked by `cargo xtask test`):
-# it registers only `write` and `exit_group`, so no other subsystem may be
+# it registers only `set_tid_address`, `write` and `exit_group`, so no other subsystem may be
 # linked in (see purebin_posix's docs).
 purebin_posix::fd::
 purebin_posix::fs::

@@ -344,7 +344,6 @@ Prefer the smallest behavior that keeps *this* program correct:
 - Existing programs: from the Nix store, a pinned store path and its
   closure (`purebin_fetch::nix`: `programs/nix-hello`, `programs/sqlite3`,
   `programs/esbuild`).
-- Assembly: `programs/hello-asm/user/build.sh`.
 - Binaries aren't committed: xtask builds `bin/` from `user/` whenever
   the source changed (`xtask/src/user_bins.rs`). They're embedded with
   `purebin_machine::include_aligned!("../bin/x")`; large is fine, since

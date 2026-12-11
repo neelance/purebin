@@ -92,7 +92,7 @@ To write a kernel for a program, read `README.md` first.
 
 Tools (Homebrew): rustup, qemu, podman (for its
 gvproxy: kernels that connect out or use the action cache), bazel-remote
-(the action cache), and Xcode's clang (`hello-asm`). Rust targets
+(the action cache). Rust targets
 (from rust-toolchain.toml): aarch64-unknown-none-softfloat (kernels),
 aarch64-unknown-linux-musl (Rust test programs). rustup is keg-only: prefix with `export PATH=/opt/homebrew/opt/rustup/bin:$PATH` if `cargo` is missing.
 
