@@ -535,7 +535,7 @@ struct Gvproxy {
 
 impl Gvproxy {
     fn start(tmp: &Path) -> Result<Gvproxy, String> {
-        let bin = gvproxy().ok_or("the kernel connects out, which needs gvproxy: brew install podman (it comes with Podman)")?;
+        let bin = gvproxy().ok_or("the kernel connects out, which needs gvproxy: brew install podman (it comes with Podman; on Linux, a gvproxy or gvisor-tap-vsock package)")?;
         let socket = tmp.join("gvproxy.sock");
         if socket.as_os_str().len() > 100 {
             return Err(format!(
@@ -589,13 +589,17 @@ impl Drop for Gvproxy {
 }
 
 /// gvproxy, if installed: Podman's, else one on the `PATH`. Homebrew puts
-/// Podman's in libexec, Podman's installer in `/opt/podman`.
+/// Podman's in libexec, Podman's installer in `/opt/podman`; on Linux it's
+/// in libexec (Fedora's `gvisor-tap-vsock`) or lib (Debian's
+/// `gvproxy`).
 fn gvproxy() -> Option<PathBuf> {
     let path = env::var_os("PATH").unwrap_or_default();
     [
         "/opt/homebrew/opt/podman/libexec/podman/gvproxy",
         "/usr/local/opt/podman/libexec/podman/gvproxy",
         "/opt/podman/bin/gvproxy",
+        "/usr/libexec/podman/gvproxy",
+        "/usr/lib/podman/gvproxy",
     ]
     .iter()
     .map(PathBuf::from)
