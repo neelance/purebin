@@ -12,7 +12,8 @@
 //! let run = tool.run(&[], &[src.into()]);                // read-only, tracked; executes once it's here
 //! ```
 //!
-//! **Revisions.** A checkout takes a full commit id (40 hex digits). With
+//! **Revisions.** A checkout takes a full commit id: 40 hex digits in a
+//! SHA-1 repository, 64 in a SHA-256 one ([`is_commit`]). With
 //! a cache hit it needs no network at all, and git isn't even fetched. A
 //! name (`HEAD`, a branch, a tag, a full ref name) is resolved first, as of
 //! a world state ([`Git::resolve`], usually with
@@ -29,7 +30,8 @@
 //!
 //! **Fetching.** A clone is `git clone --depth 1 --revision <commit> <url>
 //! /repo`, a run of the tool `git`; its output's `/repo` without `.git` is
-//! the tree. git checks every object against its id while it indexes the
+//! the tree (for a SHA-256 commit with `-c init.defaultObjectFormat=sha256`:
+//! git reads `--revision` with its default hash). git checks every object against its id while it indexes the
 //! pack, so the commit id pins the content, and the kernel checks that the
 //! clone's `HEAD` is that commit. Checkouts of one `Git` run one after
 //! another.
@@ -55,8 +57,7 @@
 //! nor the network.
 //!
 //! Shortcuts: file modes aren't kept (every file in a purebin tree is
-//! 0755); submodules and LFS files aren't fetched; only SHA-1 repositories
-//! work; the clone stays in RAM, because the tree uses its files.
+//! 0755); submodules and LFS files aren't fetched; the clone stays in RAM, because the tree uses its files.
 
 #![no_std]
 
@@ -97,14 +98,14 @@ pub enum Rev {
     Resolved(&'static Resolved),
 }
 
-/// A commit id (40 hex digits). Panics for anything else: resolve a name
+/// A commit id ([`is_commit`]). Panics for anything else: resolve a name
 /// with [`Git::resolve`].
 impl From<&'static str> for Rev {
     #[track_caller]
     fn from(commit: &'static str) -> Rev {
         assert!(
             is_commit(commit),
-            "git: {commit:?} isn't a commit id (40 hex digits): resolve a branch or tag with git.resolve(url, name, world)"
+            "git: {commit:?} isn't a commit id (40 or 64 hex digits): resolve a branch or tag with git.resolve(url, name, world)"
         );
         Rev::Commit(commit)
     }
@@ -126,8 +127,10 @@ impl Rev {
     }
 }
 
-fn is_commit(rev: &str) -> bool {
-    rev.len() == 40 && rev.bytes().all(|b| b.is_ascii_hexdigit())
+/// Whether `rev` is a full commit id: 40 hex digits (SHA-1) or 64
+/// (SHA-256). Anything else is a name to resolve ([`Git::resolve`]).
+pub fn is_commit(rev: &str) -> bool {
+    matches!(rev.len(), 40 | 64) && rev.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 /// A name (`HEAD`, a branch, a tag, a full ref name) on a remote,
@@ -508,17 +511,22 @@ impl Git {
                     return true;
                 }
                 purebin_machine::klog!("git: cloning {} at {commit}", c.url);
+                // git reads `--revision` with its default hash, before it
+                // knows the remote's: a SHA-256 id needs that default.
+                let sha256 = ["-c", "init.defaultObjectFormat=sha256"];
+                let format: &[&str] = if commit.len() == 64 { &sha256 } else { &[] };
+                let clone = [
+                    "clone",
+                    "-q",
+                    "--depth",
+                    "1",
+                    "--revision",
+                    &commit,
+                    c.url,
+                    "/repo",
+                ];
                 let run = self.tool.run(
-                    &[
-                        "clone",
-                        "-q",
-                        "--depth",
-                        "1",
-                        "--revision",
-                        &commit,
-                        c.url,
-                        "/repo",
-                    ],
+                    &[format, &clone].concat(),
                     &[self.root.into(), self.store.into(), self.no_world.into()],
                 );
                 *self.running.borrow_mut() = Some((c, run));

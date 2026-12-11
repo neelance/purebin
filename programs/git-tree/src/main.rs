@@ -33,7 +33,7 @@ fn setup(k: &mut Kernel) {
     git.allow(purebin_net::outbound!("github.com", 443));
     // A commit as it is; a name (a branch, a tag) is resolved on the remote
     // as of the world (the boot time unless `world=` is given).
-    let src = if rev.len() == 40 && rev.bytes().all(|b| b.is_ascii_hexdigit()) {
+    let src = if purebin_git::is_commit(rev) {
         git.checkout(URL, rev)
     } else {
         git.checkout(URL, git.resolve(URL, rev, purebin_run::world()))
