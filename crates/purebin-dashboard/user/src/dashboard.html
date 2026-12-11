@@ -149,7 +149,7 @@ function group(g, now) {
   return `
     <li class="tool ${groupKind(g)}">
       <div class="head"><span class="dot"></span><span class="name">${esc(g.name)}</span>
-        <span class="status">${counts.length ? counts.join(', ') : 'all done'}</span></div>
+        <span class="status">${counts.length ? counts.join(', ') : 'done'}</span></div>
       <div class="facts">${fold}<span>${done} done</span></div>
       ${done === g.runs ? '' : `<div class="bar">
         <span style="width:${pct(done)}%;background:var(--ok)"></span>
