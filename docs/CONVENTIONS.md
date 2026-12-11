@@ -77,7 +77,7 @@ needs something else. Each rule says how it's kept: a tool, or review.
     when it isn't obvious.
 17. **Each fact in one place.** A crate's model lives in its crate
     docs; an item's doc doesn't repeat it, and a default lives on its
-    constant. CLAUDE.md is a map that points there.
+    constant. The README's "Layout" is a map that points there.
 
 ## Formatting
 

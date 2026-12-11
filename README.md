@@ -15,10 +15,14 @@ one may make and how they are answered, which files exist, and how the
 programs are wired together. Like an LLM's harness, it decides what the
 program can see and do. Everything about a kernel is in its harness.
 
-Needs (Homebrew): rustup, qemu, podman
-(for its gvproxy: kernels that connect out), bazel-remote (the action
-cache). The crates and where to start in each: `CLAUDE.md`, "Layout";
-deferred improvements: `docs/IDEAS.md`. `cargo doc` in
+Needs (Homebrew): rustup, qemu, podman (for its gvproxy: kernels that
+connect out or use the action cache), bazel-remote (the action cache);
+for ports reachable from the Mac, vmnet-helper (below). rustup is
+keg-only: put `/opt/homebrew/opt/rustup/bin` on the `PATH` if `cargo` is
+missing. The Rust targets come from `rust-toolchain.toml`:
+`aarch64-unknown-none-softfloat` (kernels) and `aarch64-unknown-linux-musl`
+(test programs). The crates and where to start in each: "Layout", at
+the end; deferred improvements: `docs/IDEAS.md`. `cargo doc` in
 `crates/purebin-all` builds the docs of every crate: what a harness uses
 is explained there, and this guide points to it.
 
@@ -56,10 +60,6 @@ A stop looks like this:
 big runtimes are long (Go: ~700 calls); `--only=futex,clone,epoll_pwait`
 keeps just those syscalls' lines (with their `woken`/`timed out` lines)
 and everything that isn't a trace line.
-
-`run`, `trace` and `test` use the Mac's hypervisor where there is one;
-`--emulate` emulates the CPU (instruction tracing, a second check: see
-xtask's docs).
 
 ### When the program prints an error instead of stopping
 
@@ -130,6 +130,42 @@ A crash prints the decoded fault ("data abort (write), translation fault at
 level 2"), the fault address, pc (with function name), sp and all
 registers. To see the instructions: `llvm-objdump -d --start-address=<pc>
 bin/<file>` (in `$(rustc --print sysroot)/lib/rustlib/<host>/bin/`).
+
+## Commands
+
+- `cargo xtask new <program> <source.rs>`: scaffolds a program's kernel
+  (its `user/`, built).
+- `cargo xtask run <program>`: builds and boots it in QEMU; xtask exits
+  with the kernel's exit code. `<program>` may be a path to a kernel's
+  crate elsewhere, a workspace of its own using purebin's crates by path
+  (`cargo xtask run ../project/harness`). `name=value` after it gives a
+  kernel argument, only for names the kernel declares (`kernel_arg!`,
+  `purebin_machine::kernel_args`); they aren't part of the kernel's
+  identity.
+- `cargo xtask trace <program> [--only=futex,clone]`: the same, logging
+  every syscall (or just those).
+- `cargo xtask test [program...]`: builds, boots and compares stdout, the
+  exit code and the other expectations. It runs `purebin-graph`'s and
+  `purebin-duty`'s host tests first, builds every kernel, then boots up
+  to 8 at once, results in name order. `cargo test -p purebin-graph -p
+  purebin-duty -p xtask` runs just the host's tests (the graph's rules,
+  the idle duty's, host directories' trees). `programs/bench*` have no
+  `expected.txt`: benchmarks, not tests.
+- `run`, `trace` and `test` add `<function+off>` to `pc`/`lr` addresses
+  in kernel reports, and use the Mac's hypervisor (HVF) where there is
+  one (Apple Silicon), else they emulate the CPU. `--emulate` asks for
+  emulation (instruction tracing, a second check), `--accel` insists on
+  HVF (what each mode offers: xtask's module docs).
+- `--release` builds with the release profile; the default is debug.
+  `--fp-save-always` is a diagnostic build that saves the programs'
+  FP/SIMD registers on every trap (the `simd` module docs).
+- The suite, debug: ~13 s accelerated, ~110 s emulated (18 cores). The
+  longest test, `git-clone`, takes ~5 s, mostly the network to GitHub;
+  `gostuff`, whose binary Go from the Nix store builds in the kernel,
+  ~1 s once that build is cached, ~10 s accelerated and ~2 min emulated
+  the first time on a machine.
+- Program crates build only for `aarch64-unknown-none-softfloat`; plain
+  `cargo build` at the root builds just `xtask`.
 
 ## The setup function
 
@@ -235,6 +271,33 @@ handlers. A kernel only contains the subsystems it creates.
   (`purebin_posix::time`), there is no time zone file (local time is UTC
   unless `TZ` is set), and `AT_RANDOM` is fixed.
 
+## Channels to the Mac
+
+- A kernel declares what it needs from the Mac with macros:
+  `host_dir!`, `outbound!`, `host_port!`, `host_cache!`, `host_entropy!`,
+  `kernel_arg!`, built on `purebin_machine::record!`. A record is in the
+  kernel exactly when the code declaring it is linked, so xtask sets up
+  only what a kernel can use; xtask's module docs list what each record
+  gets.
+- Program fd 1 goes to the first UART (QEMU's stdout, what tests
+  compare); fd 2 and `klog!` go to the second (stderr). The kernel exits
+  by writing an exit marker there and powering off
+  (`purebin_machine::console`), and xtask exits with the marker's code.
+  There is no semihosting, so the same kernel runs emulated and
+  accelerated.
+- Outbound connections (`outbound!`) and the action cache (`host_cache!`)
+  go through gvproxy, a network stack in a process on the Mac whose
+  connections are the Mac's own. Under `xtask test` each boot's
+  action-cache identity is its own, so tests never depend on earlier
+  runs' records (`uses_cache` in xtask).
+- Ports reachable from the Mac (`host_port!`) need vmnet-helper
+  (Homebrew tap `nirs/vmnet-helper`, macOS 26+, no root). xtask prints
+  each port's URL at `<program>.local`.
+- Host directories (`host_dir!`) are hashed by xtask into Merkle trees
+  and watched with FSEvents (`xtask/src/host_tree.rs`); xtask serves
+  listings and files by hash to the kernel and sends new roots
+  (`purebin_host::Host`).
+
 ## Ready-made handlers
 
 The list, each with its shortcut in one line, is `ALL` in
@@ -329,6 +392,25 @@ Prefer the smallest behavior that keeps *this* program correct:
   or an error the program handles (check with `trace`).
 - Anything the output depends on: implement it properly.
 
+## Pitfalls in handlers and harnesses
+
+- A process's or program's state (`StateRef`, from `state()` or
+  `ctx.process()`) panics if taken twice at once. Keep it in a short
+  scope, never across calls back into the kernel.
+- Handlers never wait: they call `ctx.block(..)`, and open files return
+  `EAGAIN` for `purebin_posix::fd::Open::or_wait` to block on. Kernel
+  code runs with interrupts masked and is never preempted (`irq`,
+  `thread`).
+- Program memory is only copied, never a Rust reference (its other
+  threads write it on other cores): `Ctx::read_user_bytes` and kin,
+  `UserPtr::fill_from`/`drain_to`, which validate and copy shared pages
+  before a write (`mmu` module docs).
+- The kernel has one 256 KiB stack per core, with a guard page
+  (`trap::TrapStack`): don't build big structs on it; initialize them in
+  place.
+- Every directory under `programs/` must be a crate (`programs/.cargo` is
+  excluded); a stray folder there breaks all cargo commands.
+
 ## Getting a binary
 
 - A test program: a file `user/<name>.rs`, built by xtask with `rustc
@@ -350,8 +432,7 @@ Prefer the smallest behavior that keeps *this* program correct:
   pages are mapped in place and copied on write. A link in `bin/` to
   another program's binary is committed (`git add -f`: `bin/` is ignored).
 - Don't stage anything in a new directory under `programs/` before
-  `xtask new`: every directory there must be a crate, or every cargo
-  command fails.
+  `xtask new` (see "Pitfalls").
 
 ## Dynamically linked programs
 
@@ -434,6 +515,84 @@ k.serve(purebin_run::evaluate(server));                          // starts once 
 Only what a program actually read counts: an edit to a file nobody read
 restarts nothing, and a tree recomputed to the same bytes restarts no
 consumer.
+
+## Layout
+
+- `crates/` — the `no_std` library, one crate per layer (each depends
+  only on the ones above it; a kernel depends on what it uses). Each
+  crate's docs hold its model; this list says where to start.
+  - `purebin-graph` (no dependencies; tested on the host): the graph a
+    kernel evaluates and its scheduler's step: `Node`, `Step`,
+    `ExitCode`, `walk`, `step`, `Evaluator`.
+  - `purebin-duty` (no dependencies; tested on the host): the idle
+    duty's decisions from one snapshot: when the subsystems act (`Pace`),
+    and whether the kernel goes on (`decide`).
+  - `purebin-machine`: the machine processes run on; its crate docs hold
+    the project's goal and principles. Start from `Kernel` (what `setup`
+    configures), `cores` (the locks and their order), `domain` (a
+    process started by kernel code and its descendants, with ids and a
+    lock of their own: each execution's), `lock`, `Program`, `Process` (`process::load`: the ELF and
+    dynamic loaders), `Subsystem`, `syscall` (dispatch, `syscalls!`, stop
+    reports), `args` (`handler!`), `exit_code` (`Job`), `goals` (the idle
+    loop), `thread`, `mmu`, `trap`, `signal`, `bytes`, and `record`
+    (`record!`, behind every channel's macro). `user/`: the vDSO
+    (`Process::no_vdso`), built into `bin/vdso.so`.
+  - `purebin-posix`: the POSIX handlers and subsystems a harness
+    registers (crate docs: instances, handler sets such as
+    `process::startup` and `fs::glibc`). `fd` (`Fds`, `Open`, `OpenFile`),
+    `pipe`, `poll` (eventfd/epoll), `mem`, `process`, `thread`, `time`,
+    `signal`, `random` (`host_entropy!`), `console` (fd 1/2 without a
+    table). `fs`: files by path and the model of inputs (module docs):
+    `Files` (mounts, `inputs()`), `Tree` (`fs/tree.rs`: immutable,
+    hashed, named, overlaid, fetched later), `Var` (`fs/var.rs`:
+    `fs::overlay`, `last_ready`, `cache_as_one`), `Source`, the layer a
+    program writes in (`fs/overlay.rs` over `fs/ram.rs`), read tracking
+    (`fs/reads.rs`), `Dev` and `Generated` (`/dev`, `/proc`-like files).
+    `spawn`: `Processes` (posix_spawn, vfork, fork, `execve` decided by
+    the program's exec handler, `wait4`; `process`, `adopt`, `started`).
+  - `purebin-run`: the build engine on the graph. `Tool` (a program, its
+    setup and mount points: `Tool::new`, `root`, `files`, `identity`),
+    `Run` (a tool with arguments and inputs, as a node: `run.output()`),
+    `graph` (the evaluator as a subsystem: `evaluate`, `goal`,
+    `first_failure`), `execution` (`Execution`), `world()`.
+  - `purebin-net`: TCP sockets between programs: `Net` (a namespace),
+    `Sockets` (one per program); `host_port!` and `outbound!` for
+    connections with the host (`host.rs`: virtio-net and smoltcp).
+  - `purebin-cache`: the action cache on the host, an engine of runs
+    (`open`, `host_cache!`, `Cache::use_for_runs`; `host_cache!(gcs:
+    "bucket")` puts a Google Cloud Storage bucket behind the Mac's
+    cache). Its crate docs hold its entries, lookups and trees; `cycle.rs` the rounds of gRPC calls;
+    `remote.rs` the kernel's end of `bin/cache-proxy` (built from
+    `user/`). The fetchers cache through it.
+  - `purebin-host`: host directories as inputs: `Host` and `host_dir!`
+    (hashed and served by xtask, `xtask/src/host_tree.rs`, over a
+    virtio console port: `link`).
+  - `purebin-dashboard`: the dashboard, a program (`bin/dashboard`)
+    showing each run's last execution (`purebin_dashboard::serve`).
+    `purebin-dashboard-files`: the file tree it links to (`bin/files`;
+    `serve`, `FileTree::show`).
+  - `purebin-fetch`: files from the internet, pinned by hash: `download`
+    (`Downloads`, a restricted curl), `nix` (store paths and their
+    closures: `Nix::closure`, `Closure::store`), `mirror` (an HTTPS
+    server's immutable files in a `Net`).
+  - `purebin-node`: Node and npm from the Nix store as tools
+    (`Node::v26`, `Node::node_tool`, `Node::npm_tool`, `Npm::install`).
+    `purebin-git`: a repository's tree at a commit (`Git::checkout`,
+    `Git::resolve`). `purebin-map`: a tool run per item of a tree, the
+    outputs merged (`Map`). `purebin-timeline`: a test that moves an input
+    through versions (`Timeline`, `steps`).
+  - `purebin-all`: depends on every crate, for `cargo doc`, and checks
+    that `ready_list.rs` names real handlers.
+- `programs/<name>/` — one crate per program (scaffold with `xtask new`):
+  `src/main.rs` (the **harness**: the kernel's definition, its `setup`),
+  `user/` (the binary's source), built by xtask into `bin/` (not in the
+  repository; a committed link there may point at another program's
+  binary; `xtask/src/user_bins.rs`), `expected.txt`, optional
+  `expected_exit`, `expected_files/` and `expected_absent` (what `test`
+  checks: xtask's module docs), `NOTES.md` (shortcuts taken), optional
+  `files/` (data files the harness embeds).
+- `xtask/` — host tool: builds programs and kernels, boots them in QEMU,
+  and gives each kernel what its records ask for (`xtask/src/main.rs`).
 
 ## License
 
