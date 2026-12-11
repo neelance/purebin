@@ -53,8 +53,8 @@ file system.
 ## Where the binary comes from
 
 The Nix store: the harness pins the shell's store path
-(`/nix/store/i6fk2nqxjy27jdsbz6k3z7h2wzmx4181-sqlite-3.54.0-bin`, from
-Hydra's `nixpkgs:unstable:sqlite.aarch64-linux`, build 354663314);
+(`sqlite-3.54.0-bin`, one per architecture, from Hydra evaluation
+1832688 of `nixpkgs:unstable`);
 `purebin_fetch::nix` fetches its closure (it, glibc, zlib) with every
 signature and hash checked, and the program sees it at `/nix/store`,
 where its loader and libraries are by full path. `files/app.db` and

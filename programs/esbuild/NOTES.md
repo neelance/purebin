@@ -50,8 +50,8 @@ reports for the bundle. 0.27.2's own output on macOS wasn't compared.
 ## Where the binary comes from
 
 The Nix store: the harness pins nixpkgs' esbuild
-(`/nix/store/4hb2gd628bhwjnl9ch773ajmxp5pq155-esbuild-0.27.2`, Hydra's
-`nixpkgs:unstable:esbuild.aarch64-linux`, build 354486687), dynamically
+(`esbuild-0.27.2`, one store path per architecture, from Hydra
+evaluation 1832688 of `nixpkgs:unstable`), dynamically
 linked against glibc. `purebin_fetch::nix` fetches its closure (esbuild,
 glibc and what it needs, tzdata, mailcap, iana-etc) with every
 signature and hash checked; it's mounted at `/nix/store`.

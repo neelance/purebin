@@ -1,4 +1,4 @@
-//! Node.js for Linux on arm64 from nixpkgs (`nodejs-slim_22`, `_24` and
+//! Node.js for Linux (aarch64 and x86_64) from nixpkgs (`nodejs-slim_22`, `_24` and
 //! `_26`, each with its npm: [`V22`], [`V24`], [`V26`]). It's fetched from
 //! the Nix binary cache the first time (`purebin_fetch::nix`, checked by
 //! signature and hash) and from the action cache after that. npm gets a
@@ -53,22 +53,22 @@ pub struct Version {
     pub npm: &'static str,
 }
 
-/// nixpkgs' nodejs-slim_22 (22.23.5) for aarch64-linux (Hydra build 353156008).
+/// nixpkgs' nodejs-slim_22 (22.24.0), from Hydra evaluation 1832688 of `nixpkgs:unstable`.
 pub const V22: Version = Version {
-    node: purebin_fetch::pin!(aarch64: "/nix/store/x2sfh79n6md7p73lqk45wwjrbfy96g5c-nodejs-slim-22.23.5"),
-    npm: purebin_fetch::pin!(aarch64: "/nix/store/0viqxbdwcc3qzzdhv8h8cjrvs1p0qndh-nodejs-slim-22.23.5-npm"),
+    node: purebin_fetch::pin!(aarch64: "/nix/store/flr2rb25l4scavj2srrbvgnhd6lv6c6j-nodejs-slim-22.24.0", x86_64: "/nix/store/jzi93vy0lnh9k231mz42fp8y24h4xvvk-nodejs-slim-22.24.0"),
+    npm: purebin_fetch::pin!(aarch64: "/nix/store/bqbvn130bzh60nf36bwccdzwsh9rihgh-nodejs-slim-22.24.0-npm", x86_64: "/nix/store/jihhns27m5yz7cma1q88xn9hffyf9yqb-nodejs-slim-22.24.0-npm"),
 };
 
-/// nixpkgs' nodejs-slim_24 (24.22.2) for aarch64-linux (Hydra build 352428229).
+/// nixpkgs' nodejs-slim_24 (24.22.3), from Hydra evaluation 1832688 of `nixpkgs:unstable`.
 pub const V24: Version = Version {
-    node: purebin_fetch::pin!(aarch64: "/nix/store/ycwb9dbr67z9y7wdzm73bgjs4gsq8kb6-nodejs-slim-24.22.2"),
-    npm: purebin_fetch::pin!(aarch64: "/nix/store/mzmsjj454wk6pgc9slwdz9hqxjmavbcq-nodejs-slim-24.22.2-npm"),
+    node: purebin_fetch::pin!(aarch64: "/nix/store/k7x9zjfswh8wl545sysks71sglgr3d9x-nodejs-slim-24.22.3", x86_64: "/nix/store/c3whhi07xzraxd4xz0q9ac8f0krcnda1-nodejs-slim-24.22.3"),
+    npm: purebin_fetch::pin!(aarch64: "/nix/store/g63fiq0z9fdn2q5gy0n3cn5q0yqmjfcd-nodejs-slim-24.22.3-npm", x86_64: "/nix/store/64xc55msgy0hkw8i7dkwrhd356vnm6q9-nodejs-slim-24.22.3-npm"),
 };
 
-/// nixpkgs' nodejs-slim_26 (26.13.1) for aarch64-linux (Hydra build 353156010).
+/// nixpkgs' nodejs-slim_26 (26.14.0), from Hydra evaluation 1832688 of `nixpkgs:unstable`.
 pub const V26: Version = Version {
-    node: purebin_fetch::pin!(aarch64: "/nix/store/xcc70nr4632jyd3wmhl5rh7jfq2lfmmk-nodejs-slim-26.13.1"),
-    npm: purebin_fetch::pin!(aarch64: "/nix/store/qpn3y9jwcdjz6mvvha52nz7z0927q6gi-nodejs-slim-26.13.1-npm"),
+    node: purebin_fetch::pin!(aarch64: "/nix/store/zpmj3x4nl9z1m9vn00x3rzcrkf9z62vm-nodejs-slim-26.14.0", x86_64: "/nix/store/ahzckf6rwla5rq7530vhbikdxrgfj0h6-nodejs-slim-26.14.0"),
+    npm: purebin_fetch::pin!(aarch64: "/nix/store/iaac79c2rfbw2jh8blhmv5g76nyscxpw-nodejs-slim-26.14.0-npm", x86_64: "/nix/store/lhlka1xrgbi0dic8kak70qmxgi0cn296-nodejs-slim-26.14.0-npm"),
 };
 
 /// Node and npm from the store.

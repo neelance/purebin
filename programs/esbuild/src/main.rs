@@ -13,9 +13,8 @@ use purebin_posix::poll::Poll;
 use purebin_posix::{fs, mem, process, random, signal, thread, time};
 use purebin_run::Tool;
 
-/// nixpkgs' esbuild, from Hydra's `nixpkgs:unstable:esbuild.aarch64-linux`
-/// (build 354486687).
-const ESBUILD: &str = purebin_fetch::pin!(aarch64: "/nix/store/4hb2gd628bhwjnl9ch773ajmxp5pq155-esbuild-0.27.2");
+/// nixpkgs' esbuild, from Hydra evaluation 1832688 of `nixpkgs:unstable`.
+const ESBUILD: &str = purebin_fetch::pin!(aarch64: "/nix/store/4hb2gd628bhwjnl9ch773ajmxp5pq155-esbuild-0.27.2", x86_64: "/nix/store/rr6xh6myrsmg3lbhnwypdjs6mag0wb79-esbuild-0.27.2");
 
 purebin_machine::entry!(setup);
 

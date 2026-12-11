@@ -229,10 +229,10 @@ pub struct Downloads {
     curl: Cell<Option<[&'static Closure; 2]>>,
 }
 
-/// The fetcher: nixpkgs' curl 8.23.0 for aarch64-linux (Hydra build
-/// 352361178), and the CA bundle it uses (nixpkgs' cacert 3.131.1).
-pub const CURL: &str = crate::pin!(aarch64: "/nix/store/ff0l1whvka07jcyc7sdgjlcp9q0nza10-curl-8.23.0-bin");
-pub const CACERT: &str = crate::pin!(aarch64: "/nix/store/j21c6l74ch4fdzpl25lsywm0wy95s9gr-nss-cacert-3.131.1");
+/// The fetcher: nixpkgs' curl 8.23.0, and the CA bundle it uses (nixpkgs'
+/// cacert 3.131.1), from Hydra evaluation 1832688 of `nixpkgs:unstable`.
+pub const CURL: &str = crate::pin!(aarch64: "/nix/store/w9yianibmaidrxxfbnnagciv2md6nywr-curl-8.23.0-bin", x86_64: "/nix/store/bx3rs81wwi6r6q8ygvs9jwdd6q24j2vd-curl-8.23.0-bin");
+pub const CACERT: &str = crate::pin!(aarch64: "/nix/store/7vkkfpyfh7h96xapfqsnk3m6g998q17c-nss-cacert-3.131.1", x86_64: "/nix/store/59xjwn1gim9ig7vq4fsad01rkmz31ry2-nss-cacert-3.131.1");
 
 impl Downloads {
     /// Downloads with files in `cache`, fetched over `net` by a program

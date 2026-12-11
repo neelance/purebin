@@ -84,9 +84,8 @@ use purebin_run::{In, Run, Tool, graph};
 
 pub mod syscalls;
 
-/// The fetcher: nixpkgs' gitMinimal 2.56.0 for aarch64-linux (Hydra build
-/// 352370942).
-pub const GIT: &str = purebin_fetch::pin!(aarch64: "/nix/store/lq3vw8dbnfxql6crlx2jfinppdpgz9j6-git-minimal-2.56.0");
+/// The fetcher: nixpkgs' gitMinimal 2.56.1, from Hydra evaluation 1832688 of `nixpkgs:unstable`.
+pub const GIT: &str = purebin_fetch::pin!(aarch64: "/nix/store/80cz6fzgn3qg0saqcp3031gjf9giwg31-git-minimal-2.56.1", x86_64: "/nix/store/yny85c6c9zy1kgyqgzyz1s08dxd9xv7i-git-minimal-2.56.1");
 use purebin_fetch::download::CACERT;
 
 /// A checkout's revision: a commit id, or a name resolved on the remote

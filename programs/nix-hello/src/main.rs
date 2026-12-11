@@ -19,8 +19,8 @@ use purebin_run::Tool;
 
 purebin_machine::entry!(setup);
 
-/// From Hydra's `nixpkgs:unstable:hello.aarch64-linux` (build 352400439).
-const HELLO: &str = purebin_fetch::pin!(aarch64: "/nix/store/hwrycgha80xa6n743pfqa3s1wn4bakx7-hello-2.12.3");
+/// From Hydra evaluation 1832688 of `nixpkgs:unstable`.
+const HELLO: &str = purebin_fetch::pin!(aarch64: "/nix/store/cwn3i5s0ad1p1rn9ydg1wd3ql0rm2lri-hello-2.12.3", x86_64: "/nix/store/dcg4mi1h810kl0q5skk995b8nb2idg1g-hello-2.12.3");
 
 fn setup(k: &mut Kernel) {
     let net = Net::new();

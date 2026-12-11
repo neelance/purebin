@@ -37,16 +37,16 @@ purebin_machine::entry!(setup);
 
 const URL: &str = "https://github.com/octocat/Hello-World";
 
-/// nixpkgs' gitMinimal 2.56.0 for aarch64-linux (Hydra build 352370942).
-const GIT: &str = purebin_fetch::pin!(aarch64: "/nix/store/lq3vw8dbnfxql6crlx2jfinppdpgz9j6-git-minimal-2.56.0");
+/// nixpkgs' gitMinimal 2.56.1, from Hydra evaluation 1832688 of `nixpkgs:unstable`, as every pin here.
+const GIT: &str = purebin_fetch::pin!(aarch64: "/nix/store/80cz6fzgn3qg0saqcp3031gjf9giwg31-git-minimal-2.56.1", x86_64: "/nix/store/yny85c6c9zy1kgyqgzyz1s08dxd9xv7i-git-minimal-2.56.1");
 /// In git's closure: the shell and tools its scripts name by store path.
-const BASH: &str = purebin_fetch::pin!(aarch64: "/nix/store/xl3n26zm1kv1zhj3mma2x929f4sx3dlh-bash-5.3p20");
-const COREUTILS: &str = purebin_fetch::pin!(aarch64: "/nix/store/jw0lpdmxdr8ixp4a0hmjpvdg4r6y7p35-coreutils-9.12");
-const SED: &str = purebin_fetch::pin!(aarch64: "/nix/store/5yv04945c9sx22h47ckz4vl3jkjqnmcb-gnused-4.10");
-const GREP: &str = purebin_fetch::pin!(aarch64: "/nix/store/7dwc9h9kw4d3q2536h9yrwpaknx8rbfb-gnugrep-3.12");
-const GETTEXT: &str = purebin_fetch::pin!(aarch64: "/nix/store/3dgwmrm76gg1l53n4axckf990q2n0fqk-gettext-1.0");
-/// Mozilla's CA bundle (nixpkgs' cacert 3.131.1, build 352353988).
-const CACERT: &str = purebin_fetch::pin!(aarch64: "/nix/store/j21c6l74ch4fdzpl25lsywm0wy95s9gr-nss-cacert-3.131.1");
+const BASH: &str = purebin_fetch::pin!(aarch64: "/nix/store/sk3qm046hqqliagrn2kc5zyikrjg2fnm-bash-5.3p20", x86_64: "/nix/store/1cyiaq51190ixf0i9zs3rk4wqrfcxsvl-bash-5.3p20");
+const COREUTILS: &str = purebin_fetch::pin!(aarch64: "/nix/store/fb9k5vj51n3anv86i0cbq7p8bn95x1vi-coreutils-9.12", x86_64: "/nix/store/g57zg1bh6jvpzvzdpn0x6dlkcdfh55wm-coreutils-9.12");
+const SED: &str = purebin_fetch::pin!(aarch64: "/nix/store/bx145wfrm0pw4rl3j5blc3l9v7nha2lj-gnused-4.10", x86_64: "/nix/store/xk4m40bir79r77dpd4fhn07mqglby6mx-gnused-4.10");
+const GREP: &str = purebin_fetch::pin!(aarch64: "/nix/store/fmsmgn2li8xjnkxamyw0m8glw38r428s-gnugrep-3.12", x86_64: "/nix/store/3fpypqjc14mk3ijpibayff6kcyw4vaqn-gnugrep-3.12");
+const GETTEXT: &str = purebin_fetch::pin!(aarch64: "/nix/store/p48i8r1f56nis1a60wh3vy36cxxmps4i-gettext-1.0", x86_64: "/nix/store/yyc22pkw4x9mm3dii976naff935669zb-gettext-1.0");
+/// Mozilla's CA bundle (nixpkgs' cacert 3.131.1).
+const CACERT: &str = purebin_fetch::pin!(aarch64: "/nix/store/7vkkfpyfh7h96xapfqsnk3m6g998q17c-nss-cacert-3.131.1", x86_64: "/nix/store/59xjwn1gim9ig7vq4fsad01rkmz31ry2-nss-cacert-3.131.1");
 
 fn setup(k: &mut Kernel) {
     let net = Net::new();

@@ -10,7 +10,7 @@ trying it by hand).
   answers with a line built from `is-odd` and `./lib/greet.js`), with
   `package.json` and `package-lock.json` (is-odd only). Here it is copied
   into RAM, so the harness can edit it.
-- npm (`npm ci`, Node v26.13.1, npm 11.20.0) fetches the tarballs the
+- npm (`npm ci`, Node 26.14.0) fetches the tarballs the
   app's `package-lock.json` pins from a registry mirror the kernel serves
   in a `Net` of npm's own (`Node::npm_tool` without a snapshot,
   `purebin_fetch::mirror`, `--registry http://127.0.0.1:4873/`): each

@@ -27,9 +27,8 @@ use purebin_run::Tool;
 
 purebin_machine::entry!(setup);
 
-/// nixpkgs' Go, from Hydra's `nixpkgs:unstable:go.aarch64-linux` (build
-/// 354496167).
-const GO: &str = purebin_fetch::pin!(aarch64: "/nix/store/aaa80c8sj82cqbjr0k185w3d793fk97z-go-1.27.4");
+/// nixpkgs' Go, from Hydra evaluation 1832688 of `nixpkgs:unstable`.
+const GO: &str = purebin_fetch::pin!(aarch64: "/nix/store/aaa80c8sj82cqbjr0k185w3d793fk97z-go-1.27.4", x86_64: "/nix/store/94mdpmz6bvm0mib9db3b2shbf4dlzlzf-go-1.27.4");
 
 /// Where the go command finds its tools, in Go's store path: Go's name
 /// for the architecture, which its builds target too (GOARCH's default).
