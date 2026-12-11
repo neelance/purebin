@@ -166,9 +166,10 @@ bin/<file>` (in `$(rustc --print sysroot)/lib/rustlib/<host>/bin/`).
   expectations, up to 8 kernels at once, after the host tests
   (`cargo test -p purebin-graph -p purebin-duty -p xtask` runs just
   those). `programs/bench*` have no `expected.txt`: benchmarks, not tests.
-- `run`, `trace` and `test` use the Mac's hypervisor (HVF) where there is
-  one, else they emulate the CPU. `--emulate` asks for emulation
-  (instruction tracing, a second check), `--accel` insists on HVF;
+- `run`, `trace` and `test` use the host's hypervisor where there is
+  one (HVF on a Mac with Apple Silicon, KVM on arm64 Linux), else they
+  emulate the CPU. `--emulate` asks for emulation (instruction tracing,
+  a second check), `--accel` insists on the hypervisor;
   `--release` builds with the release profile (the default is debug);
   `--fp-save-always` is a diagnostic build (the `simd` module docs).
 

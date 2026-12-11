@@ -12,7 +12,8 @@
 //! ```
 //!
 //! QEMU runs the kernel with the host's hypervisor where there is one
-//! (HVF, macOS on Apple Silicon), else it emulates the CPU. `--emulate`
+//! (HVF on macOS on Apple Silicon, KVM on arm64 Linux), else it emulates
+//! the CPU. `--emulate`
 //! asks for emulation (instruction tracing, a second check), `--accel` for
 //! the hypervisor. Both work with run, trace and test.
 //!
@@ -136,9 +137,14 @@ fn main() -> ExitCode {
     }
     // QEMU, vmnet-helper and gvproxy stop with xtask, whatever signal stops it.
     stop::install();
+    let accel = if has("--emulate") { None } else { hypervisor() };
+    if has("--accel") && accel.is_none() {
+        eprintln!("--accel: this host has no hypervisor QEMU can use (HVF, KVM)");
+        return ExitCode::from(2);
+    }
     let opts = Options {
         release: has("--release"),
-        accel: has("--accel") || (!has("--emulate") && hypervisor()),
+        accel,
         fp_save_always: has("--fp-save-always"),
         only: args
             .iter()
@@ -175,7 +181,8 @@ struct Options {
     release: bool,
     /// Use the host hypervisor instead of CPU emulation: where there is
     /// one, unless `--emulate`; always with `--accel`.
-    accel: bool,
+    /// The hypervisor QEMU uses (`-accel`), or none: emulation.
+    accel: Option<&'static str>,
     /// Build the kernel to save the programs' FP/SIMD registers on every
     /// trap (`purebin_machine::simd`). A diagnostic: if a crash goes away
     /// with it, kernel code clobbering them is the suspect.
@@ -299,20 +306,31 @@ fn kernel_path(program: &Program, opts: &Options) -> PathBuf {
         .join(&program.name)
 }
 
-/// True if QEMU can use the host's hypervisor: macOS on Apple Silicon with
-/// the Hypervisor framework available (`sysctl kern.hv_support`). Linux
 /// The host's cores, each a core of the kernel's.
 fn host_cores() -> usize {
     thread::available_parallelism().map_or(1, |n| n.get())
 }
 
-/// arm64 would use `-accel kvm`, which is neither detected nor tested.
-fn hypervisor() -> bool {
-    cfg!(all(target_os = "macos", target_arch = "aarch64"))
-        && Command::new("sysctl")
+/// The host's hypervisor, as QEMU's `-accel` names it: HVF on macOS on
+/// Apple Silicon with the Hypervisor framework available (`sysctl
+/// kern.hv_support`), KVM on arm64 Linux where `/dev/kvm` opens.
+fn hypervisor() -> Option<&'static str> {
+    if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        Command::new("sysctl")
             .args(["-n", "kern.hv_support"])
             .output()
             .is_ok_and(|o| o.stdout.trim_ascii() == b"1")
+            .then_some("hvf")
+    } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open("/dev/kvm")
+            .is_ok()
+            .then_some("kvm")
+    } else {
+        None
+    }
 }
 
 /// A path as a QEMU option value, which escapes a comma by doubling it.
@@ -338,8 +356,8 @@ fn qemu(
 > {
     let kernel = &records.path;
     let mut cmd = Command::new("qemu-system-aarch64");
-    if opts.accel {
-        cmd.args(["-accel", "hvf", "-cpu", "host"]);
+    if let Some(accel) = opts.accel {
+        cmd.args(["-accel", accel, "-cpu", "host"]);
     } else {
         cmd.args(["-cpu", "cortex-a72"]);
     }
