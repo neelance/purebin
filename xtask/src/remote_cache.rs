@@ -7,9 +7,24 @@
 //! what it doesn't have and uploads what it stores, with the Mac's
 //! Application Default Credentials. Its own directory, so what the
 //! other kernels store (tests' records) isn't uploaded.
+//!
+//! bazel-remote uploads after it has stored, from a queue in memory that
+//! nothing drains when it stops: what's queued then is lost, while the
+//! local directory has it, so nothing ever uploads it. Each queued upload
+//! holds its file open, so xtask counts the files it has open in its
+//! directory ([`pending`]) and stops it only once there are none. A
+//! signal that ends xtask (Ctrl-C, a closed terminal, a kill of its
+//! process tree) doesn't reach it: it's started detached, in a process
+//! group of its own, and goes on uploading, then exits after [`IDLE`]
+//! without requests. While xtask runs it asks for a blob every minute so
+//! that doesn't happen. Its process id is in
+//! `bazel-remote-gcs-<bucket>.pid`: the next xtask waits for an earlier
+//! one's uploads and stops it before starting its own on the directory.
+//!
 //! The kernel reaches it through gvproxy at `10.0.2.100` (the Mac's
 //! 127.0.0.1) and the gRPC port, which xtask gives it in fw_cfg
-//! (`opt/purebin/remote-cache`). Stopped when xtask ends.
+//! (`opt/purebin/remote-cache`). Stopped when xtask ends (one with a
+//! bucket behind it once its uploads are done, above).
 //!
 //! What xtask puts in the cache before boot (the fetcher's store paths,
 //! [`crate::nix_prefetch`]) goes there too, over its HTTP API: blobs as
@@ -20,7 +35,8 @@ use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::path::Path;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -37,7 +53,21 @@ pub(crate) struct Remote {
 /// The remote caches started, by bucket.
 type Started = BTreeMap<Option<String>, Result<&'static Remote, String>>;
 static REMOTES: Mutex<Started> = Mutex::new(BTreeMap::new());
-static CHILDREN: Mutex<Vec<Child>> = Mutex::new(Vec::new());
+static CHILDREN: Mutex<Vec<Running>> = Mutex::new(Vec::new());
+
+/// A bazel-remote xtask started: its child process, or with a bucket
+/// behind it (not xtask's child) its process id, directory and process
+/// id file.
+enum Running {
+    Child(Child),
+    Detached(u32, PathBuf, PathBuf),
+}
+
+/// How long a bazel-remote with a bucket behind it stays without
+/// requests, once xtask is gone: time to finish its uploads.
+const IDLE: &str = "15m";
+/// The longest xtask waits for a bazel-remote's uploads.
+const UPLOADS_MAX: Duration = Duration::from_secs(600);
 
 /// The remote cache with `bucket` behind it (none: the Mac's alone),
 /// started on first use.
@@ -64,9 +94,28 @@ fn start(cache_dir: &Path, bucket: Option<&str>) -> Result<Remote, String> {
     );
     let dir = cache_dir.join(&name);
     fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let pid_file = cache_dir.join(format!("{name}.pid"));
+    if bucket.is_some() {
+        stop_earlier(&pid_file, &dir);
+    }
     let log_path = cache_dir.join(format!("{name}.log"));
     let log = File::create(&log_path).map_err(|e| format!("{}: {e}", log_path.display()))?;
-    let mut cmd = Command::new("bazel-remote");
+    let mut cmd = if bucket.is_some() {
+        // Through a shell that exits at once, so it's not in xtask's tree
+        // of processes, and in a process group of its own: what stops
+        // xtask doesn't reach it.
+        let mut sh = Command::new("sh");
+        sh.args([
+            "-c",
+            "\"$0\" \"$@\" </dev/null >>\"$LOG\" 2>&1 & echo $!",
+            "bazel-remote",
+        ])
+        .env("LOG", &log_path)
+        .process_group(0);
+        sh
+    } else {
+        Command::new("bazel-remote")
+    };
     cmd.arg("--dir")
         .arg(&dir)
         .args(["--max_size", "20", "--access_log_level", "none"])
@@ -74,16 +123,34 @@ fn start(cache_dir: &Path, bucket: Option<&str>) -> Result<Remote, String> {
         .arg(format!("--http_address=127.0.0.1:{http}"));
     if let Some(b) = bucket {
         cmd.arg(format!("--gcs_proxy.bucket={b}"))
-            .arg("--gcs_proxy.use_default_credentials");
+            .arg("--gcs_proxy.use_default_credentials")
+            .arg(format!("--idle_timeout={IDLE}"));
     }
-    let child = cmd
-        .stdin(Stdio::null())
-        .stdout(log.try_clone().map_err(|e| e.to_string())?)
-        .stderr(log)
-        .spawn()
-        .map_err(|e| format!("could not start bazel-remote (brew install bazel-remote): {e}"))?;
-    stop::child(child.id());
-    CHILDREN.lock().unwrap().push(child);
+    let not_started =
+        |e: String| format!("could not start bazel-remote (brew install bazel-remote): {e}");
+    let running = if bucket.is_some() {
+        let out = cmd
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| not_started(e.to_string()))?;
+        let pid = String::from_utf8_lossy(&out.stdout)
+            .trim()
+            .parse::<u32>()
+            .map_err(|_| not_started(String::from("no process id")))?;
+        fs::write(&pid_file, pid.to_string())
+            .map_err(|e| format!("{}: {e}", pid_file.display()))?;
+        Running::Detached(pid, dir.clone(), pid_file)
+    } else {
+        let child = cmd
+            .stdin(Stdio::null())
+            .stdout(log.try_clone().map_err(|e| e.to_string())?)
+            .stderr(log)
+            .spawn()
+            .map_err(|e| not_started(e.to_string()))?;
+        stop::child(child.id());
+        Running::Child(child)
+    };
+    CHILDREN.lock().unwrap().push(running);
     let deadline = Instant::now() + Duration::from_secs(20);
     while TcpStream::connect(("127.0.0.1", grpc)).is_err()
         || TcpStream::connect(("127.0.0.1", http)).is_err()
@@ -98,16 +165,115 @@ fn start(cache_dir: &Path, bucket: Option<&str>) -> Result<Remote, String> {
     }
     let behind = bucket.map_or_else(String::new, |b| format!(", gs://{b} behind it"));
     eprintln!("[xtask] remote cache: bazel-remote, gRPC on 127.0.0.1:{grpc}{behind}");
+    if bucket.is_some() {
+        // A request a minute, so its idle timeout runs only once xtask
+        // is gone.
+        thread::spawn(move || {
+            let r = Remote { grpc, http };
+            loop {
+                thread::sleep(Duration::from_secs(60));
+                let _ = r.has(&format!("cas/{}", "0".repeat(64)));
+            }
+        });
+    }
     Ok(Remote { grpc, http })
 }
 
-/// Stops the bazel-remotes started.
+/// Stops the bazel-remotes started, each with a bucket behind it once
+/// its uploads are done.
 pub(crate) fn stop() {
-    for mut c in CHILDREN.lock().unwrap().drain(..) {
-        let _ = c.kill();
-        let _ = c.wait();
-        stop::forget_child(c.id());
+    for r in CHILDREN.lock().unwrap().drain(..) {
+        match r {
+            Running::Child(mut c) => {
+                let _ = c.kill();
+                let _ = c.wait();
+                stop::forget_child(c.id());
+            }
+            Running::Detached(pid, dir, pid_file) => {
+                wait_for_uploads(pid, &dir);
+                terminate(pid);
+                let _ = fs::remove_file(pid_file);
+            }
+        }
     }
+}
+
+/// Stops the bazel-remote an earlier xtask left on `dir` (named by
+/// `pid_file`), once its uploads are done.
+fn stop_earlier(pid_file: &Path, dir: &Path) {
+    let Some(pid) = fs::read_to_string(pid_file)
+        .ok()
+        .and_then(|t| t.trim().parse::<u32>().ok())
+    else {
+        return;
+    };
+    if !running(pid) {
+        return;
+    }
+    eprintln!(
+        "[xtask] an earlier bazel-remote is on {}: stopping it",
+        dir.display()
+    );
+    wait_for_uploads(pid, dir);
+    terminate(pid);
+}
+
+/// True if process `pid` is a bazel-remote.
+fn running(pid: u32) -> bool {
+    Command::new("ps")
+        .args(["-o", "comm=", "-p", &pid.to_string()])
+        .output()
+        .is_ok_and(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .trim()
+                .ends_with("bazel-remote")
+        })
+}
+
+/// Stops bazel-remote `pid` (SIGTERM) and waits up to 10 s for it to go.
+fn terminate(pid: u32) {
+    let _ = Command::new("kill").arg(pid.to_string()).status();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while running(pid) && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Waits until bazel-remote `pid` has no upload queued (at most
+/// [`UPLOADS_MAX`]), saying how many there are while it waits.
+fn wait_for_uploads(pid: u32, dir: &Path) {
+    let start = Instant::now();
+    let mut told: Option<Instant> = None;
+    while let Some(n) = pending(pid, dir).filter(|&n| n > 0) {
+        if start.elapsed() > UPLOADS_MAX {
+            eprintln!("[xtask] bazel-remote: gave up waiting for {n} uploads");
+            return;
+        }
+        if told.is_none_or(|t| t.elapsed() >= Duration::from_secs(5)) {
+            eprintln!("[xtask] bazel-remote: {n} uploads to the bucket pending");
+            told = Some(Instant::now());
+        }
+        thread::sleep(Duration::from_millis(250));
+    }
+}
+
+/// How many files under `dir` bazel-remote `pid` has open: its queued
+/// uploads (each holds its file until sent), and reads under way. None
+/// if lsof can't tell.
+fn pending(pid: u32, dir: &Path) -> Option<usize> {
+    let dir = fs::canonicalize(dir).ok()?;
+    let dir = format!("{}/", dir.display());
+    let out = Command::new("lsof")
+        .args(["-n", "-P", "-Fn", "-p", &pid.to_string()])
+        .output()
+        .ok()?;
+    let listing = String::from_utf8_lossy(&out.stdout);
+    Some(
+        listing
+            .lines()
+            .filter(|l| l.strip_prefix('n').is_some_and(|p| p.starts_with(&dir)))
+            .count(),
+    )
 }
 
 impl Remote {
