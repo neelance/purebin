@@ -51,13 +51,17 @@ fn setup(k: &mut Kernel) {
     k.exit_code(exit_code::phases(
         &[purebin_run::evaluate(run)],
         move |_, _| {
-            let names: Vec<_> = fs::walk(&store.tree().view())
+            // Sorted without their hashes, which differ between pins
+            // and architectures.
+            let mut names: Vec<_> = fs::walk(&store.tree().view())
                 .into_iter()
                 .map(|(path, _)| path)
                 .filter(|path| !path.contains(&b'/'))
+                .map(|name| name[33..].to_vec())
                 .collect();
+            names.sort();
             for name in names {
-                println!("/nix/store/{}", str::from_utf8(&name[33..]).unwrap_or("?"));
+                println!("/nix/store/{}", str::from_utf8(&name).unwrap_or("?"));
             }
         },
     ));

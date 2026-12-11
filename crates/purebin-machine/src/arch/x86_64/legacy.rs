@@ -11,15 +11,19 @@
 //! `arch_prctl`, which sets the thread pointer, is answered here: on
 //! AArch64 a program sets it without a syscall.
 //!
-//! A timeout given as milliseconds or a `timeval` (`poll`, `select`) is
-//! written as a `timespec` below the program's stack, under its red zone,
-//! where the thread doesn't keep anything; if that can't be written, the
-//! call gets a pointer that faults (`EFAULT`).
+//! `time` is `clock_gettime(CLOCK_REALTIME)`, its result the seconds;
+//! `alarm` is `setitimer(ITIMER_REAL)`, its result the old timer's.
+//!
+//! A structure the AArch64 call takes and the x86_64 one doesn't (a
+//! timeout given as milliseconds or a `timeval` (`poll`, `select`), the
+//! timers of `alarm`) is written below the program's stack, under its red
+//! zone, where the thread doesn't keep anything; if that can't be
+//! written, the call gets a pointer that faults (`EFAULT`).
 
 use super::trap::TrapFrame;
 use crate::nr;
 use crate::signal::{copy_in, copy_out};
-use crate::syscall::Native;
+use crate::syscall::{Errno, Native};
 
 const AT_FDCWD: u64 = -100i64 as u64;
 const AT_SYMLINK_NOFOLLOW: u64 = 0x100;
@@ -28,6 +32,8 @@ const SIGCHLD: u64 = 17;
 const CLONE_VM: u64 = 0x100;
 const CLONE_VFORK: u64 = 0x4000;
 const F_GETFD: u64 = 1;
+const CLOCK_REALTIME: u64 = 0;
+const ITIMER_REAL: u64 = 0;
 /// `O_WRONLY | O_CREAT | O_TRUNC`: `creat`.
 const CREAT_FLAGS: u64 = 0o1101;
 /// A pointer that faults, for a timeout that couldn't be written.
@@ -43,7 +49,7 @@ pub(crate) fn translate(frame: &mut TrapFrame) -> Option<Native> {
         frame.set_result(result);
         return None;
     }
-    let call = |nr: usize, args: [u64; 6]| Native { nr, args, result: None };
+    let call = |nr: usize, args: [u64; 6]| Native { nr, args, finish: None };
     Some(match n {
         nr::OPEN => call(nr::OPENAT, [AT_FDCWD, a[0], a[1], a[2], 0, 0]),
         nr::CREAT => call(nr::OPENAT, [AT_FDCWD, a[0], CREAT_FLAGS, a[1], 0, 0]),
@@ -66,7 +72,7 @@ pub(crate) fn translate(frame: &mut TrapFrame) -> Option<Native> {
         nr::DUP2 if a[0] as u32 == a[1] as u32 => Native {
             nr: nr::FCNTL,
             args: [a[0], F_GETFD, 0, 0, 0, 0],
-            result: Some(a[1] as u32 as u64),
+            finish: Some(|frame, _| Ok(frame.syscall_args()[1] as u32 as u64)),
         },
         nr::DUP2 => call(nr::DUP3, [a[0], a[1], 0, 0, 0, 0]),
         nr::FORK => call(nr::CLONE, [SIGCHLD, 0, 0, 0, 0, 0]),
@@ -80,6 +86,25 @@ pub(crate) fn translate(frame: &mut TrapFrame) -> Option<Native> {
         nr::EVENTFD => call(nr::EVENTFD2, [a[0], 0, 0, 0, 0, 0]),
         nr::SIGNALFD => call(nr::SIGNALFD4, [a[0], a[1], a[2], 0, 0, 0]),
         nr::INOTIFY_INIT => call(nr::INOTIFY_INIT1, [0; 6]),
+        // The harness's clock_gettime answers, as for a program with the
+        // vDSO (which this kernel doesn't give x86_64 programs yet).
+        nr::TIME => Native {
+            nr: nr::CLOCK_GETTIME,
+            args: [CLOCK_REALTIME, timespec(frame, 0, 0), 0, 0, 0, 0],
+            finish: Some(time),
+        },
+        // The old timer goes 32 bytes above the new one, zeroed first: a
+        // handler that doesn't write it reports none.
+        nr::ALARM => {
+            let new = scratch(frame);
+            let ok = put(new, &[0, 0, a[0] as u32 as u64, 0, 0, 0, 0, 0]);
+            let new = if ok { new } else { BAD };
+            Native {
+                nr: nr::SETITIMER,
+                args: [ITIMER_REAL, new, new.wrapping_add(32), 0, 0, 0],
+                finish: Some(alarm),
+            }
+        }
         nr::POLL => {
             let ms = a[2] as i32;
             let ts = if ms < 0 {
@@ -128,12 +153,50 @@ fn arch_prctl(code: u32, addr: u64) -> u64 {
     }
 }
 
-/// Writes a `timespec` below the program's stack (under its 128-byte red
-/// zone): its address, or [`BAD`].
+/// `time(tloc)`'s result, from `clock_gettime`'s `timespec`: the
+/// seconds, also written to `*tloc` unless it's null.
+fn time(frame: &TrapFrame, _: u64) -> Result<u64, Errno> {
+    let mut sec = [0u8; 8];
+    if !copy_in(scratch(frame), &mut sec) {
+        return Err(Errno::EFAULT);
+    }
+    let tloc = frame.syscall_args()[0];
+    if tloc != 0 && !copy_out(tloc, &sec) {
+        return Err(Errno::EFAULT);
+    }
+    Ok(u64::from_ne_bytes(sec))
+}
+
+/// `alarm(seconds)`'s result, from `setitimer`'s old timer: the seconds
+/// it had left, rounded up (0: none).
+fn alarm(frame: &TrapFrame, _: u64) -> Result<u64, Errno> {
+    let mut old = [0u8; 16];
+    if !copy_in(scratch(frame) + 32 + 16, &mut old) {
+        return Err(Errno::EFAULT);
+    }
+    let sec = u64::from_ne_bytes(old[..8].try_into().unwrap());
+    let usec = u64::from_ne_bytes(old[8..].try_into().unwrap());
+    Ok(sec + (usec > 0) as u64)
+}
+
+/// Where a translated call's structures go (64 bytes): below the
+/// program's stack, under its 128-byte red zone, where the thread keeps
+/// nothing.
+fn scratch(frame: &TrapFrame) -> u64 {
+    (frame.sp() - 128 - 64) & !15
+}
+
+/// Writes `words` at `at`; false if that faults.
+fn put(at: u64, words: &[u64]) -> bool {
+    let mut bytes = [0u8; 64];
+    for (b, w) in bytes.chunks_mut(8).zip(words) {
+        b.copy_from_slice(&w.to_ne_bytes());
+    }
+    copy_out(at, &bytes[..words.len() * 8])
+}
+
+/// Writes a `timespec` at [`scratch`]: its address, or [`BAD`].
 fn timespec(frame: &TrapFrame, sec: u64, nsec: u64) -> u64 {
-    let at = (frame.sp() - 128 - 16) & !15;
-    let mut ts = [0u8; 16];
-    ts[..8].copy_from_slice(&sec.to_ne_bytes());
-    ts[8..].copy_from_slice(&nsec.to_ne_bytes());
-    if copy_out(at, &ts) { at } else { BAD }
+    let at = scratch(frame);
+    if put(at, &[sec, nsec]) { at } else { BAD }
 }

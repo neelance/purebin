@@ -70,7 +70,7 @@ pub(crate) fn translate(frame: &mut trap::TrapFrame) -> Option<crate::syscall::N
     Some(crate::syscall::Native {
         nr: frame.syscall_nr(),
         args: frame.syscall_args(),
-        result: None,
+        finish: None,
     })
 }
 

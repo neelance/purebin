@@ -93,15 +93,17 @@ pub struct Ctx<'a> {
 
 /// A syscall as the handlers see it: an architecture's call that another
 /// call serves (x86_64's `open`, served by `openat`) is translated into
-/// that one before dispatch (`arch::translate`), with the result it
-/// returns on success if that differs (`dup2(fd, fd)`). What another
+/// that one before dispatch (`arch::translate`). Where the call's result
+/// differs from the one serving it (`dup2(fd, fd)` returns `fd`, `time`
+/// the seconds of `clock_gettime`), `finish` makes it from that one's
+/// success, for a handler that answers at once. What another
 /// architecture does without a syscall (x86_64's `arch_prctl` setting
 /// the thread pointer, an instruction on AArch64) the architecture
 /// answers itself: no harness registers it.
 pub(crate) struct Native {
     pub(crate) nr: usize,
     pub(crate) args: [u64; 6],
-    pub(crate) result: Option<u64>,
+    pub(crate) finish: Option<fn(&TrapFrame, u64) -> Result<u64, Errno>>,
 }
 
 impl Ctx<'_> {
@@ -356,7 +358,7 @@ pub(crate) fn dispatch(frame: &mut TrapFrame) {
     let Some(Native {
         nr,
         args,
-        result: on_success,
+        finish,
     }) = crate::arch::translate(frame)
     else {
         return thread::schedule_if_needed(frame);
@@ -408,7 +410,10 @@ pub(crate) fn dispatch(frame: &mut TrapFrame) {
         None => stop(nr, call.as_ref().unwrap(), frame.at_syscall()),
     };
 
-    let result = result.map(|v| on_success.unwrap_or(v));
+    let result = match finish {
+        Some(finish) => result.and_then(|v| finish(frame, v)),
+        None => result,
+    };
     frame.set_result(match result {
         Ok(v) => v,
         Err(e) => (-(e.0 as i64)) as u64,

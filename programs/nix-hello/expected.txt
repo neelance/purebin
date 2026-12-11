@@ -1,6 +1,6 @@
 Hello from the Nix store!
-/nix/store/hello-2.12.3
 /nix/store/glibc-2.44-57
-/nix/store/xgcc-16.2.0-libgcc
-/nix/store/libunistring-1.4.2
+/nix/store/hello-2.12.3
 /nix/store/libidn2-2.3.8
+/nix/store/libunistring-1.4.2
+/nix/store/xgcc-16.2.0-libgcc
