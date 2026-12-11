@@ -1,0 +1,3 @@
+# The image needs only rust-toolchain.toml (Containerfile).
+*
+!rust-toolchain.toml

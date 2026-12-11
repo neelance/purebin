@@ -38,7 +38,9 @@ from the host), bazel-remote (the action cache). rustup is keg-only:
 put `/opt/homebrew/opt/rustup/bin` on the `PATH` if `cargo` is missing.
 On Linux (arm64 uses KVM, x86_64 emulates): rustup, QEMU
 (`qemu-system-aarch64`), gvproxy (Fedora: `gvisor-tap-vsock`; Debian:
-`gvproxy`), and bazel-remote's release binary on the `PATH`. `cargo doc` in `crates/purebin-all` builds the docs of every
+`gvproxy`), and bazel-remote's release binary on the `PATH`. The
+`Containerfile` is all of it, on Fedora (its comments say how to run
+the suite in it, also on a Mac in a Podman machine). `cargo doc` in `crates/purebin-all` builds the docs of every
 crate: what a harness uses is explained there, and this guide points to
 it. Deferred improvements: `docs/IDEAS.md`; how the Rust is written:
 `docs/CONVENTIONS.md`.
