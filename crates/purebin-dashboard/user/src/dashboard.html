@@ -128,9 +128,10 @@ const entryKind = (e) => (e.kind === 'group' ? groupKind(e) : kind(e.status));
 // An entry that stands out: executing or failed.
 const notable = (e) => ['run', 'fail'].includes(entryKind(e));
 
-// A group: its counts in words and as a bar, then its parts. One with at
-// most 10 unfolds to show them all; a bigger one links to its own page.
-// Folded, its parts executing or failed show.
+// A group: its counts in words and, unless all its runs are done, as a
+// bar, then its parts. One with at most 10 unfolds to show them all; a
+// bigger one links to its own page. Folded, its parts executing or failed
+// show.
 function group(g, now) {
   const key = `group ${g.id}`;
   const open = g.all && chosen.get(key) === true;
@@ -148,11 +149,11 @@ function group(g, now) {
       <div class="head"><span class="dot"></span><span class="name">${esc(g.name)}</span>
         <span class="status">${counts.length ? counts.join(', ') : 'all done'}</span></div>
       <div class="facts">${fold}<span>${done} done</span></div>
-      <div class="bar">
+      ${done === g.runs ? '' : `<div class="bar">
         <span style="width:${pct(done)}%;background:var(--ok)"></span>
         <span style="width:${pct(g.failed)}%;background:var(--fail)"></span>
         <span style="width:${pct(g.executing)}%;background:var(--run)"></span>
-      </div>
+      </div>`}
       ${parts.length ? `<ul class="shown">${parts.map((e) => entry(e, now)).join('')}</ul>` : ''}
     </li>`;
 }
