@@ -1,0 +1,9 @@
+/* Linux's vDSO version for these on x86_64, which glibc, musl and Go ask
+   for. __purebin_counter_hz: the TSC's rate, which the loader writes. */
+LINUX_2.6 {
+    global:
+        __vdso_clock_gettime;
+        __vdso_clock_getres;
+        __purebin_counter_hz;
+    local: *;
+};

@@ -58,12 +58,11 @@ const AT_SYSINFO_EHDR: u64 = 33;
 /// The vDSO (`user/`, built into `bin/vdso.so`): `clock_gettime` and
 /// `clock_getres` without a syscall for the clocks that only read the
 /// counter, as Linux's. Each process gets it unless its program opted out
-/// ([`Process::no_vdso`]). It's code only, under a page, copied into each
-/// process's own page. x86_64 has none yet: its programs make the syscalls.
-#[cfg(target_arch = "aarch64")]
+/// ([`Process::no_vdso`]). It's under a page, copied into each process's
+/// own page, where the loader writes the counter's rate if the vDSO has a
+/// place for it (`__purebin_counter_hz`: x86_64's, whose programs can't
+/// read the TSC's).
 static VDSO: Option<&[u8]> = Some(crate::include_aligned!("../../bin/vdso.so"));
-#[cfg(not(target_arch = "aarch64"))]
-static VDSO: Option<&[u8]> = None;
 
 /// The address of the vDSO's function `name` once mapped, from its
 /// dynamic symbols. Its addresses are its file offsets (`user/vdso.lds`).
@@ -112,7 +111,8 @@ pub struct ProcessInfo {
     /// Next address for an anonymous `mmap` without `MAP_FIXED`.
     pub mmap_next: usize,
     /// Where a signal handler without a restorer returns: the vDSO's
-    /// `__kernel_rt_sigreturn`, or 0 without a vDSO.
+    /// The vDSO's `__kernel_rt_sigreturn`, or 0 without one (no vDSO,
+    /// or x86_64's, where libc always gives its own restorer).
     pub sigreturn: u64,
     /// Its signals' actions.
     pub signals: Actions,
@@ -347,7 +347,11 @@ pub(crate) fn load_program(p: &'static Process, file: &Bytes) -> TrapFrame {
         if process::several_processes() {
             add_module(b"[vdso]", VDSO_BASE, VDSO_BASE, loaded.end);
         }
-        sigreturn = vdso_symbol(b"__kernel_rt_sigreturn").expect("the vDSO's rt_sigreturn") as u64;
+        if let Some(at) = vdso_symbol(b"__purebin_counter_hz") {
+            let written = crate::signal::copy_out(at as u64, &arch::counter().1.to_ne_bytes());
+            assert!(written, "the vDSO's counter rate is mapped");
+        }
+        sigreturn = vdso_symbol(b"__kernel_rt_sigreturn").map_or(0, |a| a as u64);
     }
     let phdr_addr = program.phdr;
     let phnum = program.phnum;

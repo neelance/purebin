@@ -86,8 +86,8 @@ pub(crate) fn translate(frame: &mut TrapFrame) -> Option<Native> {
         nr::EVENTFD => call(nr::EVENTFD2, [a[0], 0, 0, 0, 0, 0]),
         nr::SIGNALFD => call(nr::SIGNALFD4, [a[0], a[1], a[2], 0, 0, 0]),
         nr::INOTIFY_INIT => call(nr::INOTIFY_INIT1, [0; 6]),
-        // The harness's clock_gettime answers, as for a program with the
-        // vDSO (which this kernel doesn't give x86_64 programs yet).
+        // The harness's clock_gettime answers: the vDSO has no time (the
+        // wall clock is the harness's), so glibc makes this call.
         nr::TIME => Native {
             nr: nr::CLOCK_GETTIME,
             args: [CLOCK_REALTIME, timespec(frame, 0, 0), 0, 0, 0, 0],
