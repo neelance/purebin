@@ -355,9 +355,24 @@ fn qemu(
     }
     // GICv3 in both modes; emulated, QEMU would pick v2
     // (`purebin_machine::irq`).
-    cmd.args(["-machine", "virt,gic-version=3", "-m", "24G"]) // purebin_machine::mmu::RAM_SIZE
-        // Every core the host has: the kernel uses them all (`purebin_machine::cores`).
-        .args(["-smp", &host_cores().to_string()])
+    // RAM: purebin_machine::mmu::RAM_SIZE. QEMU touches only the pages the
+    // kernel uses, but Linux refuses to reserve more than RAM and swap
+    // (heuristic overcommit) on a smaller host, so there it's mapped
+    // without a reservation (MAP_NORESERVE; Linux-only in QEMU).
+    if cfg!(target_os = "linux") {
+        cmd.args([
+            "-object",
+            "memory-backend-ram,id=ram,size=24G,reserve=off",
+            "-machine",
+            "virt,gic-version=3,memory-backend=ram",
+            "-m",
+            "24G",
+        ]);
+    } else {
+        cmd.args(["-machine", "virt,gic-version=3", "-m", "24G"]);
+    }
+    // Every core the host has: the kernel uses them all (`purebin_machine::cores`).
+    cmd.args(["-smp", &host_cores().to_string()])
         .args(["-display", "none", "-monitor", "none", "-serial", "stdio"])
         .args(["-serial", "file:/dev/stderr"])
         .arg("-kernel")
