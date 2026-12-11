@@ -1,0 +1,75 @@
+cond broadcast: 4 of 4 woke
+futex wait_bitset timeout: ETIMEDOUT, waited >= 20ms: yes, < 1s: yes
+futex wait_bitset value mismatch: EAGAIN
+epoll_ctl on a regular file: EPERM
+epoll_wait 50ms with unrelated eventfd writes: 0 events, waited >= 50ms: yes, < 200ms: yes
+EPOLLET eventfd: after a write 1, again 0, after another write 1
+EPOLLONESHOT eventfd: first 1, after a write 0, after EPOLL_CTL_MOD 1
+mmap MAP_FIXED_NOREPLACE over a mapping: EEXIST, old byte kept: yes
+brk shrink then grow: new pages zeroed: yes
+writev with a bad second buffer: returned 5 (ok), file "hello"
+readv with a bad second buffer: returned 3 (ok)
+pread negative offset: EINVAL
+pwrite negative offset: EINVAL
+read bad fd and bad buffer: EBADF
+write bad fd and bad buffer: EBADF
+F_SETFL O_APPEND: ok, F_GETFL has O_APPEND: yes, file "abcde"
+pwrite at 0 on an O_APPEND fd: file "abcdeXY"
+open existing file with trailing slash: ENOTDIR
+create with trailing slash: EISDIR
+stat with trailing slash: ENOTDIR
+open 5000-byte path: ENAMETOOLONG
+open 300-byte name: ENAMETOOLONG
+mkdir at 803 bytes: ok
+create at 809 bytes: ok
+read back: deep
+stat: ok, size 5
+create 255-byte name: ok
+st_nlink before/after unlink while open: 1/0
+mkdir: ok, again: EEXIST
+mkdir d/sub: ok
+stat dir: ok, S_ISDIR: yes; with trailing slash: ok
+stat .: ok, S_ISDIR: yes
+stat through a file (d/f1/x): ENOTDIR
+open dir for writing: EISDIR
+open file with O_DIRECTORY: ENOTDIR
+read a dir fd: EISDIR
+getdents64 into 10 bytes: EINVAL
+list d: ../ ./ f1 sub/
+list d after rewinddir: ../ ./ f1 sub/
+rmdir non-empty: ENOTEMPTY
+unlink a dir: EISDIR
+rmdir a file: ENOTDIR
+rmdir d/sub: ok, rmdir d: ok
+stat removed dir: ENOENT
+dup shares the offset: yes
+dup is the lowest free fd: yes
+F_GETFD after dup: 0
+read through the dup after closing the original: "abc"
+dup3 to itself: EINVAL
+dup3 with bad flags: EINVAL
+dup3 from a bad fd: EBADF
+dup3 to 100 with O_CLOEXEC: 100, F_GETFD 1
+dup3 onto an open fd: dup.txt "abcXY", other.txt ""
+dup2 to itself: ok
+F_DUPFD from 50: 50, F_GETFD 0
+F_DUPFD_CLOEXEC from 50: 51, F_GETFD 1
+F_GETFD after open with and without O_CLOEXEC: 1 0
+close: ok, again: EBADF
+written through dup(1)
+dup3(bad, bad): EINVAL
+epoll watching itself: EINVAL
+rename /: EBUSY
+brk grown: yes, shrunk and grown again: whole pages zeroed: yes
+lseek on a pipe: ESPIPE, pread: ESPIPE
+write to a pipe's read end: EBADF, read from its write end: EBADF
+O_NONBLOCK set through a dup: read EAGAIN
+pipe read end, writer closed: 1 event(s) 0x10
+pipe write end, reader closed: 1 event(s) 0xc
+zero-length write without a reader: ok, one byte: EPIPE
+F_SETFL O_APPEND|O_NONBLOCK on a file: rdwr yes append yes nonblock yes; write lands at the end, offset 4
+write to O_RDONLY: EBADF, read from O_WRONLY: EBADF, ftruncate O_RDONLY: EINVAL
+blocking eventfd read: 8 bytes, value 5
+clock_nanosleep TIMER_ABSTIME, negative seconds: EINVAL, negative nanoseconds: EINVAL
+vdso: none; CLOCK_MONOTONIC from it and the syscall in order: yes; same resolution: yes
+200 separate mappings: each made, or ENOMEM from then on: yes

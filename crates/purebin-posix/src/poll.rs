@@ -55,12 +55,33 @@ use crate::fd::{
 use crate::time::{Timespec, deadline_after};
 
 /// `struct epoll_event` on AArch64 (not packed): events, padding, data.
+#[cfg(not(target_arch = "x86_64"))]
 #[derive(Clone, Copy, Default)]
 #[repr(C)]
 pub struct EpollEvent {
     pub events: u32,
     pub pad: u32,
     pub data: u64,
+}
+
+/// `struct epoll_event` on x86_64: packed, 12 bytes.
+#[cfg(target_arch = "x86_64")]
+#[derive(Clone, Copy, Default)]
+#[repr(C, packed)]
+pub struct EpollEvent {
+    pub events: u32,
+    pub data: u64,
+}
+
+impl EpollEvent {
+    #[allow(clippy::needless_update)] // x86_64's has no padding
+    pub fn new(events: u32, data: u64) -> EpollEvent {
+        EpollEvent {
+            events,
+            data,
+            ..Default::default()
+        }
+    }
 }
 
 // SAFETY: integers only, `#[repr(C)]`: any bytes are a value.
@@ -188,7 +209,7 @@ pub mod handlers {
                 let now = file.as_ref().and_then(|f| f.file.readiness()).unwrap_or(0);
                 let ready = now & (i.events | EPOLLERR | EPOLLHUP);
                 if ready != 0 {
-                    events.add(n).write(ctx, EpollEvent { events: ready, pad: 0, data: i.data })?;
+                    events.add(n).write(ctx, EpollEvent::new(ready, i.data))?;
                     n += 1;
                     if let Some(w) = ep.interests.borrow_mut().iter_mut().find(|w| w.fd == i.fd) {
                         w.reported = Some(generation);

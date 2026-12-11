@@ -64,6 +64,16 @@ pub(crate) mod fw_cfg {
     }
 }
 
+/// The call `frame` makes: AArch64's syscalls are the ones handlers
+/// serve (x86_64 translates its own, `arch/x86_64/legacy.rs`).
+pub(crate) fn translate(frame: &mut trap::TrapFrame) -> Option<crate::syscall::Native> {
+    Some(crate::syscall::Native {
+        nr: frame.syscall_nr(),
+        args: frame.syscall_args(),
+        result: None,
+    })
+}
+
 /// The name programs see (`AT_PLATFORM`, `uname`'s machine).
 pub const PLATFORM: &str = "aarch64";
 /// The ELF header's `e_machine` of programs this kernel runs (`EM_AARCH64`).
@@ -197,14 +207,6 @@ pub unsafe fn load_root(root: usize) {
             options(nostack),
         );
     }
-}
-
-/// Current exception level (0-3).
-pub fn current_el() -> u64 {
-    let el: u64;
-    // SAFETY: reading a system register has no effect.
-    unsafe { asm!("mrs {}, CurrentEL", out(reg) el, options(nomem, nostack)) };
-    (el >> 2) & 0b11
 }
 
 

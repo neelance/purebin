@@ -35,6 +35,7 @@ struct timespec {
 }
 
 /// `struct stat` of aarch64 musl (arch/aarch64/bits/stat.h).
+#[cfg(target_arch = "aarch64")]
 #[repr(C)]
 struct stat {
     st_dev: u64,
@@ -53,6 +54,27 @@ struct stat {
     st_mtim: timespec,
     st_ctim: timespec,
     __unused: [c_uint; 2],
+}
+
+/// musl's `struct stat` for x86_64 (arch/x86_64/bits/stat.h).
+#[cfg(target_arch = "x86_64")]
+#[repr(C)]
+struct stat {
+    st_dev: u64,
+    st_ino: u64,
+    st_nlink: u64,
+    st_mode: c_uint,
+    st_uid: c_uint,
+    st_gid: c_uint,
+    __pad0: c_uint,
+    st_rdev: u64,
+    st_size: i64,
+    st_blksize: i64,
+    st_blocks: i64,
+    st_atim: timespec,
+    st_mtim: timespec,
+    st_ctim: timespec,
+    __unused: [i64; 3],
 }
 
 #[link(name = "c")]
@@ -92,7 +114,10 @@ const O_WRONLY: c_int = 0o1;
 const O_CREAT: c_int = 0o100;
 const O_EXCL: c_int = 0o200;
 const O_TRUNC: c_int = 0o1000;
+#[cfg(target_arch = "aarch64")]
 const O_NOFOLLOW: c_int = 0o100000;
+#[cfg(target_arch = "x86_64")]
+const O_NOFOLLOW: c_int = 0o400000;
 const ENOENT: c_int = 2;
 const EEXIST: c_int = 17;
 const ENOTDIR: c_int = 20;

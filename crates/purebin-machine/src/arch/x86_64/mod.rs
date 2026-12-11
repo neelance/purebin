@@ -19,6 +19,7 @@ use crate::cores::MAX_CORES;
 
 pub(crate) mod boot;
 pub mod irq;
+mod legacy;
 pub mod nr;
 pub mod pte;
 pub(crate) mod sha256;
@@ -26,6 +27,8 @@ pub mod signal;
 pub mod simd;
 pub mod trap;
 pub mod uart;
+
+pub(crate) use legacy::translate;
 
 /// The name programs see (`AT_PLATFORM`, `uname`'s machine).
 pub const PLATFORM: &str = "x86_64";
@@ -195,6 +198,15 @@ pub(crate) fn inb(port: u16) -> u8 {
     // SAFETY: as above.
     unsafe { asm!("in al, dx", in("dx") port, out("al") v, options(nomem, nostack)) };
     v
+}
+
+/// The FP/SIMD state components enabled (XCR0): x87 and SSE, and AVX
+/// where the CPU has it (`trap::init_core`).
+pub(crate) fn xcr0() -> u64 {
+    let (lo, hi): (u32, u32);
+    // SAFETY: reading XCR0; CR4.OSXSAVE is set at boot.
+    unsafe { asm!("xgetbv", in("ecx") 0, out("eax") lo, out("edx") hi, options(nomem, nostack)) };
+    (hi as u64) << 32 | lo as u64
 }
 
 /// `cpuid` leaf `leaf`, subleaf `sub`: (eax, ebx, ecx, edx).

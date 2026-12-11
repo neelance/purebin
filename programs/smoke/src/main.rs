@@ -9,6 +9,6 @@ use purebin_machine::{Kernel, arch, klog, println};
 purebin_machine::entry!(setup);
 
 fn setup(_k: &mut Kernel) {
-    klog!("smoke test running at EL{}", arch::current_el());
+    klog!("smoke test running on {}", arch::PLATFORM);
     println!("hello from purebin");
 }

@@ -32,6 +32,7 @@ struct timespec {
 }
 
 /// musl's `struct stat` for aarch64 (arch/aarch64/bits/stat.h).
+#[cfg(target_arch = "aarch64")]
 #[repr(C)]
 struct stat {
     st_dev: u64,
@@ -50,6 +51,27 @@ struct stat {
     st_mtim: timespec,
     st_ctim: timespec,
     __unused: [c_uint; 2],
+}
+
+/// musl's `struct stat` for x86_64 (arch/x86_64/bits/stat.h).
+#[cfg(target_arch = "x86_64")]
+#[repr(C)]
+struct stat {
+    st_dev: u64,
+    st_ino: u64,
+    st_nlink: u64,
+    st_mode: c_uint,
+    st_uid: c_uint,
+    st_gid: c_uint,
+    __pad0: c_uint,
+    st_rdev: u64,
+    st_size: i64,
+    st_blksize: i64,
+    st_blocks: i64,
+    st_atim: timespec,
+    st_mtim: timespec,
+    st_ctim: timespec,
+    __unused: [i64; 3],
 }
 
 #[repr(C)]
@@ -194,7 +216,10 @@ const O_CREAT: c_int = 0o100;
 const O_TRUNC: c_int = 0o1000;
 const O_APPEND: c_int = 0o2000;
 const O_NONBLOCK: c_int = 0o4000;
+#[cfg(target_arch = "aarch64")]
 const O_DIRECTORY: c_int = 0o40000;
+#[cfg(target_arch = "x86_64")]
+const O_DIRECTORY: c_int = 0o200000;
 const O_CLOEXEC: c_int = 0o2000000;
 const O_PATH: c_int = 0o10000000;
 const O_SEARCH: c_int = O_PATH;
@@ -228,11 +253,26 @@ const FUTEX_PRIVATE_FLAG: c_int = 128;
 const FUTEX_BITSET_MATCH_ANY: c_uint = 0xffffffff;
 
 // aarch64's (the generic) syscall numbers.
+#[cfg(target_arch = "aarch64")]
 const SYS_GETDENTS64: c_long = 61;
+#[cfg(target_arch = "x86_64")]
+const SYS_GETDENTS64: c_long = 217;
+#[cfg(target_arch = "aarch64")]
 const SYS_FUTEX: c_long = 98;
+#[cfg(target_arch = "x86_64")]
+const SYS_FUTEX: c_long = 202;
+#[cfg(target_arch = "aarch64")]
 const SYS_CLOCK_GETTIME: c_long = 113;
+#[cfg(target_arch = "x86_64")]
+const SYS_CLOCK_GETTIME: c_long = 228;
+#[cfg(target_arch = "aarch64")]
 const SYS_CLOCK_GETRES: c_long = 114;
+#[cfg(target_arch = "x86_64")]
+const SYS_CLOCK_GETRES: c_long = 229;
+#[cfg(target_arch = "aarch64")]
 const SYS_BRK: c_long = 214;
+#[cfg(target_arch = "x86_64")]
+const SYS_BRK: c_long = 12;
 
 const CLOCK_MONOTONIC: c_int = 1;
 const TIMER_ABSTIME: c_int = 1;

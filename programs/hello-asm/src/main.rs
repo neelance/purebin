@@ -18,8 +18,5 @@ fn setup(k: &mut Kernel) {
         WRITE           => console::write,
         EXIT_GROUP      => process::exit,
     });
-    // musl sets its thread pointer with a syscall on x86_64.
-    #[cfg(target_arch = "x86_64")]
-    p.syscall(purebin_machine::nr::ARCH_PRCTL, process::arch_prctl);
     k.exit_code(p);
 }

@@ -151,7 +151,9 @@ use purebin_machine::args::{FdNum, UserPtr};
 use purebin_machine::syscall::{Ctx, Errno};
 use purebin_machine::{Bytes, handler};
 
-use crate::fd::{Fds, O_ACCMODE, O_CLOEXEC, Open, OpenFile, S_IFDIR, S_IFLNK, Stat};
+use crate::fd::{
+    Fds, O_ACCMODE, O_CLOEXEC, O_DIRECTORY, O_NOFOLLOW, Open, OpenFile, S_IFDIR, S_IFLNK, Stat,
+};
 
 const AT_EMPTY_PATH: u32 = 0x1000;
 const AT_SYMLINK_NOFOLLOW: u32 = 0x100;
@@ -159,7 +161,6 @@ const AT_REMOVEDIR: u32 = 0x200;
 const O_CREAT: u32 = 0o100;
 const O_EXCL: u32 = 0o200;
 const O_TRUNC: u32 = 0o1000;
-const O_DIRECTORY: u32 = 0o40000; // AArch64 value
 const PATH_MAX: usize = 4096;
 
 /// How a file is opened.
@@ -1402,8 +1403,6 @@ pub mod handlers {
         }
     }
 
-    const O_NOFOLLOW: u32 = 0o100000; // AArch64 value
-
     handler! {
         /// `openat(dirfd, path, flags, mode)`: opens or creates a file, or
         /// opens a directory read-only (list it with `getdents64`). Follows
@@ -1496,9 +1495,9 @@ pub mod handlers {
         /// `newfstatat(dirfd, path, statbuf, flags)`: `stat`; `lstat` with
         /// `AT_SYMLINK_NOFOLLOW`; with `AT_EMPTY_PATH`, the descriptor
         /// `dirfd` itself.
-        pub fn newfstatat(this: &Files, ctx, dirfd: FdNum, path: UserPtr<u8>, buf: UserPtr<Stat>, flags: u32) -> SysResult {
+        pub fn newfstatat(this: &Files, ctx, dirfd: FdNum, path: UserPtr<u8>, buf: UserPtr<fd::LinuxStat>, flags: u32) -> SysResult {
             let st = this.stat_at(ctx, dirfd, path, flags)?;
-            buf.write(ctx, st)?;
+            buf.write(ctx, fd::LinuxStat::from(st))?;
             Ok(0)
         }
     }

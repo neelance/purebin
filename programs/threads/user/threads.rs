@@ -81,6 +81,16 @@ global_asm!(
 
 fn tls_tag() -> *mut c_ulong {
     let p: *mut c_ulong;
+    #[cfg(target_arch = "x86_64")]
+    unsafe {
+        asm!(
+            "mov {p}, qword ptr fs:[0]",
+            "lea {p}, [{p} + tls_tag@TPOFF]",
+            p = out(reg) p,
+            options(nostack, pure, readonly, preserves_flags),
+        );
+    }
+    #[cfg(target_arch = "aarch64")]
     unsafe {
         asm!(
             "mrs {p}, tpidr_el0",
@@ -104,6 +114,7 @@ static mut TLS_BAD: [c_int; THREADS] = [0; THREADS];
 // Puts `tag` into v0, v16 and v31 (both halves) and FPCR's rounding mode,
 // yields with a raw syscall (another thread runs and does the same with its
 // own tag), and returns 1 if all of it is still there.
+#[cfg(target_arch = "aarch64")]
 fn fp_survives_yield(tag: c_ulong, rmode: c_ulong) -> c_int {
     let (lo0, lo16, lo31, hi31, fpcr): (c_ulong, c_ulong, c_ulong, c_ulong, c_ulong);
     unsafe {
@@ -138,6 +149,49 @@ fn fp_survives_yield(tag: c_ulong, rmode: c_ulong) -> c_int {
         );
     }
     (lo0 == tag && lo16 == tag && lo31 == tag && hi31 == tag && ((fpcr >> 22) & 3) == rmode)
+        as c_int
+}
+
+// The same on x86_64: xmm0, xmm8 and xmm15 (both halves) and MXCSR's
+// rounding control.
+#[cfg(target_arch = "x86_64")]
+fn fp_survives_yield(tag: c_ulong, rmode: c_ulong) -> c_int {
+    let (lo0, lo8, lo15, hi15, mxcsr): (c_ulong, c_ulong, c_ulong, c_ulong, u32);
+    let mut csr: u32 = 0;
+    unsafe {
+        asm!(
+            "stmxcsr [{csr}]",
+            "and dword ptr [{csr}], 0xffff9fff",
+            "or dword ptr [{csr}], {rm:e}",
+            "ldmxcsr [{csr}]",
+            "movq xmm0, {t}",
+            "punpcklqdq xmm0, xmm0",
+            "movdqa xmm8, xmm0",
+            "movdqa xmm15, xmm0",
+            "mov eax, 24", // sched_yield
+            "syscall",
+            "movq {lo0}, xmm0",
+            "movq {lo8}, xmm8",
+            "movq {lo15}, xmm15",
+            "pextrq {hi15}, xmm15, 1",
+            "stmxcsr [{csr}]",
+            csr = in(reg) &raw mut csr,
+            lo0 = out(reg) lo0,
+            lo8 = out(reg) lo8,
+            lo15 = out(reg) lo15,
+            hi15 = out(reg) hi15,
+            t = in(reg) tag,
+            rm = in(reg) rmode << 13,
+            out("rax") _,
+            out("rcx") _,
+            out("r11") _,
+            out("xmm0") _,
+            out("xmm8") _,
+            out("xmm15") _,
+        );
+        mxcsr = csr;
+    }
+    (lo0 == tag && lo8 == tag && lo15 == tag && hi15 == tag && ((mxcsr >> 13) & 3) as c_ulong == rmode)
         as c_int
 }
 

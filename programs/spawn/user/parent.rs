@@ -368,7 +368,10 @@ unsafe extern "C" fn main() -> c_int {
         }
         if pid == 0 {
             // A crash: a write to address 0.
+            #[cfg(target_arch = "aarch64")]
             core::arch::asm!("str {v:w}, [{p}]", v = in(reg) 1, p = in(reg) 0usize);
+            #[cfg(target_arch = "x86_64")]
+            core::arch::asm!("mov dword ptr [{p}], {v:e}", v = in(reg) 1, p = in(reg) 0usize);
             _exit(0);
         }
         w = waitpid(pid, &mut st, 0);

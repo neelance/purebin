@@ -61,6 +61,19 @@ pub const O_RDWR: u32 = 2;
 pub const O_APPEND: u32 = 0o2000;
 pub const O_NONBLOCK: u32 = 0o4000;
 pub const O_CLOEXEC: u32 = 0o2000000;
+// The flags whose values differ between the architectures.
+#[cfg(not(target_arch = "x86_64"))]
+pub const O_DIRECTORY: u32 = 0o40000;
+#[cfg(not(target_arch = "x86_64"))]
+pub const O_NOFOLLOW: u32 = 0o100000;
+#[cfg(not(target_arch = "x86_64"))]
+pub const O_DIRECT: u32 = 0o200000;
+#[cfg(target_arch = "x86_64")]
+pub const O_DIRECTORY: u32 = 0o200000;
+#[cfg(target_arch = "x86_64")]
+pub const O_NOFOLLOW: u32 = 0o400000;
+#[cfg(target_arch = "x86_64")]
+pub const O_DIRECT: u32 = 0o40000;
 
 /// Readiness bits for [`OpenFile::readiness`] (the epoll values).
 pub const EPOLLIN: u32 = 0x1;
@@ -879,9 +892,9 @@ pub mod handlers {
 
     handler! {
         /// `fstat(fd, statbuf)`
-        pub fn fstat(this: &Fds, ctx, fd: FdNum, buf: UserPtr<Stat>) -> SysResult {
+        pub fn fstat(this: &Fds, ctx, fd: FdNum, buf: UserPtr<LinuxStat>) -> SysResult {
             let st = this.get(fd.raw())?.file.stat();
-            buf.write(ctx, st)?;
+            buf.write(ctx, LinuxStat::from(st))?;
             Ok(0)
         }
     }
@@ -1017,9 +1030,9 @@ pub mod handlers {
                 F_SETLK | F_SETLKW | F_OFD_SETLK | F_OFD_SETLKW => Ok(0),
                 F_SETFL => {
                     const O_ASYNC: u64 = 0o20000;
-                    const O_DIRECT: u64 = 0o200000; // AArch64 value
-                    if arg & (O_ASYNC | O_DIRECT) != 0 {
-                        return Err(ctx.unsupported(format_args!("F_SETFL flags {:#o}", arg & (O_ASYNC | O_DIRECT))));
+                    let unserved = arg & (O_ASYNC | O_DIRECT as u64);
+                    if unserved != 0 {
+                        return Err(ctx.unsupported(format_args!("F_SETFL flags {unserved:#o}")));
                     }
                     let keep = e.file.flags() & !(O_APPEND | O_NONBLOCK);
                     e.file.flags.set(keep | arg as u32 & (O_APPEND | O_NONBLOCK));
@@ -1188,7 +1201,8 @@ impl Fds {
     }
 }
 
-/// Linux `struct stat` on AArch64 (asm-generic layout).
+/// A file's status, as the kernel keeps it: Linux's `struct stat` on
+/// AArch64 (the asm-generic layout). Programs get [`LinuxStat`].
 #[derive(Clone, Copy, Default)]
 #[repr(C)]
 pub struct Stat {
@@ -1216,6 +1230,69 @@ pub struct Stat {
 // SAFETY: integers only, `#[repr(C)]`: any bytes are a value.
 unsafe impl purebin_machine::Plain for Stat {}
 const _: () = assert!(size_of::<Stat>() == 128);
+
+/// `struct stat` as the kernel's architecture lays it out for programs:
+/// [`Stat`] itself on AArch64.
+#[cfg(not(target_arch = "x86_64"))]
+pub type LinuxStat = Stat;
+
+/// `struct stat` as x86_64 lays it out for programs: `nlink` before
+/// `mode`, and 64-bit `nlink` and `blksize`.
+#[cfg(target_arch = "x86_64")]
+#[derive(Clone, Copy, Default)]
+#[repr(C)]
+pub struct LinuxStat {
+    pub dev: u64,
+    pub ino: u64,
+    pub nlink: u64,
+    pub mode: u32,
+    pub uid: u32,
+    pub gid: u32,
+    pub pad0: u32,
+    pub rdev: u64,
+    pub size: i64,
+    pub blksize: i64,
+    pub blocks: i64,
+    pub atime: i64,
+    pub atime_nsec: i64,
+    pub mtime: i64,
+    pub mtime_nsec: i64,
+    pub ctime: i64,
+    pub ctime_nsec: i64,
+    pub unused: [i64; 3],
+}
+
+#[cfg(target_arch = "x86_64")]
+// SAFETY: integers only, `#[repr(C)]`: any bytes are a value.
+unsafe impl purebin_machine::Plain for LinuxStat {}
+#[cfg(target_arch = "x86_64")]
+const _: () = assert!(size_of::<LinuxStat>() == 144);
+
+#[cfg(target_arch = "x86_64")]
+impl From<Stat> for LinuxStat {
+    fn from(s: Stat) -> LinuxStat {
+        LinuxStat {
+            dev: s.dev,
+            ino: s.ino,
+            nlink: s.nlink as u64,
+            mode: s.mode,
+            uid: s.uid,
+            gid: s.gid,
+            pad0: 0,
+            rdev: s.rdev,
+            size: s.size,
+            blksize: s.blksize as i64,
+            blocks: s.blocks,
+            atime: s.atime,
+            atime_nsec: s.atime_nsec,
+            mtime: s.mtime,
+            mtime_nsec: s.mtime_nsec,
+            ctime: s.ctime,
+            ctime_nsec: s.ctime_nsec,
+            unused: [0; 3],
+        }
+    }
+}
 
 impl Stat {
     /// The file type (`S_IFREG`, `S_IFDIR`, ...): the mode's [`S_IFMT`] bits.

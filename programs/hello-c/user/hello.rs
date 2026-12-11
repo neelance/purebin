@@ -22,7 +22,10 @@ unsafe extern "C" {
     fn syscall(nr: c_long, ...) -> c_long;
 }
 
+#[cfg(target_arch = "aarch64")]
 const SYS_BRK: c_long = 214;
+#[cfg(target_arch = "x86_64")]
+const SYS_BRK: c_long = 12;
 
 #[unsafe(no_mangle)]
 unsafe extern "C" fn main(argc: c_int, argv: *const *const c_char) -> c_int {

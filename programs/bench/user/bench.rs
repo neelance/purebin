@@ -4,6 +4,7 @@
 #![no_std]
 #![no_main]
 
+#[cfg(target_arch = "aarch64")]
 use core::arch::asm;
 use core::ffi::{c_char, c_int, c_long, c_ulong, c_ulonglong, c_void};
 use core::ptr::{null, null_mut};
@@ -50,8 +51,14 @@ unsafe extern "C" {
     fn pthread_attr_setstacksize(attr: *mut PthreadAttrT, size: usize) -> c_int;
 }
 
+#[cfg(target_arch = "aarch64")]
 const SYS_FUTEX: c_long = 98;
+#[cfg(target_arch = "x86_64")]
+const SYS_FUTEX: c_long = 202;
+#[cfg(target_arch = "aarch64")]
 const SYS_GETPID: c_long = 172;
+#[cfg(target_arch = "x86_64")]
+const SYS_GETPID: c_long = 39;
 const FUTEX_WAIT_PRIVATE: c_int = 128;
 const FUTEX_WAKE_PRIVATE: c_int = 129;
 const CLOCK_MONOTONIC: c_int = 1;
@@ -177,12 +184,15 @@ unsafe fn threads(label: *const c_char, scale: c_long) {
 unsafe extern "C" fn main(argc: c_int, argv: *const *const c_char) -> c_int {
     unsafe {
         let scale: c_long = if argc > 1 { atol(*argv.add(1)) } else { 1 };
-        let freq: u64;
-        asm!("mrs {}, cntfrq_el0", out(reg) freq);
-        printf(
-            c"counter frequency: %llu Hz\n".as_ptr(),
-            freq as c_ulonglong,
-        );
+        #[cfg(target_arch = "aarch64")]
+        {
+            let freq: u64;
+            asm!("mrs {}, cntfrq_el0", out(reg) freq);
+            printf(
+                c"counter frequency: %llu Hz\n".as_ptr(),
+                freq as c_ulonglong,
+            );
+        }
 
         // 1. Syscall round trip: getpid through the raw syscall (no libc caching).
         let n: c_long = 200000 * scale;

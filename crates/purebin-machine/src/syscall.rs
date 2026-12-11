@@ -84,8 +84,24 @@ impl<F: Fn(&mut Ctx<'_>, [u64; 6]) -> SysResult + Copy + 'static> HandlerFn for 
 pub struct Ctx<'a> {
     /// The program's registers at the syscall. x0 is overwritten with the result.
     pub frame: &'a mut TrapFrame,
-    /// The syscall number being handled.
+    /// The syscall number being handled (the one the handler was
+    /// registered for: [`Native`]).
     pub nr: usize,
+    /// Its arguments, as the handler got them.
+    pub args: [u64; 6],
+}
+
+/// A syscall as the handlers see it: an architecture's call that another
+/// call serves (x86_64's `open`, served by `openat`) is translated into
+/// that one before dispatch (`arch::translate`), with the result it
+/// returns on success if that differs (`dup2(fd, fd)`). What another
+/// architecture does without a syscall (x86_64's `arch_prctl` setting
+/// the thread pointer, an instruction on AArch64) the architecture
+/// answers itself: no harness registers it.
+pub(crate) struct Native {
+    pub(crate) nr: usize,
+    pub(crate) args: [u64; 6],
+    pub(crate) result: Option<u64>,
 }
 
 impl Ctx<'_> {
@@ -114,11 +130,10 @@ impl Ctx<'_> {
         if let Err(e) = kernel_lock() {
             return e;
         }
-        let args = self.frame.syscall_args();
         klog!(
             "{}UNSUPPORTED: {} at {}",
             process::Label,
-            describe(self.nr, &args).as_str(),
+            describe(self.nr, &self.args).as_str(),
             self.frame.at_syscall()
         );
         klog!("  {what}. Write a custom handler if the program needs this.");
@@ -338,8 +353,14 @@ const LOCAL: &[&str] = {
 };
 
 pub(crate) fn dispatch(frame: &mut TrapFrame) {
-    let nr = frame.syscall_nr();
-    let args = frame.syscall_args();
+    let Some(Native {
+        nr,
+        args,
+        result: on_success,
+    }) = crate::arch::translate(frame)
+    else {
+        return thread::schedule_if_needed(frame);
+    };
     let pc = frame.syscall_pc();
     // The program's state is borrowed briefly, never across the handler,
     // which may use it too.
@@ -364,7 +385,7 @@ pub(crate) fn dispatch(frame: &mut TrapFrame) {
     };
 
     let run =
-        |h: &Registered, frame: &mut TrapFrame| (h.call)(&h.data, &mut Ctx { frame, nr }, args);
+        |h: &Registered, frame: &mut TrapFrame| (h.call)(&h.data, &mut Ctx { frame, nr, args }, args);
     let result = match handler {
         Some(h) => match run(&h, frame) {
             Err(Errno::NEEDS_KERNEL_LOCK) => {
@@ -387,6 +408,7 @@ pub(crate) fn dispatch(frame: &mut TrapFrame) {
         None => stop(nr, call.as_ref().unwrap(), frame.at_syscall()),
     };
 
+    let result = result.map(|v| on_success.unwrap_or(v));
     frame.set_result(match result {
         Ok(v) => v,
         Err(e) => (-(e.0 as i64)) as u64,
