@@ -78,8 +78,8 @@ function kind(status) {
 // A group's kind: failed if any run did, else running, waiting or ok.
 const groupKind = (g) => g.failed ? 'fail' : g.executing ? 'run' : g.waiting ? 'wait' : 'ok';
 
-// The status, shorter: `exited 0`.
-const says = (status) => status.replace(/^exited \((\d+)\)/, 'exited $1');
+// The status in words: `done`, `exited with code 1`.
+const says = (status) => status.replace(/^exited \(0\)/, 'done').replace(/^exited \((\d+)\)/, 'exited with code $1');
 
 // "0.4 s", "12 s", "2 min 5 s".
 function duration(ms) {
