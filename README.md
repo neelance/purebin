@@ -1,5 +1,9 @@
 # purebin
 
+> [!WARNING]
+> This project is very much a work in progress. Many parts of it,
+> this README included, have not been reviewed and cleaned up by me yet.
+
 **Every binary a pure function.**
 
 Tiny per-program kernels (Rust, AArch64, QEMU `virt`) that each run one
