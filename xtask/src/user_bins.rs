@@ -2,10 +2,12 @@
 //! in the repository. Each program (`programs/<name>/`) or crate
 //! (`crates/<name>/`) with a build script, `user/build.sh`, gets its `bin/`
 //! from it. Without one, xtask builds a Rust project (`user/Cargo.toml`,
-//! `build_rust`), or else makes each C file `user/<name>.c` into
-//! `bin/<name>`: a static AArch64 Linux binary (musl), with `zig cc
-//! -target aarch64-linux-musl -static -O2`, debug info stripped (symbols
-//! kept, for reports).
+//! `build_rust`), or else makes each Rust file `user/<name>.rs` into
+//! `bin/<name>` (`build_files`): a static AArch64 Linux binary (musl),
+//! with `rustc --target aarch64-unknown-linux-musl -C opt-level=2`, debug
+//! info stripped (symbols kept, for reports). Such a file is a program of
+//! its own, `no_std`, calling musl's libc: see `build_files` for how
+//! they're written.
 //!
 //! A stamp, `bin/.built`, holds a hash of the files under `user/` (but
 //! `target/`) the last build was made from. A build runs again when they
@@ -40,7 +42,8 @@ pub(crate) fn build_all() -> Result<(), String> {
             let user = dir.join("user");
             if !user.join("build.sh").is_file()
                 && !user.join("Cargo.toml").is_file()
-                && c_sources(&user).is_empty()
+                && sources(&user, "rs").is_empty()
+                && sources(&user, "c").is_empty()
             {
                 continue;
             }
@@ -96,7 +99,7 @@ pub(crate) fn build_all() -> Result<(), String> {
     }
 }
 
-/// Runs `dir/user/build.sh`, or builds its Rust project or C files, then
+/// Runs `dir/user/build.sh`, or builds its Rust project or files, then
 /// writes the stamp.
 fn build_one(dir: &Path, hash: &str) -> Result<(), String> {
     let (bin, user) = (dir.join("bin"), dir.join("user"));
@@ -115,6 +118,7 @@ fn build_one(dir: &Path, hash: &str) -> Result<(), String> {
     } else if user.join("Cargo.toml").is_file() {
         build_rust(dir)?;
     } else {
+        build_files(dir)?;
         build_c(dir)?;
     }
     fs::write(bin.join(STAMP), hash).map_err(|e| e.to_string())
@@ -181,14 +185,14 @@ fn build_rust(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// The C files in `user` (`<name>.c`), sorted.
-fn c_sources(user: &Path) -> Vec<PathBuf> {
+/// The files in `user` with extension `ext` (`<name>.<ext>`), sorted.
+fn sources(user: &Path, ext: &str) -> Vec<PathBuf> {
     let mut files: Vec<PathBuf> = fs::read_dir(user).map_or_else(
         |_| Vec::new(),
         |d| {
             d.flatten()
                 .map(|e| e.path())
-                .filter(|p| p.extension().is_some_and(|e| e == "c"))
+                .filter(|p| p.extension().is_some_and(|e| e == ext))
                 .collect()
         },
     );
@@ -196,11 +200,46 @@ fn c_sources(user: &Path) -> Vec<PathBuf> {
     files
 }
 
+/// Builds each `dir/user/<name>.rs` into `dir/bin/<name>`, a static
+/// musl binary, debug info stripped with Rust's `llvm-objcopy`.
+///
+/// They're test programs, whose syscalls the kernels' tables and
+/// expectations are made for, so they call musl's functions as a C
+/// program would (declared in the file, `#[link(name = "c")] unsafe
+/// extern "C"`), stdio's `printf` included: the same calls, buffered the
+/// same way. `#![no_std]` and `#![no_main]`, with a C `main` that musl's
+/// start calls and a panic handler that aborts: nothing of Rust's runtime
+/// (std's setup polls fds 0 to 2, ignores SIGPIPE and sets up an
+/// alternate signal stack), and no std (518 KB for `hello`, against 42
+/// KB).
+fn build_files(dir: &Path) -> Result<(), String> {
+    let objcopy = rust_tool("llvm-objcopy")?;
+    for rs in sources(&dir.join("user"), "rs") {
+        let out = dir.join("bin").join(rs.file_stem().unwrap());
+        let name = rs.file_stem().unwrap().to_string_lossy().replace('-', "_");
+        run(own_cargo(&mut Command::new("rustc"))
+            .args([
+                "--edition=2024",
+                "--target=aarch64-unknown-linux-musl",
+                "-Clinker=rust-lld",
+                "-Copt-level=2",
+                "-Cpanic=abort",
+                "--crate-name",
+            ])
+            .arg(name)
+            .arg("-o")
+            .arg(&out)
+            .arg(&rs))?;
+        run(Command::new(&objcopy).arg("--strip-debug").arg(&out))?;
+    }
+    Ok(())
+}
+
 /// Builds each `dir/user/<name>.c` into `dir/bin/<name>`: zig's musl,
 /// static, debug info stripped with Rust's `llvm-objcopy`.
 fn build_c(dir: &Path) -> Result<(), String> {
     let objcopy = rust_tool("llvm-objcopy")?;
-    for c in c_sources(&dir.join("user")) {
+    for c in sources(&dir.join("user"), "c") {
         let out = dir.join("bin").join(c.file_stem().unwrap());
         run(Command::new("zig")
             .args([
