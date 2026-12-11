@@ -9,7 +9,8 @@ with its code size (lines) against the estimate. Docs describe what is,
 not how it came to be.
 
 Commit each finished change once its tests pass, without being asked,
-on the current branch. Never push or open a pull request unasked.
+on the current branch. Never push or open a pull request, and don't
+offer to: the maintainer pushes.
 
 Prefix commands with `export PATH=/opt/homebrew/opt/rustup/bin:$PATH`
 if `cargo` is missing (rustup is keg-only).
