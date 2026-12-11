@@ -33,8 +33,10 @@
 //! started it, its terminal output (unfolded while it runs or after it
 //! failed), and how many paths it read, linking to a page that lists them
 //! all (`user/src/reads.html`, `/api/reads?run=<id>`). Nothing else about
-//! it is asked for. A group shows its counts and a bar, its nested
-//! groups, and its runs executing or failed. Entries come in the goals'
+//! it is asked for. A group shows its counts and a bar, and its parts
+//! executing or failed; one of at most 10 parts unfolds to show them all,
+//! a bigger one links to a page of its own (`/group?id=<id>`, every part,
+//! nested groups the same way). Entries come in the goals'
 //! order, inputs first: a step where its parts would be.
 //!
 //! The server is hyper on one thread (`user/src/lib.rs`, shared with
@@ -48,13 +50,12 @@
 extern crate alloc;
 
 use alloc::boxed::Box;
-use alloc::collections::BTreeSet;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::any::Any;
 use core::cell::RefCell;
-use core::ptr;
 
 use purebin_graph::Node;
 use purebin_machine::{Kernel, clock};
@@ -74,7 +75,10 @@ pub struct Dashboard {
     files: &'static Generated,
     /// Each run shown so far; its position is its id, and file
     /// `reads-<id>` in `files` what its last execution read.
-    shown: RefCell<Vec<&'static Run>>,
+    shown: RefCell<BTreeMap<usize, usize>>,
+    /// Each step shown so far by its address, and its id: file `group-<id>`
+    /// in `files` is all its parts.
+    groups: RefCell<BTreeMap<usize, usize>>,
 }
 
 /// The dashboard's port in its network namespace.
@@ -98,6 +102,7 @@ pub fn serve(k: &mut Kernel, net: &'static Net) -> &'static Dashboard {
         links: RefCell::default(),
         files: state,
         shown: RefCell::default(),
+        groups: RefCell::default(),
     }));
     state.file("state.json", move || dash.state());
     let fds = Fds::new(p);
@@ -168,34 +173,45 @@ impl Dashboard {
     /// `node` as an entry: a step as a group, a run as itself; else none.
     fn entry(&'static self, node: &'static dyn Node) -> Option<Entry> {
         if let Some((name, parts)) = node.group() {
-            Some(Entry::Group(self.group(name, &parts)))
+            Some(Entry::Group(self.group(node, name, &parts)))
         } else {
             as_run(node).map(|r| Entry::Run(self.view(r)))
         }
     }
 
-    /// The step `name` made of `parts`: its runs counted, nested steps'
-    /// too, and shown in full its nested steps and its runs executing or
-    /// failed, in order.
-    fn group(&'static self, name: &'static str, parts: &[&'static dyn Node]) -> GroupView {
+    /// `step`, named `name` and made of `parts`: its runs counted, nested
+    /// steps' too. With at most [`INLINE`] parts, each in full; else only
+    /// those executing or failed, the rest on its own page.
+    fn group(
+        &'static self,
+        step: &'static dyn Node,
+        name: &'static str,
+        parts: &[&'static dyn Node],
+    ) -> GroupView {
+        let all = parts.len() <= INLINE;
         let mut group = GroupView {
+            id: self.group_id(step),
             name,
+            children: parts.len(),
+            all,
             runs: 0,
             executing: 0,
             waiting: 0,
             failed: 0,
             behind: 0,
-            shown: Vec::new(),
+            parts: Vec::new(),
         };
         for &part in parts {
             if let Some((name, parts)) = part.group() {
-                let inner = self.group(name, &parts);
+                let inner = self.group(part, name, &parts);
                 group.runs += inner.runs;
                 group.executing += inner.executing;
                 group.waiting += inner.waiting;
                 group.failed += inner.failed;
                 group.behind += inner.behind;
-                group.shown.push(Entry::Group(inner));
+                if all || inner.executing + inner.failed > 0 {
+                    group.parts.push(Entry::Group(inner));
+                }
                 continue;
             }
             let Some(r) = as_run(part) else { continue };
@@ -219,8 +235,8 @@ impl Dashboard {
                     true
                 }
             };
-            if show {
-                group.shown.push(Entry::Run(self.view(r)));
+            if all || show {
+                group.parts.push(Entry::Run(self.view(r)));
             }
         }
         group
@@ -252,17 +268,39 @@ impl Dashboard {
     /// `r`'s id: its position among the runs shown so far. A run shown for
     /// the first time gets file `reads-<id>`: what its last execution read.
     fn id(&'static self, r: &'static Run) -> usize {
-        if let Some(id) = self.shown.borrow().iter().position(|&s| ptr::eq(s, r)) {
+        let at = r as *const Run as usize;
+        if let Some(&id) = self.shown.borrow().get(&at) {
             return id;
         }
         let id = self.shown.borrow().len();
-        self.shown.borrow_mut().push(r);
+        self.shown.borrow_mut().insert(at, id);
         let name: &'static str = Box::leak(format!("reads-{id}").into_boxed_str());
         self.files.file(name, move || {
             json(&Reads {
                 name: r.name(),
                 label: r.label(),
                 reads: r.last_reads(),
+            })
+        });
+        id
+    }
+
+    /// The id of `step` (a node with [`Node::group`]): its position among
+    /// the steps shown so far. One shown for the first time gets file
+    /// `group-<id>`: every part of it as an entry, for a page of its own.
+    fn group_id(&'static self, step: &'static dyn Node) -> usize {
+        if let Some(&id) = self.groups.borrow().get(&addr(step)) {
+            return id;
+        }
+        let id = self.groups.borrow().len();
+        self.groups.borrow_mut().insert(addr(step), id);
+        let name: &'static str = Box::leak(format!("group-{id}").into_boxed_str());
+        self.files.file(name, move || {
+            let (name, parts) = step.group().unwrap_or(("", Vec::new()));
+            json(&GroupPage {
+                uptime_ms: clock::uptime_ns() / 1_000_000,
+                name,
+                entries: parts.iter().filter_map(|&p| self.entry(p)).collect(),
             })
         });
         id
@@ -324,10 +362,28 @@ enum Entry {
     Group(GroupView),
 }
 
+/// How many parts a step may have to be shown with all of them; one with
+/// more links to a page of its own.
+const INLINE: usize = 10;
+
+/// `/state/group-<id>`: a step's page, every part of it.
+#[derive(Serialize)]
+struct GroupPage {
+    uptime_ms: u64,
+    name: &'static str,
+    entries: Vec<Entry>,
+}
+
 /// A step made of runs ([`Node::group`]), and of steps.
 #[derive(Serialize)]
 struct GroupView {
+    /// Its id ([`Dashboard::group_id`]): its page is `/group?id=<id>`.
+    id: usize,
     name: &'static str,
+    /// How many parts it has, and whether `parts` holds all of them
+    /// (at most [`INLINE`]).
+    children: usize,
+    all: bool,
     runs: usize,
     executing: usize,
     waiting: usize,
@@ -335,8 +391,8 @@ struct GroupView {
     failed: usize,
     /// Behind a failure: an input failed.
     behind: usize,
-    /// Its nested steps, and its runs executing or failed.
-    shown: Vec<Entry>,
+    /// Its parts in order: all of them, else those executing or failed.
+    parts: Vec<Entry>,
 }
 
 /// A page in the same `Net`, at the page's host.

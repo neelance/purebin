@@ -1,7 +1,9 @@
-//! The dashboard program: serves its pages (`dashboard.html`, `reads.html`),
-//! `/api/state`, which is the file `/state/state.json`, and
-//! `/api/reads?run=<id>`, the file `/state/reads-<id>`: the kernel makes
-//! each when it's opened. The port comes as the only argument.
+//! The dashboard program: serves its pages (`dashboard.html`, also at
+//! `/group` for a group's page, and `reads.html`), `/api/state`, which is
+//! the file `/state/state.json`, `/api/reads?run=<id>`, the file
+//! `/state/reads-<id>`, and `/api/group?id=<id>`, the file
+//! `/state/group-<id>`: the kernel makes each when it's opened. The port
+//! comes as the only argument.
 
 use std::io::Read;
 
@@ -10,20 +12,27 @@ const READS_PAGE: &str = include_str!("../reads.html");
 
 fn main() {
     http::serve(http::port_arg(), |path, query| match path {
-        "/" => ("200 OK", "text/html; charset=utf-8", PAGE.as_bytes().to_vec()),
+        "/" | "/group" => ("200 OK", "text/html; charset=utf-8", PAGE.as_bytes().to_vec()),
         "/reads" => ("200 OK", "text/html; charset=utf-8", READS_PAGE.as_bytes().to_vec()),
         "/api/state" => json_file("/state/state.json"),
-        "/api/reads" => {
-            let run = query.split('&').find_map(|kv| kv.strip_prefix("run="));
-            match run {
-                Some(id) if !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()) => {
-                    json_file(&format!("/state/reads-{id}"))
-                }
-                _ => http::not_found(),
-            }
-        }
+        "/api/reads" => match id(query, "run") {
+            Some(id) => json_file(&format!("/state/reads-{id}")),
+            None => http::not_found(),
+        },
+        "/api/group" => match id(query, "id") {
+            Some(id) => json_file(&format!("/state/group-{id}")),
+            None => http::not_found(),
+        },
         _ => http::not_found(),
     })
+}
+
+/// The number `name` names in `query`, if it is one.
+fn id<'a>(query: &'a str, name: &str) -> Option<&'a str> {
+    let id = query
+        .split('&')
+        .find_map(|kv| kv.strip_prefix(name)?.strip_prefix('='))?;
+    (!id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())).then_some(id)
 }
 
 /// The kernel's file at `path` as a JSON response: not found if there's no

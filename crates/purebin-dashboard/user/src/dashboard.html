@@ -50,7 +50,7 @@
 </head>
 <body>
 <header>
-  <h1>purebin</h1>
+  <h1 id="title">purebin</h1>
   <span class="muted" id="summary"></span>
   <span class="muted" id="uptime"></span>
   <span id="links"></span>
@@ -125,9 +125,20 @@ function tool(r, now) {
 const entry = (e, now) => (e.kind === 'group' ? group(e, now) : tool(e, now));
 const entryKind = (e) => (e.kind === 'group' ? groupKind(e) : kind(e.status));
 
-// A group: its counts in words and as a bar, then its nested groups and
-// its runs executing or failed.
+// An entry that stands out: executing or failed.
+const notable = (e) => ['run', 'fail'].includes(entryKind(e));
+
+// A group: its counts in words and as a bar, then its parts. One with at
+// most 10 unfolds to show them all; a bigger one links to its own page.
+// Folded, its parts executing or failed show.
 function group(g, now) {
+  const key = `group ${g.id}`;
+  const open = g.all && chosen.get(key) === true;
+  const parts = open ? g.parts : g.parts.filter(notable);
+  const runs = plural(g.runs, 'run', 'runs');
+  const fold = g.all
+    ? `<span class="toggle ${open ? 'open' : ''}" data-key="${esc(key)}" data-open="${open}">${runs}</span>`
+    : `<a href="/group?id=${g.id}">${runs}</a>`;
   const done = g.runs - g.executing - g.waiting - g.failed - g.behind;
   const pct = (n) => (g.runs ? (100 * n) / g.runs : 0).toFixed(2);
   const counts = [g.executing && `${g.executing} executing`, g.waiting && `${g.waiting} waiting`,
@@ -136,20 +147,23 @@ function group(g, now) {
     <li class="tool ${groupKind(g)}">
       <div class="head"><span class="dot"></span><span class="name">${esc(g.name)}</span>
         <span class="status">${counts.length ? counts.join(', ') : 'all done'}</span></div>
-      <div class="facts"><span>${plural(g.runs, 'run', 'runs')}</span><span>${done} done</span></div>
+      <div class="facts">${fold}<span>${done} done</span></div>
       <div class="bar">
         <span style="width:${pct(done)}%;background:var(--ok)"></span>
         <span style="width:${pct(g.failed)}%;background:var(--fail)"></span>
         <span style="width:${pct(g.executing)}%;background:var(--run)"></span>
       </div>
-      ${g.shown.length ? `<ul class="shown">${g.shown.map((e) => entry(e, now)).join('')}</ul>` : ''}
+      ${parts.length ? `<ul class="shown">${parts.map((e) => entry(e, now)).join('')}</ul>` : ''}
     </li>`;
 }
 
 let last = null; // the state shown, drawn again when a toggle changes
 
+// On `/group?id=<id>`, a group's page: its parts.
+const groupId = location.pathname === '/group' ? new URLSearchParams(location.search).get('id') : null;
+
 async function refreshState() {
-  last = await (await fetch('/api/state')).json();
+  last = await (await fetch(groupId ? `/api/group?id=${groupId}` : '/api/state')).json();
   draw(last);
 }
 
@@ -164,8 +178,12 @@ function draw(s) {
     count('run') && `${count('run')} running`,
     count('wait') && `${count('wait')} waiting`,
   ].filter(Boolean).join(' · ');
+  if (groupId) {
+    document.getElementById('title').innerHTML = `<a href="/">purebin</a> › ${esc(s.name)}`;
+    document.title = `${s.name} · purebin`;
+  }
   // Other pages of this kernel: the same host, their own port.
-  document.getElementById('links').innerHTML = s.links.map((l) =>
+  document.getElementById('links').innerHTML = (s.links ?? []).map((l) =>
     `· <a href="${location.protocol}//${location.hostname}:${l.port}/">${esc(l.label)}</a>`).join(' ');
   // Where each output box was scrolled (at the end: it follows the end).
   const scroll = {};
