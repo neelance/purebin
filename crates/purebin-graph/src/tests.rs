@@ -54,7 +54,12 @@ impl Node for T {
         }
         answer
     }
-    fn failed(&self, report: &mut dyn FnMut(fmt::Arguments)) {
+    /// Fails when its advance waits for good (a test's `Waits`).
+    fn failed(&self) -> bool {
+        (self.answer.get() == Step::Waits && !self.ready.get())
+            || (!self.ready() && inputs_failed(self))
+    }
+    fn why_failed(&self, report: &mut dyn FnMut(fmt::Arguments)) {
         if self.answer.get() == Step::Waits && !self.ready.get() {
             report(format_args!("{} failed", self.name));
         }
@@ -260,6 +265,64 @@ fn failures_names_what_failed() {
     let mut said: Vec<String> = Vec::new();
     failures(&list, &mut |why| said.push(why.to_string()));
     assert_eq!(said, ["a failed"]);
+}
+
+/// An exit code that waits for a node, without a code of its own (a run
+/// whose input is that node, never executed).
+struct After(&'static T);
+
+impl Node for After {
+    fn ready(&self) -> bool {
+        false
+    }
+    fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
+        each(self.0);
+    }
+}
+
+impl ExitCode for After {
+    fn status(&self) -> Option<u32> {
+        None
+    }
+}
+
+#[test]
+fn a_failure_passes_down_and_is_named_once() {
+    let l = log();
+    let a = node("a", l, &[]);
+    a.answer.set(Step::Waits);
+    let b = node("b", l, &[a]);
+    let c = node("c", l, &[b]);
+    evaluate(&[c]);
+    assert_eq!(*l.borrow(), ["a"]); // b and c never advance
+    assert!(a.failed() && b.failed() && c.failed());
+    let mut list = List::new();
+    walk(&[c], &mut list);
+    let mut said: Vec<String> = Vec::new();
+    failures(&list, &mut |why| said.push(why.to_string()));
+    assert_eq!(said, ["a failed"]);
+    // Computed, not stored: once the input is ready, nothing is behind it.
+    a.ready.set(true);
+    assert!(!b.failed() && !c.failed());
+    evaluate(&[c]);
+    assert!(c.ready());
+}
+
+#[test]
+fn an_exit_code_behind_a_failure_is_known() {
+    let l = log();
+    let a = node("a", l, &[]);
+    a.answer.set(Step::Waits);
+    let behind: &'static After = Box::leak(Box::new(After(a)));
+    let ok = code();
+    assert_eq!(status_of(behind), Some(BEHIND_FAILURE));
+    assert_eq!(
+        FirstFailure::new(&[ok, behind]).status(),
+        Some(BEHIND_FAILURE)
+    );
+    // Not behind anything once a is ready.
+    a.ready.set(true);
+    assert_eq!(status_of(behind), None);
 }
 
 #[test]

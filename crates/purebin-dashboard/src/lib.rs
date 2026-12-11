@@ -51,6 +51,7 @@ use alloc::vec::Vec;
 use core::cell::RefCell;
 use core::ptr;
 
+use purebin_graph::Node;
 use purebin_machine::{Kernel, clock};
 use purebin_net::{Net, Sockets};
 use purebin_posix::fd::Fds;
@@ -136,8 +137,8 @@ impl Dashboard {
 
     /// Shows the runs `runs` gives (asked at each refresh: a map's, say,
     /// `move || map.runs()`) as one entry named `name`: how many there are,
-    /// how many executing, waiting and failed, and in full only those
-    /// executing or failed, as a map has thousands.
+    /// how many executing, waiting, failed and behind a failure, and in
+    /// full only those executing or failed, as a map has thousands.
     pub fn group(
         &self,
         name: &'static str,
@@ -169,6 +170,7 @@ impl Dashboard {
                     executing: 0,
                     waiting: 0,
                     failed: 0,
+                    behind: 0,
                     shown: Vec::new(),
                 };
                 for r in runs() {
@@ -177,6 +179,10 @@ impl Dashboard {
                         ExecutionState::Running => {
                             group.executing += 1;
                             true
+                        }
+                        _ if r.failed() => {
+                            group.behind += 1;
+                            false
                         }
                         ExecutionState::Waiting => {
                             group.waiting += 1;
@@ -234,8 +240,9 @@ impl Dashboard {
     fn view(&'static self, r: &'static Run) -> RunView {
         let run = r.last_execution();
         let status = match run.state {
-            ExecutionState::Waiting => String::from("waiting"),
             ExecutionState::Running => String::from("running"),
+            _ if r.failed() => String::from("input failed"),
+            ExecutionState::Waiting => String::from("waiting"),
             ExecutionState::Exited(code) => format!("exited ({code})"),
             ExecutionState::Aborted(why) => format!("aborted: {why} (retried)"),
         };
@@ -286,6 +293,8 @@ struct GroupView {
     waiting: usize,
     /// Exited nonzero, or aborted.
     failed: usize,
+    /// Behind a failure: an input failed.
+    behind: usize,
     /// The runs executing or failed.
     shown: Vec<RunView>,
 }
@@ -314,8 +323,9 @@ struct RunView {
     name: String,
     /// Its arguments, as a command line: what tells a tool's runs apart.
     label: String,
-    /// `running`, `waiting`, `exited (code)` or `aborted: why (retried)`
-    /// (whether it ran or was restored: [`cached`](Self::cached)).
+    /// `running`, `waiting`, `input failed` (behind a failure: it doesn't
+    /// execute), `exited (code)` or `aborted: why (retried)` (whether it
+    /// ran or was restored: [`cached`](Self::cached)).
     status: String,
     executions: u32,
     /// Cancelled executions.

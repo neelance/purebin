@@ -52,8 +52,8 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, OnceCell, RefCell};
 use core::ops::Range;
-use core::str;
 use core::task::Poll;
+use core::{fmt, str};
 
 use purebin_cache::{Cache, Lookup};
 use purebin_graph::{Node, Step};
@@ -472,6 +472,18 @@ impl Closure {
 impl Node for Closure {
     fn ready(&self) -> bool {
         self.state.get() == Phase::Done
+    }
+    /// A store path can't be had: a failure starts here.
+    fn failed(&self) -> bool {
+        Closure::failed(self)
+    }
+    fn why_failed(&self, report: &mut dyn FnMut(fmt::Arguments<'_>)) {
+        if Closure::failed(self) {
+            report(format_args!(
+                "nix: a store path of {} couldn't be had",
+                self.top
+            ));
+        }
     }
     /// Fetches it. The store does the work in `Nix`'s idle while the
     /// closure waits for the downloads.

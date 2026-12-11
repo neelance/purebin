@@ -284,7 +284,8 @@ pub struct LastReady {
 /// than wait, e.g. a server on the last `node_modules` that installed
 /// while npm fails or runs again. Ready once `input` has been ready, and
 /// from then on. `input` stays an input, so what produces it is still
-/// advanced. Lives for the rest of the boot.
+/// advanced. It fails only while `input` fails before it was ever ready
+/// (`Node::failed`'s default). Lives for the rest of the boot.
 pub fn last_ready(input: &'static dyn Var) -> &'static LastReady {
     Box::leak(Box::new(LastReady {
         input,

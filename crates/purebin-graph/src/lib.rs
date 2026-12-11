@@ -59,12 +59,28 @@ pub trait Node {
     fn advance(&self) -> Step {
         Step::Waits
     }
-    /// Tells `report` why it won't become ready without a change of its
-    /// inputs (a run's output after the run failed); nothing if it will,
-    /// or is. The kernel names these when it stops behind a failure (exit
-    /// code 105).
-    fn failed(&self, _report: &mut dyn FnMut(fmt::Arguments<'_>)) {}
+    /// True if it won't become ready without a change of its inputs: a
+    /// failure, computed as readiness is, never stored. Where one starts
+    /// (a run's output after the run failed, a fetch that can't be had),
+    /// the node says so; else it's behind one: not ready while an input
+    /// failed (the default). A node behind a failure is settled: it never
+    /// advances (its inputs aren't ready), what takes failures as results
+    /// stops listing it (a map's runs), and its exit code is
+    /// [`BEHIND_FAILURE`] ([`status_of`]). Asked only of nodes that aren't
+    /// ready, it costs little where things go well.
+    fn failed(&self) -> bool {
+        !self.ready() && inputs_failed(self)
+    }
+    /// Tells `report` why it failed, where a failure starts (a run's
+    /// output after the run failed); nothing behind one, so a failure is
+    /// named once. The kernel names these when it exits behind a failure.
+    fn why_failed(&self, _report: &mut dyn FnMut(fmt::Arguments<'_>)) {}
 }
+
+/// The exit code of what's behind a failure ([`Node::failed`]) and has no
+/// code of its own: a run that never executed. The machine's
+/// `EXIT_BEHIND_FAILURE`.
+pub const BEHIND_FAILURE: u32 = 105;
 
 /// What a node's [`advance`](Node::advance) did.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -118,9 +134,9 @@ fn sources(codes: &[&'static dyn ExitCode], what: &str) -> [Option<&'static dyn 
 }
 
 /// 0 once every source is 0. Known as soon as one isn't: then the code is
-/// the first such source's, in order, of those known. A source waiting
-/// behind a failure (a consumer of a failed run's output) never becomes
-/// known, and needn't be.
+/// the first such source's, in order, of those known. A source behind a
+/// failure (a consumer of a failed run's output) is known as
+/// [`BEHIND_FAILURE`] ([`status_of`]).
 pub struct FirstFailure {
     codes: [Option<&'static dyn ExitCode>; MAX],
 }
@@ -148,7 +164,7 @@ impl ExitCode for FirstFailure {
     fn status(&self) -> Option<u32> {
         let mut all_zero = true;
         for c in self.codes.iter().flatten() {
-            match c.status() {
+            match status_of(*c) {
                 Some(0) => {}
                 Some(code) => return Some(code),
                 None => all_zero = false,
@@ -270,6 +286,20 @@ pub fn inputs_ready(node: &dyn Node) -> bool {
     let mut all = true;
     node.inputs(&mut |i| all &= i.ready());
     all
+}
+
+/// True if an input of `node` failed ([`Node::failed`]).
+pub fn inputs_failed(node: &(impl Node + ?Sized)) -> bool {
+    let mut any = false;
+    node.inputs(&mut |i| any = any || i.failed());
+    any
+}
+
+/// `code`'s status, or [`BEHIND_FAILURE`] once it's behind a failure
+/// without a code of its own.
+pub fn status_of(code: &dyn ExitCode) -> Option<u32> {
+    code.status()
+        .or_else(|| code.failed().then_some(BEHIND_FAILURE))
 }
 
 /// The pass of [`step`] under way, if any; with an [`Evaluator`], the pass
@@ -418,11 +448,11 @@ fn step_in_pass(needed: &[&'static dyn Node]) -> Step {
     }
 }
 
-/// Tells `each` why each of `needed` failed ([`Node::failed`]), which is
-/// what keeps the goals from being reached.
+/// Tells `each` why each of `needed` that failed did, where a failure
+/// starts ([`Node::why_failed`]).
 pub fn failures(needed: &[&'static dyn Node], each: &mut dyn FnMut(fmt::Arguments<'_>)) {
     for node in needed {
-        node.failed(each);
+        node.why_failed(each);
     }
 }
 

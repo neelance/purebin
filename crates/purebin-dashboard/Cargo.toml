@@ -5,6 +5,7 @@ edition = "2024"
 description = "The dashboard program: re-runs, terminal output, links"
 
 [dependencies]
+purebin-graph = { path = "../purebin-graph" }
 purebin-machine = { path = "../purebin-machine" }
 purebin-posix = { path = "../purebin-posix" }
 purebin-run = { path = "../purebin-run" }

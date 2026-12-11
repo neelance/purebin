@@ -17,9 +17,10 @@ tool ran:
   same (the input isn't in it);
 - `a.def` uppercased: gen runs again and writes the same `a.h` (it
   uppercases anyway), so `a`'s size is a cache hit (early cutoff);
-- `b.def` made to fail: gen fails (exit 3), so its output isn't ready
-  and `b`'s size waits for it (not run); the map has its result at once,
-  no tree (exit 1);
+- `b.def` made to fail while `a.def` is edited: `b`'s gen fails (exit
+  3), so `b`'s size is behind a failure (not run), while `a`'s gen and
+  size run beside it; the map's result, once they're done, is no tree
+  (exit 1), naming `b`'s gen only;
 - `b.def` put back: gen from the cache, its `b.h` the same as before the
   failure, so size's result stands (not even asked); the tree as before.
 

@@ -55,11 +55,15 @@ impl Subsystem for Graph {
     fn keeps_alive(&self) -> bool {
         self.0.waits_outside()
     }
-    /// Why each node the goals need failed ([`Node::failed`]).
+    /// Why each node the goals need failed, where a failure starts
+    /// ([`Node::why_failed`]).
     fn failed(&self, report: &mut dyn FnMut(fmt::Arguments<'_>)) {
         self.0.failures(report);
     }
 }
+
+const _: () =
+    assert!(purebin_graph::BEHIND_FAILURE == purebin_machine::thread::EXIT_BEHIND_FAILURE);
 
 /// The longest (ns) one call of the scheduler takes, past the node it is
 /// at. The kernel acts in batches of calls while no thread can run, and
@@ -118,7 +122,7 @@ impl Job for Evaluated {
     /// changed since: a map's status asks each of its runs, several times,
     /// and the kernel asks after every step that moved nothing.
     fn status(&self) -> Option<u32> {
-        purebin_graph::in_pass(subsystem::changes(), || self.0.status())
+        purebin_graph::in_pass(subsystem::changes(), || purebin_graph::status_of(self.0))
     }
 }
 
@@ -132,9 +136,10 @@ pub fn evaluate(code: &'static dyn ExitCode) -> &'static Evaluated {
 }
 
 /// 0 once every one of `codes` is 0; known as soon as one isn't, which
-/// is then the code (the first such in order, of those known): what
-/// waits behind a failure (a consumer of a failed run's output) never
-/// becomes known, and needn't be ([`purebin_graph::FirstFailure`]).
+/// is then the code (the first such in order, of those known): what is
+/// behind a failure (a consumer of a failed run's output) is known as
+/// [`EXIT_BEHIND_FAILURE`](purebin_machine::thread::EXIT_BEHIND_FAILURE)
+/// ([`purebin_graph::FirstFailure`]).
 pub fn first_failure(codes: &[&'static dyn ExitCode]) -> &'static dyn ExitCode {
     Box::leak(Box::new(FirstFailure::new(codes)))
 }

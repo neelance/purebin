@@ -16,12 +16,14 @@
 //! **Two outputs.** A run's exit status
 //! ([`ExitCode`]) is known once it has finished,
 //! whatever the status. Its output tree ([`Run::output`]) is ready only
-//! after a success. A run that mounts a failed run's output waits until a
-//! change makes that run succeed; to go on with the last good tree
-//! instead, mount [`last_ready`](purebin_posix::fs::last_ready) of it.
-//! Combined exit codes ([`first_failure`](graph::first_failure), a map's)
-//! report a failure at once, and a kernel whose exit code waits behind a
-//! failure names it and exits with 105.
+//! after a success. A run that mounts a failed run's output is behind a
+//! failure (`purebin_graph::Node::failed`, computed, never stored): it
+//! doesn't execute until a change makes that run succeed, and its exit
+//! code is 105. To go on with the last good tree instead, mount
+//! [`last_ready`](purebin_posix::fs::last_ready) of it: it fails only
+//! before its input was ever ready. Combined exit codes
+//! ([`first_failure`](graph::first_failure), a map's) report a failure at
+//! once, and a kernel exiting with 105 names the failures first.
 //!
 //! **The engine** decides whether a run needs an execution. The plain
 //! engine, the default, always executes. The action cache
@@ -178,8 +180,9 @@ pub struct Run {
     state: RefCell<State>,
     /// The inputs' hashes its state is for.
     seen: RefCell<Option<Vec<[u8; 32]>>>,
-    /// Its readiness, cached for one graph pass: (pass, ready).
-    pub(crate) ready_in: Cell<Option<(u64, bool)>>,
+    /// Its readiness, cached for one graph pass: (pass, ready, and
+    /// whether it failed once asked).
+    pub(crate) ready_in: Cell<Option<(u64, bool, Option<bool>)>>,
     /// How many maps' evaluations use it. With none, it drops its result
     /// and asks the engine again when asked for again.
     users: Cell<u32>,
@@ -658,7 +661,7 @@ impl Node for Run {
     /// asking recurses into inputs that other runs share.
     fn ready(&self) -> bool {
         let pass = purebin_graph::pass();
-        if let (Some(p), Some((q, ready))) = (pass, self.ready_in.get())
+        if let (Some(p), Some((q, ready, _))) = (pass, self.ready_in.get())
             && p == q
         {
             return ready;
@@ -668,9 +671,31 @@ impl Node for Run {
             && !self.retry_due()
             && self.inputs_ready();
         if let Some(p) = pass {
-            self.ready_in.set(Some((p, ready)));
+            self.ready_in.set(Some((p, ready, None)));
         }
         ready
+    }
+
+    /// True while an input failed, named ones too: it neither executes
+    /// nor asks the engine, and its exit code is
+    /// [`BEHIND_FAILURE`](purebin_graph::BEHIND_FAILURE). Cached for the
+    /// pass, as its readiness is.
+    fn failed(&self) -> bool {
+        if self.ready() {
+            return false;
+        }
+        if let Some((p, _, Some(failed))) = self.ready_in.get()
+            && Some(p) == purebin_graph::pass()
+        {
+            return failed;
+        }
+        let failed = self.inputs.iter().any(|In(v)| v.failed());
+        if let Some((p, ready, _)) = self.ready_in.get()
+            && Some(p) == purebin_graph::pass()
+        {
+            self.ready_in.set(Some((p, ready, Some(failed))));
+        }
+        failed
     }
 
     /// Named inputs are listed only once it must execute (`Fetching`,
@@ -850,7 +875,11 @@ impl Node for RunOutput {
     fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
         each(self.0);
     }
-    fn failed(&self, report: &mut dyn FnMut(fmt::Arguments<'_>)) {
+    /// The run failed, or is behind a failure.
+    fn failed(&self) -> bool {
+        self.0.failed() || self.0.outcome().is_some_and(|(status, _)| status != 0)
+    }
+    fn why_failed(&self, report: &mut dyn FnMut(fmt::Arguments<'_>)) {
         if let Some((status, _)) = self.0.outcome().filter(|(status, _)| *status != 0) {
             report(format_args!(
                 "`{}` ({}) failed (exit {status})",
@@ -904,8 +933,9 @@ impl From<&'static Run> for In {
 
 /// Its exit status (an aborted execution's is
 /// [`EXIT_ABORTED`](purebin_machine::process::EXIT_ABORTED)), known once it
-/// has a result for its inputs as they are: never while it waits behind a
-/// failed run.
+/// has a result for its inputs as they are. Behind a failure it has none:
+/// [`purebin_graph::status_of`] gives
+/// [`BEHIND_FAILURE`](purebin_graph::BEHIND_FAILURE).
 impl ExitCode for Run {
     fn status(&self) -> Option<u32> {
         self.outcome().map(|(status, _)| status)

@@ -68,6 +68,7 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
+use core::fmt;
 use core::task::Poll;
 
 use purebin_cache::{Cache, Lookup};
@@ -252,6 +253,15 @@ impl ExitCode for Checkout {
 impl Node for Checkout {
     fn ready(&self) -> bool {
         self.done()
+    }
+    /// It couldn't be had: a failure starts here.
+    fn failed(&self) -> bool {
+        Checkout::failed(self)
+    }
+    fn why_failed(&self, report: &mut dyn FnMut(fmt::Arguments<'_>)) {
+        if Checkout::failed(self) {
+            report(format_args!("git: {} couldn't be checked out", self.url));
+        }
     }
     /// Marks it needed, so git works on it from now on. `Git`, a goal
     /// node, does the work; it waits on the store paths, DNS and the

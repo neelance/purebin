@@ -1,11 +1,11 @@
 //! Kernel for a program behind a failed run: the tool "fail"
 //! (`user/fail.c`) writes a file and exits 2, and a run of the tool `show`
 //! (`user/show.c`) mounts that run's output. A run's output is ready only
-//! after a success, so `show` never executes, and its status (the exit
-//! code) never becomes known. The kernel names the failure and exits with
-//! 105 (`EXIT_BEHIND_FAILURE`), not with a deadlock (103) or an abort
-//! (104). With the action cache, whose proxy waits for the host for as
-//! long as the kernel runs, too. See NOTES.md.
+//! after a success, so `show` is behind a failure: it never executes, and
+//! its status (the exit code) is 105 (`EXIT_BEHIND_FAILURE`), not a
+//! deadlock (103) or an abort (104). The kernel names the failure first.
+//! With the action cache, whose proxy waits for the host for as long as
+//! the kernel runs, too. See NOTES.md.
 
 #![no_std]
 #![no_main]

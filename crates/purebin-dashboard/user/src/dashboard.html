@@ -68,15 +68,16 @@ const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&l
 const plain = (s) => s.replace(/\x1b\[[0-9;?]*[ -\/]*[@-~]/g, '').replace(/\x1b\][^\x07]*(\x07|\x1b\\)/g, '');
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
-// running, waiting, ok or fail, from a status such as `exited (0)`.
+// running, waiting, ok or fail, from a status such as `exited (0)`. One
+// whose input failed waits for a change.
 function kind(status) {
   if (status.startsWith('running')) return 'run';
-  if (status.startsWith('waiting')) return 'wait';
+  if (status.startsWith('waiting') || status.startsWith('input failed')) return 'wait';
   return status.startsWith('exited (0)') ? 'ok' : 'fail';
 }
 
 // A group's kind: failed if any run did, else running, waiting or ok.
-const groupKind = (g) => g.failed ? 'fail' : g.executing ? 'run' : g.waiting ? 'wait' : 'ok';
+const groupKind = (g) => g.failed ? 'fail' : g.executing ? 'run' : g.waiting || g.behind ? 'wait' : 'ok';
 
 // The status in words: `done`, `exited with code 1`.
 const says = (status) => status.replace(/^exited \(0\)/, 'done').replace(/^exited \((\d+)\)/, 'exited with code $1');
@@ -122,10 +123,10 @@ function tool(r, now) {
 
 // A group: its counts in words and as a bar, then its runs executing or failed.
 function group(g, now) {
-  const done = g.runs - g.executing - g.waiting - g.failed;
+  const done = g.runs - g.executing - g.waiting - g.failed - g.behind;
   const pct = (n) => (g.runs ? (100 * n) / g.runs : 0).toFixed(2);
   const counts = [g.executing && `${g.executing} executing`, g.waiting && `${g.waiting} waiting`,
-                  g.failed && `${g.failed} failed`].filter(Boolean);
+                  g.failed && `${g.failed} failed`, g.behind && `${g.behind} with a failed input`].filter(Boolean);
   return `
     <li class="tool ${groupKind(g)}">
       <div class="head"><span class="dot"></span><span class="name">${esc(g.name)}</span>

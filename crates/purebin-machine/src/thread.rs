@@ -63,10 +63,11 @@ use crate::{clock, goals, irq, klog, mmu, nr, process, signal, simd, subsystem, 
 const FIRST_SLOTS: usize = 256;
 /// Exit code when every thread is blocked and nothing can wake any of them.
 pub const EXIT_DEADLOCK: u32 = 103;
-/// Exit code when nothing can run and the exit code isn't known because
-/// something it needs waits behind a failure (a program mounting a failed
-/// run's output). The failures are reported first
-/// ([`Subsystem::failed`](crate::Subsystem::failed)).
+/// Exit code of what is behind a failure: a run whose input failed (a
+/// program mounting a failed run's output) never executes, and this is its
+/// code (`purebin_graph::BEHIND_FAILURE`). Also the kernel's when nothing
+/// can run and the exit code waits behind a failure. The failures are
+/// reported first ([`Subsystem::failed`](crate::Subsystem::failed)).
 pub const EXIT_BEHIND_FAILURE: u32 = 105;
 /// How long (ns) a thread runs before giving way to another runnable one.
 pub const SLICE_NS: u64 = 10_000_000;
@@ -1385,7 +1386,7 @@ fn finish() -> ! {
     };
     if all_free {
         if let Some(status) = goals::final_status() {
-            crate::exit(status);
+            goals::exit(status);
         }
         let mut behind = false;
         goals::failures(&mut |_| behind = true);

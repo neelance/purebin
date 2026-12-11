@@ -150,7 +150,8 @@ pub const KERNEL_PANIC_EXIT_CODE: u32 = 101;
 /// - 104, [`EXIT_ABORTED`](process::EXIT_ABORTED): the exit code's process
 ///   was aborted, the kernel couldn't give it an input.
 /// - 105, [`EXIT_BEHIND_FAILURE`](thread::EXIT_BEHIND_FAILURE): the exit
-///   code waits behind a failure, which is named first.
+///   code is behind a failure (a run whose input failed), which is named
+///   first.
 ///
 /// A process killed by signal n has the status 128 + n, as a shell reports
 /// it ([`Ended`]); a program's fault kills its process with the signal

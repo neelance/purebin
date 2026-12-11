@@ -36,6 +36,17 @@ pub(crate) fn final_status() -> Option<u32> {
     get().result.get(0).map_or(Some(0), |c| c.status())
 }
 
+/// Exits with `code`, the exit code's. Behind a failure
+/// ([`EXIT_BEHIND_FAILURE`](crate::thread::EXIT_BEHIND_FAILURE): a run
+/// whose input failed never executed), it names the failures first.
+pub(crate) fn exit(code: u32) -> ! {
+    if code == crate::thread::EXIT_BEHIND_FAILURE {
+        crate::klog!("STOPPED behind a failure; what failed:");
+        failures(&mut |why| crate::klog!("  {why}"));
+    }
+    crate::exit(code)
+}
+
 /// Tells `each` why the subsystems can't reach what they keep ready
 /// ([`Subsystem::failed`](crate::Subsystem::failed)), which keeps the exit
 /// code from being known.
@@ -106,7 +117,7 @@ pub fn at_idle(hook: fn()) {
 fn exit_code_known() -> bool {
     let before = exit_code::phases_begun();
     match get().result.get(0).and_then(|c| c.status()) {
-        Some(code) if !subsystems().any(|s| s.holds_exit()) => crate::exit(code),
+        Some(code) if !subsystems().any(|s| s.holds_exit()) => exit(code),
         _ => exit_code::phases_begun() != before,
     }
 }

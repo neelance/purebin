@@ -30,7 +30,9 @@ fn setup(k: &mut Kernel) {
     let v1 = v0.file("/b.def", b"struct beta\nfield two\nfield three\n");
     let v2 = v1.file("/README", b"Still not read.\n");
     let v3 = v2.file("/a.def", b"STRUCT ALPHA\nFIELD ONE\n");
-    let v4 = v3.file("/b.def", b"struct beta\nfail\n");
+    let v4 = v3
+        .file("/b.def", b"struct beta\nfail\n")
+        .file("/a.def", b"struct alpha\nfield four\n");
     let v5 = v4.file("/b.def", b"struct beta\nfield two\nfield three\n");
     let input = Timeline::new(&[
         ("the input", v0),
@@ -40,7 +42,10 @@ fn setup(k: &mut Kernel) {
             "uppercase a.def (gen runs again, writes the same a.h: its size doesn't)",
             v3,
         ),
-        ("make b.def fail (its gen fails: its size waits)", v4),
+        (
+            "make b.def fail, edit a.def (b's gen fails, its size is behind it; a's chain runs)",
+            v4,
+        ),
         (
             "put back b.def (gen from the cache; size's result stands)",
             v5,

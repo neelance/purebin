@@ -13,9 +13,9 @@
    [gen ran 4x, size ran 3x, published 4x, exit 0]
    /a.size: 61 bytes, first field ONE
    /b.size: 75 bytes, first field TWO
--- make b.def fail (its gen fails: its size waits)
-   [gen ran 5x, size ran 3x, published 4x, exit 1]
+-- make b.def fail, edit a.def (b's gen fails, its size is behind it; a's chain runs)
+   [gen ran 6x, size ran 4x, published 4x, exit 1]
 -- put back b.def (gen from the cache; size's result stands)
-   [gen ran 5x, size ran 3x, published 5x, exit 0]
-   /a.size: 61 bytes, first field ONE
+   [gen ran 6x, size ran 4x, published 5x, exit 0]
+   /a.size: 62 bytes, first field FOUR
    /b.size: 75 bytes, first field TWO

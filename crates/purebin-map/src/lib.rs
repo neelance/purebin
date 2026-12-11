@@ -45,18 +45,20 @@
 //! earlier one, is its result, and a failure is a result too: a hit on it
 //! fails again without executing the tool. A run whose input recomputes to
 //! the same tree is a hit. Executions that don't depend on each other go at
-//! once, on all the cores. A run whose input is a failed run's
-//! output waits, since that output isn't ready, so the map's result is
-//! known as soon as a run failed.
+//! once, on all the cores. A run whose input is a failed run's output is
+//! behind a failure (`purebin_graph::Node::failed`): it never executes,
+//! and the runs beside it go on.
 //!
-//! **Its result.** Once every run has its result, the merged runs' outputs
+//! **Its result.** Once every run has its result or is behind a failure,
+//! the merged runs' outputs
 //! are overlaid, each on the ones before. Directories may be shared; of a
 //! path written by two runs, the later one's wins. The result is published
 //! as a [`Tree`], and [`reader`](Map::reader) is the map as a variable
 //! holding it, ready while it holds the tree for the inputs as they are.
 //! Programs that mount it start then, each run given the tree published
-//! when it started. A failed run is a result too, without a tree: the
-//! map's exit code is 1, and its readers wait for the next change. Steps
+//! when it started. Failed runs are a result too, without a tree, naming
+//! each run that failed (not those behind them): the map's exit code is 1,
+//! and its readers fail until the next change. Steps
 //! that depend on each other's whole outputs are several `Map`s, one's
 //! reader the next one's input.
 //!
@@ -141,11 +143,13 @@ pub struct Map {
 }
 
 /// What a result was made from: each merged run's exit status and output
-/// tree's hash, or the runs that failed (label, status).
+/// tree's hash, or the runs that failed (label, status), or else those
+/// behind a failure outside the map (label).
 #[derive(PartialEq)]
 enum Made {
     Ran(u32, [u8; 32]),
     Failed(String, u32),
+    Behind(String),
 }
 
 struct Reader(&'static Map);
@@ -200,9 +204,7 @@ impl Map {
         self.seen.get() == Some(self.input.tree().hash())
     }
 
-    /// The runs of its graph that ended with a nonzero status. A run
-    /// behind a failed one waits for its output, so the map can't wait
-    /// for every run: it has its result, no tree, as soon as one failed.
+    /// The runs of its graph that ended with a nonzero status.
     fn failures(&self) -> Vec<Made> {
         self.runs
             .borrow()
@@ -215,13 +217,28 @@ impl Map {
             .collect()
     }
 
-    /// What its result would be made from now: the failures, if any;
-    /// else the merged runs' outcomes, once each is ready.
+    /// What its result would be made from now, once every run is ready or
+    /// behind a failure: the runs that failed, if any; else those behind a
+    /// failure (of an input from outside the map); else the merged runs'
+    /// outcomes.
     fn outcomes(&self) -> Option<Vec<Made>> {
+        let runs = self.runs.borrow();
+        if !runs.values().all(|r| r.ready() || r.failed()) {
+            return None;
+        }
         let failures = self.failures();
         if !failures.is_empty() {
             return Some(failures);
         }
+        let behind: Vec<Made> = runs
+            .values()
+            .filter(|r| r.failed())
+            .map(|r| Made::Behind(r.label()))
+            .collect();
+        if !behind.is_empty() {
+            return Some(behind);
+        }
+        drop(runs);
         self.merged
             .borrow()
             .iter()
@@ -259,16 +276,17 @@ impl Map {
         *self.result.borrow_mut() = None;
     }
 
-    /// Called once every merged run has its result, or a run failed: sets
+    /// Called once every run has its result or is behind a failure: sets
     /// the merged outputs as the result, or the failed runs as why not.
     fn conclude(&self) {
+        let made = self.outcomes().expect("map: every run ready or failed");
         let merged = self.merged.borrow();
-        let failed: Vec<String> = self
-            .failures()
-            .into_iter()
-            .map(|f| match f {
-                Made::Failed(label, status) => format!("`{label}` failed (exit {status})"),
-                Made::Ran(..) => unreachable!(),
+        let failed: Vec<String> = made
+            .iter()
+            .filter_map(|m| match m {
+                Made::Ran(..) => None,
+                Made::Failed(label, status) => Some(format!("`{label}` failed (exit {status})")),
+                Made::Behind(label) => Some(format!("`{label}` is behind a failure")),
             })
             .collect();
         let result = if failed.is_empty() {
@@ -284,7 +302,7 @@ impl Map {
             self.publishes.set(self.publishes.get() + 1);
         }
         drop(merged);
-        *self.made_from.borrow_mut() = self.outcomes().expect("map: every merged run ready");
+        *self.made_from.borrow_mut() = made;
         *self.result.borrow_mut() = Some(result);
     }
 }
@@ -333,15 +351,13 @@ impl Node for Map {
     }
 
     /// Its input and, once the evaluation is for it, its runs, so it
-    /// evaluates again before any run asks again. Once a run failed, only
-    /// the failed ones: the rest may wait behind them, and its result is
-    /// known.
+    /// evaluates again before any run asks again. Not those behind a
+    /// failure: they never become ready, and are settled.
     fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
         each(self.input);
         if self.evaluated() {
-            let failed = !self.failures().is_empty();
             for run in self.runs.borrow().values() {
-                if !failed || run.outcome().is_some_and(|(status, _)| status != 0) {
+                if !run.failed() {
                     each(*run);
                 }
             }
@@ -369,8 +385,13 @@ impl Node for Reader {
     fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
         each(self.0);
     }
+    /// The map has no tree for the inputs as they are, or is behind a
+    /// failure.
+    fn failed(&self) -> bool {
+        self.0.failed() || (self.0.ready() && matches!(*self.0.result.borrow(), Some(Err(_))))
+    }
     /// Reports the runs that failed, when the map's evaluation has no tree.
-    fn failed(&self, report: &mut dyn FnMut(fmt::Arguments<'_>)) {
+    fn why_failed(&self, report: &mut dyn FnMut(fmt::Arguments<'_>)) {
         if self.0.ready()
             && let Some(Err(why)) = &*self.0.result.borrow()
         {
@@ -405,7 +426,7 @@ impl Var for Reader {
 
 /// Known once the evaluation for the inputs as they are has its result: 0
 /// for a tree, 1 for none. When a run failed, the reader names it
-/// ([`Node::failed`]).
+/// ([`Node::why_failed`]).
 impl ExitCode for Map {
     fn status(&self) -> Option<u32> {
         self.ready()
