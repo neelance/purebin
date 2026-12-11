@@ -32,6 +32,30 @@ pub(crate) fn start(p: &Process) {
         SCHED_GETAFFINITY => sched_getaffinity_all_cpus,
         EXIT_GROUP        => exit,
     });
+    #[cfg(target_arch = "x86_64")]
+    p.syscall(purebin_machine::nr::ARCH_PRCTL, arch_prctl);
+}
+
+#[cfg(target_arch = "x86_64")]
+handler! {
+    /// `arch_prctl(code, addr)` (x86_64): sets or reads the thread's FS
+    /// base, its thread pointer (libc's TLS). Other codes (GS, CPUID
+    /// faulting, shadow stacks) are `EINVAL`, as for a CPU without them.
+    pub fn arch_prctl(ctx, code: u32, addr: u64) -> SysResult {
+        const ARCH_SET_FS: u32 = 0x1002;
+        const ARCH_GET_FS: u32 = 0x1003;
+        match code {
+            ARCH_SET_FS => {
+                purebin_machine::arch::set_thread_pointer(addr);
+                Ok(0)
+            }
+            ARCH_GET_FS => {
+                ctx.write_user(addr, purebin_machine::arch::thread_pointer())?;
+                Ok(0)
+            }
+            _ => Err(Errno::EINVAL),
+        }
+    }
 }
 
 /// Registers on `p` what a static Rust program (std, on musl) needs

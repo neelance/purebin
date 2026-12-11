@@ -141,29 +141,15 @@ pub fn from_host(name: &[u8]) -> Option<Vec<u8>> {
     fw_cfg::file(name)
 }
 
-/// QEMU's firmware configuration device on `virt` (MMIO): named files the
-/// host gives the guest.
+/// QEMU's firmware configuration device: named files the host gives the
+/// guest, through the architecture's registers (`arch::fw_cfg`).
 pub(crate) mod fw_cfg {
     use alloc::vec::Vec;
 
-    const BASE: usize = 0x0902_0000;
-    const DATA: *mut u8 = BASE as *mut u8;
-    const SELECTOR: *mut u16 = (BASE + 8) as *mut u16;
+    use crate::arch::fw_cfg::{read, select};
+
     const SIGNATURE: u16 = 0x0000;
     const FILE_DIR: u16 = 0x0019;
-
-    fn select(key: u16) {
-        // SAFETY: the device's selector register (big-endian), mapped as
-        // device memory (mmu::DEVICE_REGION).
-        unsafe { SELECTOR.write_volatile(key.to_be()) };
-    }
-
-    fn read(out: &mut [u8]) {
-        for b in out {
-            // SAFETY: the device's data register: each read gives the next byte.
-            *b = unsafe { DATA.read_volatile() };
-        }
-    }
 
     /// The file named `name`, if the host gave one.
     pub(super) fn file(name: &[u8]) -> Option<Vec<u8>> {

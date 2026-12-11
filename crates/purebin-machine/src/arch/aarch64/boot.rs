@@ -4,7 +4,7 @@
 
 use core::arch::{asm, global_asm};
 
-use crate::{Kernel, cores, domain, goals, irq, kernel, mmu, thread, trap};
+use crate::{Kernel, cores, domain, goals, irq, kernel, kstack, mmu, thread, trap};
 
 global_asm!(
     r#"
@@ -80,8 +80,8 @@ __purebin_secondary:
     bl      __purebin_secondary_main
     b       9b
 "#,
-    stack = sym trap::TRAP_STACK,
-    top = const trap::BOOT_SP_OFFSET,
+    stack = sym kstack::TRAP_STACK,
+    top = const kstack::BOOT_SP_OFFSET,
     regs = sym super::BOOT_REGS,
 );
 
@@ -94,7 +94,7 @@ unsafe extern "Rust" {
 extern "C" fn __purebin_kmain() -> ! {
     trap::init();
     let n = irq::probe();
-    trap::alloc_stacks(n);
+    kstack::alloc_stacks(n);
     mmu::init();
     irq::init();
     // From here on (atomics need the MMU), the kernel runs under its lock.
@@ -128,7 +128,7 @@ fn start_cores() {
     unsafe extern "C" {
         fn __purebin_secondary();
     }
-    trap::paint_stacks();
+    kstack::paint_stacks();
     for core in 1..cores::count() {
         let ret: i64;
         // SAFETY: PSCI CPU_ON (SMC64 calling convention, QEMU's conduit is

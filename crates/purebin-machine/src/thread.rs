@@ -187,12 +187,7 @@ struct Regs {
 }
 
 const NO_REGS: Regs = Regs {
-    frame: TrapFrame {
-        x: [0; 31],
-        sp: 0,
-        pc: 0,
-        pstate: 0,
-    },
+    frame: TrapFrame::ZERO,
     fp: FpState::ZERO,
     tpidr: 0,
 };

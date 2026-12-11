@@ -1,7 +1,7 @@
 //! Records a kernel holds for xtask (`host_dir!`, `outbound!`, ...), and
 //! helpers to declare and fill them. Each kind is a fixed-size
 //! `#[repr(C)]` struct in a section of its own (`.purebin_<kind>`,
-//! gathered by `linker.ld`). xtask reads it from the image; the kernel uses
+//! gathered by the linker script, `linker-<arch>.ld`). xtask reads it from the image; the kernel uses
 //! it as a typed handle.
 
 use core::str;
@@ -14,7 +14,7 @@ use core::str;
 ///
 /// Each record has an input section of its own and no `#[used]`, so it is
 /// in the kernel exactly when the code declaring it is linked: xtask sets
-/// up a device only for a kernel that can use it. `linker.ld` gathers the
+/// up a device only for a kernel that can use it. The linker script gathers the
 /// sections of one kind.
 #[macro_export]
 macro_rules! record {

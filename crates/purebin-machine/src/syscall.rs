@@ -9,9 +9,10 @@ use core::{any, mem, ptr, slice};
 use crate::args::Plain;
 use crate::process::Addr;
 use crate::thread::OnWake;
-use crate::trap::{At, Line, TrapFrame};
+use crate::line::Line;
+use crate::trap::{At, TrapFrame};
 use crate::{
-    Process, Program, cores, domain, klog, mmu, nr, process, ready, subsystem, thread, trap,
+    Process, Program, cores, domain, klog, mmu, nr, process, ready, subsystem, thread,
 };
 
 /// Build with the `trace` feature (`cargo xtask trace`) to log every syscall.
@@ -495,8 +496,8 @@ pub(crate) fn print_summary() {
         );
         klog!(
             "  kernel stack: peak {} KiB of {} KiB",
-            trap::stack_peak() >> 10,
-            trap::stack_size() >> 10
+            crate::kstack::stack_peak() >> 10,
+            crate::kstack::stack_size() >> 10
         );
     }
     for s in subsystem::all_subsystems() {

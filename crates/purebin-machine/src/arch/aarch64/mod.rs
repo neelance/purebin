@@ -22,6 +22,48 @@ pub mod simd;
 pub mod trap;
 pub mod uart;
 
+/// QEMU `virt`'s RAM: where it starts. `mmu::RAM_SIZE` of it is the
+/// kernel's.
+pub const RAM_START: usize = 0x4000_0000;
+/// Device MMIO (GIC, UARTs, RTC, fw_cfg, virtio), mapped with 2 MiB blocks.
+pub const DEVICE_REGION: core::ops::Range<usize> = 0x0800_0000..0x0A20_0000;
+
+/// virtio's MMIO transports: 32 slots of 0x200 bytes from here.
+pub const VIRTIO_MMIO: usize = 0x0a00_0000;
+pub const VIRTIO_SLOTS: usize = 32;
+
+/// Slot `i`'s interrupt (SPI 16 + i).
+pub fn virtio_interrupt(slot: usize) -> u32 {
+    48 + slot as u32
+}
+
+/// The host's real time from QEMU's PL031 real-time clock (`virt`'s at
+/// 0x0901_0000), in seconds since 1970.
+pub fn rtc_unix_secs() -> u64 {
+    // SAFETY: the PL031's data register, device memory the kernel maps.
+    (unsafe { core::ptr::read_volatile(0x0901_0000 as *const u32) }) as u64
+}
+
+/// QEMU's firmware configuration device on `virt`: MMIO.
+pub(crate) mod fw_cfg {
+    const BASE: usize = 0x0902_0000;
+    const DATA: *mut u8 = BASE as *mut u8;
+    const SELECTOR: *mut u16 = (BASE + 8) as *mut u16;
+
+    pub(crate) fn select(key: u16) {
+        // SAFETY: the device's selector register (big-endian), mapped as
+        // device memory (mmu::DEVICE_REGION).
+        unsafe { SELECTOR.write_volatile(key.to_be()) };
+    }
+
+    pub(crate) fn read(out: &mut [u8]) {
+        for b in out {
+            // SAFETY: the device's data register: each read gives the next byte.
+            *b = unsafe { DATA.read_volatile() };
+        }
+    }
+}
+
 /// The name programs see (`AT_PLATFORM`, `uname`'s machine).
 pub const PLATFORM: &str = "aarch64";
 /// The ELF header's `e_machine` of programs this kernel runs (`EM_AARCH64`).

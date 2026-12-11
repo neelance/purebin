@@ -362,7 +362,7 @@ fn toolchain() -> String {
 }
 
 /// Rust's copy of an LLVM tool (`llvm-objcopy`), in its sysroot.
-fn rust_tool(name: &str) -> Result<PathBuf, String> {
+pub(crate) fn rust_tool(name: &str) -> Result<PathBuf, String> {
     let text = |args: &[&str]| -> Result<String, String> {
         let out = Command::new("rustc")
             .args(args)

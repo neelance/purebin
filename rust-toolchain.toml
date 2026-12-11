@@ -1,4 +1,9 @@
 [toolchain]
 channel = "stable"
-targets = ["aarch64-unknown-none-softfloat", "aarch64-unknown-linux-musl"]
+targets = [
+    "aarch64-unknown-none-softfloat",
+    "aarch64-unknown-linux-musl",
+    "x86_64-unknown-none",
+    "x86_64-unknown-linux-musl",
+]
 components = ["llvm-tools"]  # llvm-objcopy, llvm-objdump: xtask strips binaries

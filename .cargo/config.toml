@@ -9,6 +9,12 @@ xtask = "run --quiet --package xtask --"
 [target.aarch64-unknown-none-softfloat]
 rustflags = ['--cfg', 'sha2_backend="soft"']
 
+# x86_64 kernels are linked at fixed addresses (`linker-x86_64.ld`), not
+# as position-independent executables: nothing would apply their
+# relocations.
+[target.x86_64-unknown-none]
+rustflags = ['--cfg', 'sha2_backend="soft"', '-C', 'link-arg=-no-pie']
+
 # The build profiles are here, not in the workspace's Cargo.toml: Cargo
 # reads a manifest's only at the root of the workspace it builds, and a
 # kernel elsewhere (`cargo xtask run ../project/harness`) is a workspace of

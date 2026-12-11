@@ -65,7 +65,7 @@ use overlay::{Resolved, Under, Written};
 use purebin_machine::process::Label;
 use purebin_machine::subsystem::Subsystem;
 use purebin_machine::thread::OnWake;
-use purebin_machine::trap::Line;
+use purebin_machine::line::Line;
 use purebin_machine::{Process, console, nr, subsystem};
 #[doc(hidden)]
 pub use ram::Ram;

@@ -109,6 +109,9 @@
 //! ([`Process::no_vdso`]), built into `bin/vdso.so`.
 
 #![no_std]
+// x86_64 has one core and no signal frames yet: what starts the other
+// cores and delivers signals is unused there.
+#![cfg_attr(target_arch = "x86_64", allow(dead_code))]
 
 extern crate alloc;
 
@@ -126,6 +129,9 @@ pub mod hash;
 pub mod heap;
 pub mod kernel;
 pub mod kernel_args;
+pub mod kstack;
+#[doc(hidden)]
+pub mod line;
 mod lock;
 pub mod mmu;
 pub mod process;

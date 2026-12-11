@@ -34,9 +34,13 @@
 //!
 //! | Virtual range               | Contents                                 |
 //! |-----------------------------|------------------------------------------|
-//! | `0x0800_0000..0x0A20_0000`  | devices (GIC, UART, ...), kernel only    |
-//! | `0x4000_0000..0x6_4000_0000`| RAM identity map (24 GiB), kernel only   |
+//! | `DEVICE_REGION`             | devices (interrupt controller, ...), kernel only |
+//! | `RAM_START..` + 24 GiB      | RAM identity map, kernel only            |
 //! | anything else below 2^48    | free for the program (EL0 pages)         |
+//!
+//! (AArch64: devices at `0x0800_0000..0x0A20_0000`, RAM from
+//! `0x4000_0000`; x86_64: devices at `0xFEA0_0000..0xFF00_0000`, RAM from
+//! 4 GiB, the RAM below 4 GiB unused but for boot.)
 
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
@@ -48,11 +52,10 @@ use bitmap_allocator::{BitAlloc, BitAlloc16M};
 
 use crate::cores::{self, MAX_CORES, Padded};
 use crate::lock::{Locked, LockedGuard};
-use crate::trap;
 
 pub const PAGE_SIZE: usize = 4096;
-/// QEMU virt places RAM here.
-pub const RAM_START: usize = 0x4000_0000;
+/// Where the kernel's RAM starts (the architecture's machine places it).
+pub const RAM_START: usize = crate::arch::RAM_START;
 /// Must match `-m` in xtask's QEMU command line. Whole GiBs, below the
 /// programs' addresses (`process::PIE_BASE`). QEMU and the host give a
 /// page RAM only once it's touched, and frames freed are reused first.
@@ -60,7 +63,7 @@ pub const RAM_SIZE: usize = 24 << 30;
 /// Kernel identity-mapped RAM (an L1 entry per GiB).
 pub const KERNEL_REGION: Range<usize> = RAM_START..RAM_START + RAM_SIZE;
 /// Device MMIO, mapped with 2 MiB blocks.
-pub const DEVICE_REGION: Range<usize> = 0x0800_0000..0x0A20_0000;
+pub const DEVICE_REGION: Range<usize> = crate::arch::DEVICE_REGION;
 /// Exclusive upper bound of virtual addresses (T0SZ = 16).
 pub const VA_LIMIT: usize = 1 << 48;
 
@@ -554,7 +557,7 @@ pub fn init() {
         }
         table(l1)[i] = ram_l2 as u64 | TABLE;
     }
-    for guard in trap::stack_guards() {
+    for guard in crate::kstack::stack_guards() {
         unmap_kernel_page((table(l1)[index(guard, 1)] & ADDR_MASK) as usize, guard);
     }
 
@@ -585,7 +588,7 @@ const RAM_L1: Range<usize> = KERNEL_REGION.start >> 30..KERNEL_REGION.end >> 30;
 /// True if `addr` is in a kernel stack's guard page: a fault there is a
 /// kernel stack overflow.
 pub fn is_stack_guard(addr: usize) -> bool {
-    trap::stack_guards().any(|g| (g..g + PAGE_SIZE).contains(&addr))
+    crate::kstack::stack_guards().any(|g| (g..g + PAGE_SIZE).contains(&addr))
 }
 
 /// Leaves the kernel RAM page at `addr` unmapped, splitting its 2 MiB

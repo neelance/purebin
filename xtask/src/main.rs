@@ -361,23 +361,17 @@ fn qemu_path(path: &Path) -> String {
     path.display().to_string().replace(',', ",,")
 }
 
-/// The QEMU command: the first UART on stdout (program output), the second
-/// on stderr (kernel log, program stderr, file announcements, and the exit
-/// marker).
-fn qemu(
-    records: &Records,
-    cache_dir: &Path,
-    fresh: bool,
-    tmp: &Path,
-    opts: &Options,
-) -> Result<(Command, (Option<Gvproxy>, Option<host_tree::Watched>)), String> {
-    let kernel = &records.path;
+/// QEMU's `virt` for AArch64 (`purebin_machine::arch`'s aarch64 module):
+/// GICv3, PSCI, a second UART (the kernel's stderr), every host core.
+fn aarch64_machine(opts: &Options) -> Command {
     let mut cmd = Command::new("qemu-system-aarch64");
     if let Some(accel) = opts.accel {
         cmd.args(["-accel", accel, "-cpu", "host"]);
     } else {
         cmd.args(["-cpu", "cortex-a72"]);
     }
+    // The first UART on stdout, the second on stderr.
+    cmd.args(["-serial", "stdio", "-serial", "file:/dev/stderr"]);
     // GICv3 in both modes; emulated, QEMU would pick v2
     // (`purebin_machine::irq`).
     // RAM: purebin_machine::mmu::RAM_SIZE. QEMU touches only the pages the
@@ -397,9 +391,57 @@ fn qemu(
         cmd.args(["-machine", "virt,gic-version=3", "-m", "24G"]);
     }
     // Every core the host has: the kernel uses them all (`purebin_machine::cores`).
-    cmd.args(["-smp", &host_cores().to_string()])
-        .args(["-display", "none", "-monitor", "none", "-serial", "stdio"])
-        .args(["-serial", "file:/dev/stderr"])
+    cmd.args(["-smp", &host_cores().to_string()]);
+    cmd
+}
+
+/// QEMU's `microvm` (`purebin_machine::arch`'s x86_64 module): PVH boot
+/// of the kernel's ELF, the local and I/O APICs (one I/O APIC: 8 virtio
+/// transports), the PIT and the RTC, a second UART at port 0x2f8 (the
+/// kernel's stderr), and `isa-debug-exit` at port 0xf4 (power off). RAM:
+/// the kernel's 24 GiB from 4 GiB (`mmu::RAM_SIZE`), with what the machine
+/// puts below 4 GiB on top. One core, until the kernel starts others.
+fn x86_64_machine(opts: &Options) -> Command {
+    let mut cmd = Command::new("qemu-system-x86_64");
+    if let Some(accel) = opts.accel {
+        cmd.args(["-accel", accel, "-cpu", "host"]);
+    } else {
+        cmd.args(["-cpu", "max"]);
+    }
+    let machine = "microvm,pit=on,pic=off,rtc=on,ioapic2=off,acpi=off";
+    if cfg!(target_os = "linux") {
+        cmd.args([
+            "-object",
+            "memory-backend-ram,id=ram,size=28G,reserve=off",
+            "-machine",
+            &format!("{machine},memory-backend=ram"),
+        ]);
+    } else {
+        cmd.args(["-machine", machine]);
+    }
+    cmd.args(["-m", "28G", "-smp", "1", "-serial", "stdio"])
+        .args(["-chardev", "file,id=kernel-log,path=/dev/stderr"])
+        .args(["-device", "isa-serial,chardev=kernel-log,iobase=0x2f8,irq=3"])
+        .args(["-device", "isa-debug-exit,iobase=0xf4,iosize=0x04"]);
+    cmd
+}
+
+/// The QEMU command: the first UART on stdout (program output), the second
+/// on stderr (kernel log, program stderr, file announcements, and the exit
+/// marker).
+fn qemu(
+    records: &Records,
+    cache_dir: &Path,
+    fresh: bool,
+    tmp: &Path,
+    opts: &Options,
+) -> Result<(Command, (Option<Gvproxy>, Option<host_tree::Watched>)), String> {
+    let kernel = &records.path;
+    let mut cmd = match arch() {
+        Arch::Aarch64 => aarch64_machine(opts),
+        Arch::X86_64 => x86_64_machine(opts),
+    };
+    cmd.args(["-display", "none", "-monitor", "none"])
         .arg("-kernel")
         .arg(kernel);
     // The seed of the kernel's randomness, new each boot
@@ -645,7 +687,7 @@ fn gvproxy() -> Option<PathBuf> {
 
 /// The declarations a kernel image holds for xtask (`host_dir!`,
 /// `outbound!`, ...): fixed-size records in `.purebin_*` sections, one
-/// section per kind (`crates/purebin-machine/linker.ld`). Read once per
+/// section per kind (`crates/purebin-machine/linker-<arch>.ld`). Read once per
 /// kernel.
 struct Records {
     /// The kernel's file.
@@ -1415,7 +1457,8 @@ fn test(names: &[&str], opts: &Options) -> ExitCode {
         .is_ok_and(|s| s.success());
     if !checked {
         println!(
-            "FAIL purebin-all: the ready-made or the local handler list (crates/purebin-machine/src/ready_list.rs, local_list.rs) names a handler that doesn't exist"
+            "FAIL purebin-all: the library doesn't build for {} (cargo's errors above): a crate may lack a pin for it, or the ready-made or the local handler list (crates/purebin-machine/src/ready_list.rs, local_list.rs) names a handler that doesn't exist",
+            arch().name()
         );
         return ExitCode::FAILURE;
     }
@@ -1594,9 +1637,7 @@ const FP_ALLOWED: &[&str] = &[
     "__purebin_sha256_blocks",
 ];
 
-/// Scans the kernel's code for instructions of the FP/SIMD encoding
-/// groups: data processing (op0 = `x111`) and loads/stores of vector
-/// registers (op0 = `x1x0` with V = 1).
+/// Scans the kernel's code for instructions that use FP/SIMD registers.
 ///
 /// The kernel must not touch FP/SIMD registers: traps don't save them, so
 /// kernel code using them would corrupt the program's
@@ -1604,6 +1645,30 @@ const FP_ALLOWED: &[&str] = &[
 /// instructions, but a dependency could still contain them, in assembly or
 /// a backend enabled by runtime CPU detection.
 fn check_no_fp(kernel: &Records) -> Result<Option<String>, String> {
+    let found = match arch() {
+        Arch::Aarch64 => fp_uses_aarch64(kernel)?,
+        Arch::X86_64 => fp_uses_x86_64(kernel)?,
+    };
+    if found.is_empty() {
+        return Ok(None);
+    }
+    let shown: Vec<String> = found
+        .iter()
+        .take(10)
+        .map(|(f, n)| format!("{f} ({n} instructions)"))
+        .collect();
+    Ok(Some(format!(
+        "kernel code uses FP/SIMD registers, which traps don't save ({} functions)\n  {}\n\
+         Find them with `llvm-objdump -d`; a dependency may need its software backend forced.",
+        found.len(),
+        shown.join("\n  ")
+    )))
+}
+
+/// AArch64: instructions of the FP/SIMD encoding groups, by function (not
+/// counting [`FP_ALLOWED`]): data processing (op0 = `x111`) and
+/// loads/stores of vector registers (op0 = `x1x0` with V = 1).
+fn fp_uses_aarch64(kernel: &Records) -> Result<BTreeMap<String, usize>, String> {
     use object::{Object, ObjectSection, ObjectSymbol, SectionKind, SymbolKind};
     let file =
         object::File::parse(&*kernel.elf).map_err(|e| format!("{}: {e}", kernel.path.display()))?;
@@ -1633,20 +1698,59 @@ fn check_no_fp(kernel: &Records) -> Result<Option<String>, String> {
             }
         }
     }
-    if found.is_empty() {
-        return Ok(None);
+    Ok(found)
+}
+
+/// x86_64: instructions with x87, MMX, SSE, AVX or mask register operands,
+/// x87's (every mnemonic beginning with `f`), and those that load or save
+/// their state, by function (not counting [`FP_ALLOWED`]). Its encoding is
+/// variable-length, so Rust's `llvm-objdump` reads it.
+fn fp_uses_x86_64(kernel: &Records) -> Result<BTreeMap<String, usize>, String> {
+    let objdump = user_bins::rust_tool("llvm-objdump")?;
+    let out = Command::new(&objdump)
+        .args(["-d", "--no-show-raw-insn"])
+        .arg(&kernel.path)
+        .output()
+        .map_err(|e| format!("{}: {e} (rustup component llvm-tools)", objdump.display()))?;
+    if !out.status.success() {
+        return Err(format!(
+            "llvm-objdump -d {}: {}",
+            kernel.path.display(),
+            String::from_utf8_lossy(&out.stderr)
+        ));
     }
-    let shown: Vec<String> = found
-        .iter()
-        .take(10)
-        .map(|(f, n)| format!("{f} ({n} instructions)"))
-        .collect();
-    Ok(Some(format!(
-        "kernel code uses FP/SIMD registers, which traps don't save ({} functions)\n  {}\n\
-         Find them with `llvm-objdump -d`; a dependency may need its software backend forced.",
-        found.len(),
-        shown.join("\n  ")
-    )))
+    let mut found: BTreeMap<String, usize> = Default::default();
+    let mut func = "?";
+    let text = String::from_utf8_lossy(&out.stdout);
+    for line in text.lines() {
+        // A function: `0000000100200000 <name>:`.
+        if let Some(name) = line.strip_suffix(">:").and_then(|l| l.split_once(" <")) {
+            func = name.1;
+            continue;
+        }
+        // An instruction, indented: `  100200000: \tmnemonic\toperands`.
+        let Some((_, insn)) = line
+            .starts_with(' ')
+            .then(|| line.split_once(":\t"))
+            .flatten()
+        else {
+            continue;
+        };
+        let mut parts = insn.split('\t');
+        let mnemonic = parts.next().unwrap_or("").trim();
+        let operands = parts.next().unwrap_or("");
+        let fp = mnemonic.starts_with('f')
+            || ["ldmxcsr", "stmxcsr", "emms", "xsave", "xrstor"]
+                .iter()
+                .any(|m| mnemonic.starts_with(m))
+            || ["%xmm", "%ymm", "%zmm", "%mm", "%st", "%k"]
+                .iter()
+                .any(|r| operands.contains(r));
+        if fp && !FP_ALLOWED.contains(&func) {
+            *found.entry(symbols::demangle(func)).or_default() += 1;
+        }
+    }
+    Ok(found)
 }
 
 /// Checks `programs/<name>/expected_absent`: one symbol path per line, e.g.

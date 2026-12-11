@@ -59,13 +59,16 @@ const AT_SYSINFO_EHDR: u64 = 33;
 /// `clock_getres` without a syscall for the clocks that only read the
 /// counter, as Linux's. Each process gets it unless its program opted out
 /// ([`Process::no_vdso`]). It's code only, under a page, copied into each
-/// process's own page.
-static VDSO: &[u8] = crate::include_aligned!("../../bin/vdso.so");
+/// process's own page. x86_64 has none yet: its programs make the syscalls.
+#[cfg(target_arch = "aarch64")]
+static VDSO: Option<&[u8]> = Some(crate::include_aligned!("../../bin/vdso.so"));
+#[cfg(not(target_arch = "aarch64"))]
+static VDSO: Option<&[u8]> = None;
 
 /// The address of the vDSO's function `name` once mapped, from its
 /// dynamic symbols. Its addresses are its file offsets (`user/vdso.lds`).
 fn vdso_symbol(name: &[u8]) -> Option<usize> {
-    let elf = VDSO;
+    let elf = VDSO?;
     let (phoff, phnum) = (u64_at(elf, 32), u16_at(elf, 56) as usize);
     let dynamic = (0..phnum)
         .map(|i| phoff + i * 56)
@@ -339,8 +342,8 @@ pub(crate) fn load_program(p: &'static Process, file: &Bytes) -> TrapFrame {
         }
     };
     let mut sigreturn = 0;
-    if vdso {
-        let loaded = load(&Bytes::from_static(VDSO), VDSO_BASE, "the vDSO");
+    if let (true, Some(code)) = (vdso, VDSO) {
+        let loaded = load(&Bytes::from_static(code), VDSO_BASE, "the vDSO");
         if process::several_processes() {
             add_module(b"[vdso]", VDSO_BASE, VDSO_BASE, loaded.end);
         }
@@ -419,7 +422,7 @@ pub(crate) fn load_program(p: &'static Process, file: &Bytes) -> TrapFrame {
         (AT_RANDOM, random as u64),
         (AT_HWCAP2, hwcap2),
         (AT_EXECFN, execfn as u64),
-        if vdso {
+        if vdso && VDSO.is_some() {
             (AT_SYSINFO_EHDR, VDSO_BASE as u64)
         } else {
             (AT_IGNORE, 0)

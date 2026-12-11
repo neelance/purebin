@@ -1,14 +1,14 @@
 //! virtio devices through the `virtio-drivers` crate: the glue it needs (a
 //! [`Hal`] for DMA memory), and finding devices on QEMU `virt`'s MMIO
-//! transports. There are 32 slots of 0x200 bytes from `0x0a00_0000`, inside
-//! the kernel's device mapping. xtask passes `-global
+//! transports: slots of 0x200 bytes (`arch::VIRTIO_MMIO`, `VIRTIO_SLOTS`),
+//! inside the kernel's device mapping. xtask passes `-global
 //! virtio-mmio.force-legacy=false`, for the modern interface.
 //!
 //! A device's interrupt only makes the devices due a poll: what it returns
 //! (packets, the host's answers) is picked up when the kernel polls them
 //! ([`Subsystem::poll`](crate::Subsystem::poll)), after acknowledging every
-//! device's interrupt ([`ack_interrupts`]). Slot `i`'s interrupt is SPI
-//! `16 + i`.
+//! device's interrupt ([`ack_interrupts`]). Slot `i`'s interrupt is
+//! `arch::virtio_interrupt(i)`.
 
 use core::ptr;
 use core::ptr::NonNull;
@@ -22,11 +22,9 @@ use virtio_drivers::{BufferDirection, PhysAddr};
 use crate::irq;
 use crate::mmu::{self, PAGE_SIZE};
 
-const MMIO_BASE: usize = 0x0a00_0000;
+const MMIO_BASE: usize = crate::arch::VIRTIO_MMIO;
 const SLOT_SIZE: usize = 0x200;
-const SLOTS: usize = 32;
-/// Slot 0's interrupt (SPI 16).
-const FIRST_INTID: u32 = 48;
+const SLOTS: usize = crate::arch::VIRTIO_SLOTS;
 /// `InterruptStatus` and `InterruptACK`.
 const INTERRUPT_STATUS: usize = 0x60;
 const INTERRUPT_ACK: usize = 0x64;
@@ -103,7 +101,7 @@ impl Slot {
     pub fn transport(self) -> MmioTransport<'static> {
         let i = (self.base - MMIO_BASE) / SLOT_SIZE;
         if TAKEN.fetch_or(1 << i, Relaxed) & 1 << i == 0 {
-            irq::enable_device(FIRST_INTID + i as u32);
+            irq::enable_device(crate::arch::virtio_interrupt(i));
         }
         let header = NonNull::new(self.base as *mut VirtIOHeader).unwrap();
         // SAFETY: the slot is device memory in the kernel's device mapping,
