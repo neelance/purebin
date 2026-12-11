@@ -63,7 +63,9 @@
 //! - `host_port!`: an address of its own through vmnet-helper ([`Vmnet`],
 //!   [`host_ports`]).
 //! - `host_cache!`: bazel-remote, reached through gvproxy, and the
-//!   kernel's identity ([`uses_cache`], `remote_cache.rs`).
+//!   kernel's identity ([`uses_cache`], `remote_cache.rs`); with a Google
+//!   Cloud Storage bucket behind it if the record names one
+//!   ([`cache_bucket`]).
 //! - `.purebin_nix_prefetch`: the fetcher's store paths, put in the cache
 //!   before boot ([`nix_prefetch`]).
 //! - `host_entropy!`: a `virtio-rng-device`.
@@ -443,7 +445,10 @@ fn qemu(
         }
     }
     let remote = if records.has(".purebin_host_cache") {
-        Some(remote_cache::get(cache_dir)?)
+        Some(remote_cache::get(
+            cache_dir,
+            cache_bucket(records)?.as_deref(),
+        )?)
     } else {
         None
     };
@@ -763,6 +768,28 @@ impl Records {
 /// A NUL-padded string field of a record.
 fn field(b: &[u8]) -> String {
     String::from_utf8_lossy(&b[..b.iter().position(|&c| c == 0).unwrap_or(b.len())]).into_owned()
+}
+
+/// The Google Cloud Storage bucket behind a kernel's action cache
+/// (`purebin_cache::host_cache!(gcs: "bucket")`), if it names one. Its
+/// `.purebin_host_cache` records are a 64-byte NUL-padded bucket name,
+/// empty for none; a kernel names at most one.
+fn cache_bucket(records: &Records) -> Result<Option<String>, String> {
+    let mut buckets: Vec<String> = records
+        .of(".purebin_host_cache", 64)
+        .map(field)
+        .filter(|b| !b.is_empty())
+        .collect();
+    buckets.sort();
+    buckets.dedup();
+    match &buckets[..] {
+        [] => Ok(None),
+        [one] => Ok(Some(one.clone())),
+        _ => Err(format!(
+            "the kernel names several cache buckets: {}",
+            buckets.join(", ")
+        )),
+    }
 }
 
 /// If the kernel uses the action cache (`purebin_cache::host_cache!`),
@@ -1143,7 +1170,7 @@ fn nix_prefetch(records: &Records, cache: &Path) -> Result<(), String> {
     if !records.has(".purebin_nix_prefetch") {
         return Ok(());
     }
-    let remote = remote_cache::get(cache)?;
+    let remote = remote_cache::get(cache, cache_bucket(records)?.as_deref())?;
     let store = cache.join("prefetch");
     let (cas, ac) = (store.join("cas"), store.join("ac"));
     for d in [&cas, &ac] {

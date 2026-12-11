@@ -53,8 +53,9 @@ To write a kernel for a program, read `README.md` first.
     `Sockets` (one per program); `host_port!` and `outbound!` for
     connections with the host (`host.rs`: virtio-net and smoltcp).
   - `purebin-cache`: the action cache on the host, an engine of runs
-    (`open`, `host_cache!`, `Cache::use_for_runs`). Its crate docs hold
-    its entries, lookups and trees; `cycle.rs` the rounds of gRPC calls;
+    (`open`, `host_cache!`, `Cache::use_for_runs`; `host_cache!(gcs:
+    "bucket")` puts a Google Cloud Storage bucket behind the Mac's
+    cache). Its crate docs hold its entries, lookups and trees; `cycle.rs` the rounds of gRPC calls;
     `remote.rs` the kernel's end of `bin/cache-proxy` (built from
     `user/`). The fetchers cache through it.
   - `purebin-host`: host directories as inputs: `Host` and `host_dir!`

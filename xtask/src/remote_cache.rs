@@ -1,6 +1,12 @@
 //! The action cache of kernels that use one (`purebin_cache::host_cache!`):
 //! bazel-remote (Homebrew), started once per xtask invocation on free
 //! ports on 127.0.0.1, its directory `target/purebin-cache/bazel-remote`.
+//! A kernel whose cache has a Google Cloud Storage bucket behind it
+//! (`host_cache!(gcs: "bucket")`) gets a bazel-remote of its own for that
+//! bucket, its directory `bazel-remote-gcs-<bucket>`: it looks up there
+//! what it doesn't have and uploads what it stores, with the Mac's
+//! Application Default Credentials. Its own directory, so what the
+//! other kernels store (tests' records) isn't uploaded.
 //! The kernel reaches it through gvproxy at `10.0.2.100` (the Mac's
 //! 127.0.0.1) and the gRPC port, which xtask gives it in fw_cfg
 //! (`opt/purebin/remote-cache`). Stopped when xtask ends.
@@ -10,12 +16,13 @@
 //! they are, records as action results whose `stdout_raw` holds them, as
 //! the kernel's proxy stores them.
 
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use std::{fs, thread};
 
@@ -27,15 +34,19 @@ pub(crate) struct Remote {
     http: u16,
 }
 
-static REMOTE: OnceLock<Result<Remote, String>> = OnceLock::new();
-static CHILD: Mutex<Option<Child>> = Mutex::new(None);
+/// The remote caches started, by bucket.
+type Started = BTreeMap<Option<String>, Result<&'static Remote, String>>;
+static REMOTES: Mutex<Started> = Mutex::new(BTreeMap::new());
+static CHILDREN: Mutex<Vec<Child>> = Mutex::new(Vec::new());
 
-/// The remote cache, started on first use.
-pub(crate) fn get(cache_dir: &Path) -> Result<&'static Remote, String> {
-    REMOTE
-        .get_or_init(|| start(cache_dir))
-        .as_ref()
-        .map_err(Clone::clone)
+/// The remote cache with `bucket` behind it (none: the Mac's alone),
+/// started on first use.
+pub(crate) fn get(cache_dir: &Path, bucket: Option<&str>) -> Result<&'static Remote, String> {
+    let mut started = REMOTES.lock().unwrap();
+    started
+        .entry(bucket.map(String::from))
+        .or_insert_with(|| start(cache_dir, bucket).map(|r| &*Box::leak(Box::new(r))))
+        .clone()
 }
 
 fn free_port() -> Result<u16, String> {
@@ -45,25 +56,34 @@ fn free_port() -> Result<u16, String> {
         .map_err(|e| format!("a free port: {e}"))
 }
 
-fn start(cache_dir: &Path) -> Result<Remote, String> {
+fn start(cache_dir: &Path, bucket: Option<&str>) -> Result<Remote, String> {
     let (grpc, http) = (free_port()?, free_port()?);
-    let dir = cache_dir.join("bazel-remote");
+    let name = bucket.map_or_else(
+        || "bazel-remote".to_string(),
+        |b| format!("bazel-remote-gcs-{b}"),
+    );
+    let dir = cache_dir.join(&name);
     fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let log = File::create(cache_dir.join("bazel-remote.log"))
-        .map_err(|e| format!("bazel-remote.log: {e}"))?;
-    let child = Command::new("bazel-remote")
-        .arg("--dir")
+    let log_path = cache_dir.join(format!("{name}.log"));
+    let log = File::create(&log_path).map_err(|e| format!("{}: {e}", log_path.display()))?;
+    let mut cmd = Command::new("bazel-remote");
+    cmd.arg("--dir")
         .arg(&dir)
         .args(["--max_size", "20", "--access_log_level", "none"])
         .arg(format!("--grpc_address=127.0.0.1:{grpc}"))
-        .arg(format!("--http_address=127.0.0.1:{http}"))
+        .arg(format!("--http_address=127.0.0.1:{http}"));
+    if let Some(b) = bucket {
+        cmd.arg(format!("--gcs_proxy.bucket={b}"))
+            .arg("--gcs_proxy.use_default_credentials");
+    }
+    let child = cmd
         .stdin(Stdio::null())
         .stdout(log.try_clone().map_err(|e| e.to_string())?)
         .stderr(log)
         .spawn()
         .map_err(|e| format!("could not start bazel-remote (brew install bazel-remote): {e}"))?;
     stop::child(child.id());
-    *CHILD.lock().unwrap() = Some(child);
+    CHILDREN.lock().unwrap().push(child);
     let deadline = Instant::now() + Duration::from_secs(20);
     while TcpStream::connect(("127.0.0.1", grpc)).is_err()
         || TcpStream::connect(("127.0.0.1", http)).is_err()
@@ -71,18 +91,19 @@ fn start(cache_dir: &Path) -> Result<Remote, String> {
         if Instant::now() > deadline {
             return Err(format!(
                 "bazel-remote didn't listen within 20 s (see {})",
-                cache_dir.join("bazel-remote.log").display()
+                log_path.display()
             ));
         }
         thread::sleep(Duration::from_millis(20));
     }
-    eprintln!("[xtask] remote cache: bazel-remote, gRPC on 127.0.0.1:{grpc}");
+    let behind = bucket.map_or_else(String::new, |b| format!(", gs://{b} behind it"));
+    eprintln!("[xtask] remote cache: bazel-remote, gRPC on 127.0.0.1:{grpc}{behind}");
     Ok(Remote { grpc, http })
 }
 
-/// Stops bazel-remote, if started.
+/// Stops the bazel-remotes started.
 pub(crate) fn stop() {
-    if let Some(mut c) = CHILD.lock().unwrap().take() {
+    for mut c in CHILDREN.lock().unwrap().drain(..) {
         let _ = c.kill();
         let _ = c.wait();
         stop::forget_child(c.id());

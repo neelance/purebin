@@ -11,7 +11,13 @@
 //!
 //! [`host_cache!`](crate::host_cache) says the kernel uses the cache.
 //! xtask then starts a remote cache on the Mac: bazel-remote, its data in
-//! `target/purebin-cache/bazel-remote`. The kernel reaches it through a
+//! `target/purebin-cache/bazel-remote`. With a Google Cloud Storage
+//! bucket (`host_cache!(gcs: "bucket")`) that is a second level behind
+//! the Mac's: bazel-remote, its data in
+//! `target/purebin-cache/bazel-remote-gcs-<bucket>`, looks up there what
+//! it doesn't have and uploads what it stores, with the Mac's Application
+//! Default Credentials (`gcloud auth application-default login`). So
+//! machines share their results. The kernel reaches it through a
 //! proxy program (`bin/cache-proxy`, `crate::remote`) that carries its
 //! gRPC calls; the proxy runs in the harness's `Net` and connects out
 //! through gvproxy.
@@ -161,13 +167,26 @@ use purebin_posix::fs::{Fetch, FileSystem, Reads, Tree, TreeBuilder};
 use purebin_run::{Answer, Engine, RunKey, Set};
 
 /// The kernel uses the cache, declared by [`host_cache!`](crate::host_cache):
-/// the record xtask finds in the kernel image.
+/// the record xtask finds in the kernel image. It holds the Google Cloud
+/// Storage bucket behind the Mac's cache, NUL-padded; empty for none.
 #[repr(C)]
-pub struct HostCache(u8);
+pub struct HostCache {
+    bucket: [u8; 64],
+}
 
 impl HostCache {
     pub const fn new() -> HostCache {
-        HostCache(1)
+        HostCache { bucket: [0; 64] }
+    }
+
+    pub const fn gcs(bucket: &str) -> HostCache {
+        assert!(
+            bucket.len() >= 3 && bucket.len() < 64,
+            "host_cache!: a bucket's name has 3 to 63 bytes"
+        );
+        HostCache {
+            bucket: purebin_machine::record::padded(bucket),
+        }
     }
 }
 
@@ -180,6 +199,8 @@ impl Default for HostCache {
 /// Declares that the kernel uses the action cache: `host_cache!()`, for
 /// [`purebin_cache::open`](crate::open). xtask then starts the remote
 /// cache and gives the VM a network to reach it.
+/// `host_cache!(gcs: "bucket")`: the cache has that Google Cloud Storage
+/// bucket behind it (the crate docs).
 #[macro_export]
 macro_rules! host_cache {
     () => {{
@@ -187,6 +208,13 @@ macro_rules! host_cache {
             ".purebin_host_cache",
             $crate::HostCache,
             $crate::HostCache::new()
+        )
+    }};
+    (gcs: $bucket:literal) => {{
+        ::purebin_machine::record!(
+            ".purebin_host_cache",
+            $crate::HostCache,
+            $crate::HostCache::gcs($bucket)
         )
     }};
 }
