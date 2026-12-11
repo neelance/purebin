@@ -198,6 +198,11 @@ struct Proc {
 pub struct Processes {
     kinds: RefCell<Vec<Kind>>,
     procs: RefCell<Vec<Proc>>,
+    /// The images of an adopted program's first processes
+    /// ([`started`](Self::started)): their descriptor tables and files.
+    /// A table names the process its image serves now, so every process a
+    /// pooled image serves is found, not only the one its setup ran for.
+    images: RefCell<Vec<(&'static Fds, &'static Files)>>,
     /// Every descriptor table a setup made, one per image. A pooled
     /// image's table is reused with it.
     tables: RefCell<Vec<&'static Fds>>,
@@ -209,6 +214,7 @@ impl Processes {
         let p: &'static Processes = Box::leak(Box::new(Processes {
             kinds: RefCell::default(),
             procs: RefCell::default(),
+            images: RefCell::default(),
             tables: RefCell::default(),
         }));
         subsystem::register_subsystem(p);
@@ -285,30 +291,30 @@ impl Processes {
         program
     }
 
-    /// Process `p` of an [adopted](Self::adopt) program was set up with
-    /// descriptor table `fds` and `files` (its execution's). Called from
-    /// its setup. Its children inherit from that table and share these
-    /// files.
-    pub fn started(&'static self, p: &'static Process, fds: &'static Fds, files: &'static Files) {
+    /// An image of an [adopted](Self::adopt) program (a tool's) was set
+    /// up with descriptor table `fds` and `files`. Called from its setup,
+    /// which runs once per image, not per process: every process the image
+    /// serves, pooled, is found through `fds`. Their children inherit from
+    /// that table and share these files.
+    pub fn started(&'static self, _p: &'static Process, fds: &'static Fds, files: &'static Files) {
         self.tables.borrow_mut().push(fds);
-        let mut procs = self.procs.borrow_mut();
-        match procs.iter_mut().find(|q| ptr::eq(q.process, p)) {
-            Some(q) => q.files = files,
-            None => procs.push(Proc {
-                process: p,
-                parent: None,
-                files,
-                vfork: false,
-            }),
-        }
+        self.images.borrow_mut().push((fds, files));
     }
 
     fn files_of(&self, p: &Process) -> Option<&'static Files> {
-        self.procs
+        let child = self
+            .procs
             .borrow()
             .iter()
             .find(|q| ptr::eq(q.process, p))
-            .map(|q| q.files)
+            .map(|q| q.files);
+        child.or_else(|| {
+            self.images
+                .borrow()
+                .iter()
+                .find(|(fds, _)| fds.is_for(p))
+                .map(|(_, files)| *files)
+        })
     }
 
     /// Who decides the `execve`s of `program`'s processes.
@@ -516,8 +522,15 @@ pub mod handlers {
             me.exec(program, &argv, &e.env(), |p| this.set_up_image(p, &setup, files), |p| this.fds_of(p, Some(old)).expect("the new image's table").inherit_from(old, true));
             let vfork_parent = {
                 let mut procs = this.procs.borrow_mut();
-                let q = procs.iter_mut().find(|q| ptr::eq(q.process, me)).expect("a known process");
-                mem::take(&mut q.vfork)
+                match procs.iter_mut().find(|q| ptr::eq(q.process, me)) {
+                    Some(q) => mem::take(&mut q.vfork),
+                    // A tool's process, found through its image's table
+                    // until now: the new image's isn't one of those.
+                    None => {
+                        procs.push(Proc { process: me, parent: None, files, vfork: false });
+                        false
+                    }
+                }
             };
             if vfork_parent {
                 purebin_machine::thread::wake(vfork_key(me), 1);
@@ -683,10 +696,16 @@ impl Subsystem for Processes {
     fn process_exited(&self, process: &'static Process) {
         let (parent, vfork) = {
             let mut procs = self.procs.borrow_mut();
-            let Some(q) = procs.iter_mut().find(|q| ptr::eq(q.process, process)) else {
+            let Some(i) = procs.iter().position(|q| ptr::eq(q.process, process)) else {
                 return;
             };
-            (q.parent, mem::take(&mut q.vfork))
+            let q = &mut procs[i];
+            let ended = (q.parent, mem::take(&mut q.vfork));
+            if q.parent.is_none() {
+                // Nobody waits for it, and its process may be reused.
+                procs.remove(i);
+            }
+            ended
         };
         if vfork {
             purebin_machine::thread::wake(vfork_key(process), 1);
