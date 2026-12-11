@@ -89,6 +89,14 @@ pub fn core_index() -> usize {
     i
 }
 
+/// One turn of a wait for another core (a lock, a reply): every wait in
+/// the kernel spins with this. AArch64 needs nothing more than the hint:
+/// another core's TLB invalidation is broadcast by the hardware.
+#[inline]
+pub fn spin() {
+    core::hint::spin_loop();
+}
+
 /// Waits for an interrupt (or returns at once if one is pending).
 #[inline]
 pub fn wait_for_interrupt() {

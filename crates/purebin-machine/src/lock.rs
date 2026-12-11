@@ -8,7 +8,6 @@
 //! prints).
 
 use core::cell::UnsafeCell;
-use core::hint;
 use core::ops::{Deref, DerefMut};
 use core::sync::atomic::AtomicUsize;
 use core::sync::atomic::Ordering::{Acquire, Relaxed, Release};
@@ -44,7 +43,7 @@ impl Lock {
             let me = cores::index() + 1;
             loop {
                 while self.owner.load(Relaxed) != 0 {
-                    hint::spin_loop();
+                    crate::arch::spin();
                 }
                 if self
                     .owner
@@ -152,7 +151,7 @@ impl<T> Locked<T> {
             .is_err()
         {
             while self.owner.load(Relaxed) != 0 {
-                hint::spin_loop();
+                crate::arch::spin();
             }
         }
         LockedGuard(self)

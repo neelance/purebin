@@ -188,9 +188,8 @@ bin/<file>.<arch>` (in `$(rustc --print sysroot)/lib/rustlib/<host>/bin/`).
 - `--arch=aarch64|x86_64` builds the kernel and its programs' binaries
   for that architecture; the default is the host's, and `test` without
   it covers only that one. x86_64 kernels run on QEMU's `microvm`,
-  emulated on a Mac, so far with one core, no signal handlers, no
-  vDSO and no devices beyond the console (`programs/hello-asm`), and
-  `test` needs x86_64 pins in every crate's `pin!` (it builds them all).
+  emulated on a Mac, so far with no signal handlers, no vDSO and no
+  devices beyond the console (`programs/hello-asm`).
 
 ## The setup function
 

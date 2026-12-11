@@ -28,7 +28,7 @@
 //! [`Stopped::clone_running`]: crate::process::Stopped::clone_running
 use core::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed, Release};
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64};
-use core::{fmt, hint};
+use core::fmt;
 
 use crate::lock::Lock;
 use crate::{clock, cores, thread};
@@ -255,14 +255,14 @@ pub(crate) fn stop_others() {
         if clock::uptime_ns() > give_up {
             break;
         }
-        hint::spin_loop();
+        crate::arch::spin();
     }
     for s in SLOTS.iter().skip(1) {
         while s.taken.load(Acquire) && !s.lock.held() && !s.lock.try_lock() {
             if clock::uptime_ns() > give_up {
                 break;
             }
-            hint::spin_loop();
+            crate::arch::spin();
         }
     }
 }

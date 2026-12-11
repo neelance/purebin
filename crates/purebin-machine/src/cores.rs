@@ -1,7 +1,7 @@
 //! The CPU cores. A kernel uses every core QEMU gives it (xtask passes
-//! `-smp` with the host's count): the boot core finds the others through
-//! the GIC's redistributors (`irq::probe`) and starts them with PSCI
-//! (`boot`).
+//! `-smp` with the host's count): the boot core finds the others
+//! (`irq::probe`: AArch64's GIC redistributors, x86_64's fw_cfg) and
+//! starts them (`boot`: PSCI, or INIT and start-up interrupts).
 //!
 //! Programs run on all the cores at once, and so does kernel code, under
 //! locks. Each core has its own stack, trap frame, running thread
@@ -45,7 +45,6 @@
 //! (`thread`'s `pick`), under the kernel lock: it polls the devices, lets
 //! the subsystems act and decides whether the kernel goes on.
 
-use core::hint;
 use core::sync::atomic::Ordering::{Acquire, Relaxed, SeqCst};
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize};
 
@@ -191,7 +190,7 @@ fn take_ticket() {
     let since = clock::uptime_ns();
     while SERVING.load(Acquire) != ticket {
         if clock::uptime_ns() < since + SPIN_NS {
-            hint::spin_loop();
+            crate::arch::spin();
             continue;
         }
         let slot = &WAITING[ticket as usize % MAX_CORES];

@@ -400,7 +400,7 @@ fn aarch64_machine(opts: &Options) -> Command {
 /// transports), the PIT and the RTC, a second UART at port 0x2f8 (the
 /// kernel's stderr), and `isa-debug-exit` at port 0xf4 (power off). RAM:
 /// the kernel's 24 GiB from 4 GiB (`mmu::RAM_SIZE`), with what the machine
-/// puts below 4 GiB on top. One core, until the kernel starts others.
+/// puts below 4 GiB on top. The host's cores, as on AArch64.
 fn x86_64_machine(opts: &Options) -> Command {
     let mut cmd = Command::new("qemu-system-x86_64");
     if let Some(accel) = opts.accel {
@@ -419,7 +419,7 @@ fn x86_64_machine(opts: &Options) -> Command {
     } else {
         cmd.args(["-machine", machine]);
     }
-    cmd.args(["-m", "28G", "-smp", "1", "-serial", "stdio"])
+    cmd.args(["-m", "28G", "-smp", &host_cores().to_string(), "-serial", "stdio"])
         .args(["-chardev", "file,id=kernel-log,path=/dev/stderr"])
         .args(["-device", "isa-serial,chardev=kernel-log,iobase=0x2f8,irq=3"])
         .args(["-device", "isa-debug-exit,iobase=0xf4,iosize=0x04"]);

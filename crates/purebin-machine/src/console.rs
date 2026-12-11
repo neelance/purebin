@@ -4,7 +4,7 @@
 //! hardware acceleration, where Arm semihosting is not available.
 //!
 //! To exit, the kernel writes [`EXIT_MARKER`] followed by the code and a
-//! newline, then powers off with PSCI `SYSTEM_OFF`, unless it announced
+//! newline, then powers off (`arch::power_off`), unless it announced
 //! files ([`FILE_MARKER`]). xtask turns the marker into its own exit code
 //! and doesn't show the line.
 

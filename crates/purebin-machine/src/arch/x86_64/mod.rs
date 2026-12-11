@@ -13,7 +13,7 @@
 use core::arch::asm;
 use core::ops::Range;
 use core::sync::atomic::AtomicU64;
-use core::sync::atomic::Ordering::Relaxed;
+use core::sync::atomic::Ordering::{Acquire, Relaxed, Release, SeqCst};
 
 use crate::cores::MAX_CORES;
 
@@ -227,35 +227,94 @@ pub fn barrier() {
 /// sees them in order already.
 #[inline]
 pub fn sync_tables() {
-    core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+    core::sync::atomic::compiler_fence(SeqCst);
 }
 
 /// Drops the TLB entries for the pages at `vas` of the current space: on
 /// every core if `everywhere`, else on this one.
 pub fn invalidate_pages(vas: impl Iterator<Item = usize>, everywhere: bool) {
-    shootdown_check(everywhere);
     for va in vas {
         // SAFETY: TLB maintenance only.
         unsafe { asm!("invlpg [{}]", in(reg) va, options(nostack)) };
+    }
+    if everywhere {
+        shootdown();
     }
 }
 
 /// Drops every TLB entry: on every core if `everywhere`, else on this one.
 pub fn invalidate_all(everywhere: bool) {
-    shootdown_check(everywhere);
+    flush_tlb();
+    if everywhere {
+        shootdown();
+    }
+}
+
+fn flush_tlb() {
     // SAFETY: reloading CR3 with its value drops every (non-global)
     // translation; the kernel's are not global.
     unsafe { asm!("mov {0}, cr3", "mov cr3, {0}", out(reg) _, options(nostack)) };
 }
 
-/// x86 has no broadcast invalidation: another core's TLB is reached only
-/// by an interrupt asking it to (a shootdown), which this kernel doesn't
-/// send yet. So it runs one core only, and says so if that changes.
-fn shootdown_check(everywhere: bool) {
-    assert!(
-        !everywhere || crate::cores::count() == 1,
-        "x86_64: TLB shootdown on several cores isn't written"
-    );
+/// Shootdowns asked for so far: a core that has flushed its TLB after
+/// reading `n` from here has done every one up to `n`.
+static SHOOTDOWNS: AtomicU64 = AtomicU64::new(0);
+/// The shootdowns each core has done (as [`SHOOTDOWNS`] counts them).
+static SHOT: [AtomicU64; MAX_CORES] = [const { AtomicU64::new(0) }; MAX_CORES];
+/// The cores that take shootdowns (bit `i`: core `i`'s local APIC is on).
+static ONLINE: AtomicU64 = AtomicU64::new(0);
+
+/// x86 has no broadcast invalidation: the other cores' TLBs are reached
+/// by an interrupt ([`irq::SHOOTDOWN`]), and the page tables' changes may
+/// only be relied on once each core has flushed. So this waits for every
+/// other core's answer ([`answer_shootdown`]). A core answers when it
+/// takes the interrupt (in a program, or asleep in the kernel) and in
+/// every wait in the kernel ([`spin`]): one waiting for a lock this core
+/// holds answers there, so two cores waiting on each other can't hang.
+/// Every other core flushes its whole TLB, whichever space it runs.
+fn shootdown() {
+    let me = crate::cores::index();
+    let n = SHOOTDOWNS.fetch_add(1, SeqCst) + 1;
+    let others = ONLINE.load(SeqCst) & !(1 << me);
+    if others == 0 {
+        return;
+    }
+    irq::shootdown_others();
+    for (c, shot) in SHOT.iter().enumerate() {
+        if others & 1 << c != 0 {
+            while shot.load(Acquire) < n {
+                spin();
+            }
+        }
+    }
+}
+
+/// Does the shootdowns asked of the calling core since its last.
+pub(crate) fn answer_shootdown() {
+    let me = crate::cores::index();
+    let n = SHOOTDOWNS.load(SeqCst);
+    if SHOT[me].load(Relaxed) < n {
+        flush_tlb();
+        SHOT[me].store(n, Release);
+    }
+}
+
+/// The calling core takes shootdowns from here on: its local APIC is on.
+pub(crate) fn take_shootdowns() {
+    let me = crate::cores::index();
+    SHOT[me].store(SHOOTDOWNS.load(SeqCst), Release);
+    ONLINE.fetch_or(1 << me, SeqCst);
+}
+
+/// One turn of a wait for another core (a lock, a reply): every wait in
+/// the kernel spins with this, and answers a shootdown asked meanwhile
+/// ([`shootdown`]).
+#[inline]
+pub fn spin() {
+    core::hint::spin_loop();
+    if SHOOTDOWNS.load(Relaxed) != SHOT[crate::cores::index()].load(Relaxed) {
+        answer_shootdown();
+    }
 }
 
 /// Loads root table `root` (CR3). There are no PCIDs, so it forgets the

@@ -1,8 +1,8 @@
 //! The local APIC (each core's timer and wake-ups, xAPIC by MMIO at
 //! `0xFEE0_0000`) and the I/O APIC (devices, at `0xFEC0_0000`).
 //!
-//! Vectors: the timer [`TIMER`], the wake-up [`WAKE`], device input `n`
-//! at `DEVICES + n`, the spurious 0xff. A program's interrupt is ended
+//! Vectors: the timer [`TIMER`], the wake-up [`WAKE`], a TLB shootdown
+//! [`SHOOTDOWN`], device input `n` at `DEVICES + n`, the spurious 0xff. A program's interrupt is ended
 //! (EOI) at trap entry, as is one taken while the kernel waited
 //! (`super::wait_for_interrupt`), which is only noted in the core's
 //! [`PerCore`](super::PerCore) for [`drain`].
@@ -39,6 +39,8 @@ const MASKED: u32 = 1 << 16;
 pub const TIMER: u64 = 0x30;
 /// Another core's wake-up.
 const WAKE: u64 = 0x31;
+/// Another core changed page tables: flush the TLB (`super::shootdown`).
+pub(crate) const SHOOTDOWN: u64 = 0x32;
 /// Device input 0's vector.
 const DEVICES: u64 = 0x40;
 
@@ -73,10 +75,17 @@ fn ioapic_write(index: u32, v: u32) {
     }
 }
 
-/// How many cores: one, until the others can be started (INIT-SIPI-SIPI)
-/// and reached for TLB invalidation.
+/// How many cores the machine has (QEMU's `-smp`), from fw_cfg: without
+/// ACPI there is no table listing them. The boot core starts the others
+/// (`boot`).
 pub fn probe() -> usize {
-    1
+    const NB_CPUS: u16 = 0x05;
+    let mut n = [0u8; 2];
+    super::fw_cfg::select(NB_CPUS);
+    super::fw_cfg::read(&mut n);
+    let n = (u16::from_le_bytes(n) as usize).clamp(1, MAX_CORES);
+    cores::set_count(n);
+    n
 }
 
 /// Masks every I/O APIC input, sets up the boot core's local APIC, and
@@ -105,6 +114,7 @@ pub fn init_core() {
     lapic_write(LVT_LINT1, MASKED);
     lapic_write(LVT_TIMER, MASKED | TIMER as u32);
     APIC_IDS[cores::index()].store((lapic_read(ID) >> 24) as u64, Relaxed);
+    super::take_shootdowns();
 }
 
 /// Unmasks I/O APIC input `n`: edge-triggered, to the boot core.
@@ -151,6 +161,32 @@ pub(crate) fn wake(core: usize) {
     lapic_write(ICR_LOW, WAKE as u32);
 }
 
+/// Sends every other core the shootdown interrupt.
+pub(crate) fn shootdown_others() {
+    const ALL_BUT_SELF: u32 = 0b11 << 18;
+    lapic_write(ICR_LOW, ALL_BUT_SELF | SHOOTDOWN as u32);
+}
+
+/// Starts the other cores at `vector * 4 KiB` (real mode): INIT, then the
+/// start-up interrupt twice, as Intel's MP specification says, to every
+/// core but the calling one (the machine's cores are QEMU's `-smp`).
+pub(crate) fn start_others(vector: u8) {
+    const ALL_BUT_SELF: u32 = 0b11 << 18;
+    const ASSERT: u32 = 1 << 14;
+    const INIT: u32 = 0b101 << 8;
+    const STARTUP: u32 = 0b110 << 8;
+    let wait_us = |us: u64| {
+        let (start, hz) = super::counter();
+        while super::counter().0 - start < hz * us / 1_000_000 {}
+    };
+    lapic_write(ICR_LOW, ALL_BUT_SELF | ASSERT | INIT);
+    wait_us(10_000);
+    for _ in 0..2 {
+        lapic_write(ICR_LOW, ALL_BUT_SELF | ASSERT | STARTUP | vector as u32);
+        wait_us(200);
+    }
+}
+
 /// Ends the interrupt being taken.
 pub(crate) fn eoi() {
     lapic_write(EOI, 0);
@@ -160,6 +196,10 @@ pub(crate) fn eoi() {
 pub(crate) fn note(v: u64) {
     let bit = match v {
         TIMER => PENDING_TIMER,
+        SHOOTDOWN => {
+            super::answer_shootdown();
+            0
+        }
         DEVICES.. => PENDING_DEVICE,
         _ => 0, // a wake-up: the wait is over, nothing more
     };
@@ -190,6 +230,7 @@ pub(crate) fn handle(frame: &mut TrapFrame) {
             thread::preempt(frame);
         }
         WAKE => thread::preempt(frame),
+        SHOOTDOWN => super::answer_shootdown(),
         DEVICES.. => {
             subsystem::devices_interrupted();
             subsystem::poll_if_due();

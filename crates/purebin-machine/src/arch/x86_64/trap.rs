@@ -74,7 +74,7 @@ pub struct TrapFrame {
     pub ss: u64,
 }
 
-const FRAME_SIZE: usize = size_of::<TrapFrame>();
+pub(crate) const FRAME_SIZE: usize = size_of::<TrapFrame>();
 const _: () = assert!(FRAME_SIZE == 176);
 
 impl TrapFrame {
