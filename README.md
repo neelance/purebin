@@ -5,9 +5,7 @@
 Tiny per-program kernels (Rust, AArch64, QEMU `virt`) that each run one
 Linux binary: static, or dynamically linked with its libraries as files.
 You don't implement Linux; you implement exactly the syscalls this binary
-makes, with whatever shortcuts are safe for it. The goal and the
-principles ("Code, not configuration"): the `purebin-machine` crate's
-docs (`crates/purebin-machine/src/lib.rs`).
+makes, with whatever shortcuts are safe for it.
 
 A kernel is defined by its **harness**: `programs/<name>/src/main.rs`,
 the Rust code (`setup`) that says which programs run, which syscalls each
@@ -15,16 +13,32 @@ one may make and how they are answered, which files exist, and how the
 programs are wired together. Like an LLM's harness, it decides what the
 program can see and do. Everything about a kernel is in its harness.
 
+A program's output is the same every run: the clock starts at a fixed
+date, there is no time zone file (local time is UTC unless `TZ` is set),
+and `AT_RANDOM` is fixed. What else a result depends on is an input the
+harness names.
+
 Needs (Homebrew): rustup, qemu, podman (for its gvproxy: kernels that
 connect out or use the action cache), bazel-remote (the action cache);
 for ports reachable from the Mac, vmnet-helper (below). rustup is
 keg-only: put `/opt/homebrew/opt/rustup/bin` on the `PATH` if `cargo` is
-missing. The Rust targets come from `rust-toolchain.toml`:
-`aarch64-unknown-none-softfloat` (kernels) and `aarch64-unknown-linux-musl`
-(test programs). The crates and where to start in each: "Layout", at
-the end; deferred improvements: `docs/IDEAS.md`. `cargo doc` in
-`crates/purebin-all` builds the docs of every crate: what a harness uses
-is explained there, and this guide points to it.
+missing. `cargo doc` in `crates/purebin-all` builds the docs of every
+crate: what a harness uses is explained there, and this guide points to
+it. Deferred improvements: `docs/IDEAS.md`; how the Rust is written:
+`docs/CONVENTIONS.md`.
+
+## Principles
+
+The `purebin-machine` crate's docs state the goal and the principles;
+the two that most often decide a change:
+
+- **Code, not configuration.** Kernels are configured only by their Rust
+  code (`setup`). xtask options only choose how to run (`--emulate`,
+  `trace --only`); improve the library API instead of adding options or
+  config files.
+- **Computed or observed.** A run's result is computed from its inputs; a
+  test's output is observed under its conditions. A result that depends
+  on more than its files names that state as an input (`world()`).
 
 ## The loop
 
@@ -40,26 +54,23 @@ Rust, file reading, SQLite...) instead of from empty; it saves several runs.
 A stop looks like this:
 
 ```
-[kernel] STOP: unimplemented syscall mmap#222(0x0, 0x1f000, 0x3, 0x22, -1, 0x0)
-[kernel]   at pc 0x1016bc0 <mmap+0xa0>, lr(x30) 0x1016550 <heap.PageAllocator.map+0xbc>
-[kernel]   ready-made handler: p.syscall(nr::MMAP, purebin_posix::mem::mmap);
+[kernel] STOP: unimplemented syscall brk#214(0x0)
+[kernel]   at pc 0x2127e4 <__malloc_alloc_meta+0x1b0>, lr(x30) 0x2126d8 <__malloc_alloc_meta+0xa4>
+[kernel]   ready-made handler: p.syscall(nr::BRK, purebin_posix::mem::brk);
+[kernel]     (grows up to 64 MiB past the image; shrinking zeroes the released pages)
+[kernel]   or call p.permissive() to return -ENOSYS for every unimplemented syscall
 ```
 
 - `name#number(args)` shows only the syscall's real arguments. Paths and
   `write` buffers are shown in quotes; other pointers are shown as addresses.
 - `xtask` adds `<function+offset>` to addresses using the binary's symbol
-  table (Rust and C++ names are demangled). `lr` is usually the caller of
-  the libc wrapper: it tells you *why* the program makes this call. Keep
-  symbols in binaries (strip debug info only).
+  table. `lr` is usually the caller of the libc wrapper: it tells you
+  *why* the program makes this call. Keep symbols in binaries (strip
+  debug info only).
 - **Output may be missing at a stop.** stdout is never a terminal here, so
   libc buffers it: lines the program printed but hadn't flushed yet are
   lost when the kernel stops. Use `cargo xtask trace <name>` to see the
   actual `write` calls.
-
-`cargo xtask trace <name>` logs every syscall with its result. Traces of
-big runtimes are long (Go: ~700 calls); `--only=futex,clone,epoll_pwait`
-keeps just those syscalls' lines (with their `woken`/`timed out` lines)
-and everything that isn't a trace line.
 
 ### When the program prints an error instead of stopping
 
@@ -85,18 +96,12 @@ resolve"). Check, in order:
 cargo xtask test <name>          # or every program: cargo xtask test
 ```
 
-- `programs/<name>/expected_absent` lists symbol prefixes the kernel must
-  not contain (one per line, `#` comments), e.g. `purebin_posix::poll::`:
-  a kernel doesn't carry subsystems it doesn't create (`programs/hello-asm`).
-- Files the program writes live in guest RAM. `files.export("/out/report.txt")`
-  copies one to the host at exit (straight out of guest RAM over QMP: 100
-  MiB in about half a second), into `target/purebin-files/<name>/`;
-  `xtask test` compares each file of `programs/<name>/expected_files/` with
-  the export at the same path. `files.export_tree(dir)` sends a whole tree
-  plus a listing (`programs/devserver`). A kernel with exports waits for
-  xtask to copy them: run it through `cargo xtask`, not plain QEMU.
-- Write every shortcut down in `programs/<name>/NOTES.md`, so a later
-  change to the binary doesn't silently break an assumption.
+`expected_files/` holds files the program must write (exported with
+`files.export`), `expected_absent` symbol prefixes the kernel must not
+contain (a kernel doesn't carry subsystems it doesn't create:
+`programs/hello-asm`); xtask's module docs describe each. Write every
+shortcut down in `programs/<name>/NOTES.md`, so a later change to the
+binary doesn't silently break an assumption.
 
 ### The syscall summary
 
@@ -116,8 +121,8 @@ depends on.
 Use it to write NOTES.md (every handler listed is a behavior the program
 relies on) and to find a kernel limitation behind an error message.
 "Never called" doesn't mean "never needed": error paths or other inputs
-may use them. Provide a missing system file with `root.file` if the
-program needs its contents.
+may use them. A kernel may leave the syscalls out
+(`k.no_syscall_summary()`), keeping its subsystems' lines.
 
 ### Exit codes
 
@@ -139,33 +144,19 @@ bin/<file>` (in `$(rustc --print sysroot)/lib/rustlib/<host>/bin/`).
   with the kernel's exit code. `<program>` may be a path to a kernel's
   crate elsewhere, a workspace of its own using purebin's crates by path
   (`cargo xtask run ../project/harness`). `name=value` after it gives a
-  kernel argument, only for names the kernel declares (`kernel_arg!`,
-  `purebin_machine::kernel_args`); they aren't part of the kernel's
-  identity.
+  kernel argument, only for names the kernel declares (`kernel_arg!`);
+  they aren't part of the kernel's identity.
 - `cargo xtask trace <program> [--only=futex,clone]`: the same, logging
-  every syscall (or just those).
-- `cargo xtask test [program...]`: builds, boots and compares stdout, the
-  exit code and the other expectations. It runs `purebin-graph`'s and
-  `purebin-duty`'s host tests first, builds every kernel, then boots up
-  to 8 at once, results in name order. `cargo test -p purebin-graph -p
-  purebin-duty -p xtask` runs just the host's tests (the graph's rules,
-  the idle duty's, host directories' trees). `programs/bench*` have no
-  `expected.txt`: benchmarks, not tests.
-- `run`, `trace` and `test` add `<function+off>` to `pc`/`lr` addresses
-  in kernel reports, and use the Mac's hypervisor (HVF) where there is
-  one (Apple Silicon), else they emulate the CPU. `--emulate` asks for
-  emulation (instruction tracing, a second check), `--accel` insists on
-  HVF (what each mode offers: xtask's module docs).
-- `--release` builds with the release profile; the default is debug.
-  `--fp-save-always` is a diagnostic build that saves the programs'
-  FP/SIMD registers on every trap (the `simd` module docs).
-- The suite, debug: ~13 s accelerated, ~110 s emulated (18 cores). The
-  longest test, `git-clone`, takes ~5 s, mostly the network to GitHub;
-  `gostuff`, whose binary Go from the Nix store builds in the kernel,
-  ~1 s once that build is cached, ~10 s accelerated and ~2 min emulated
-  the first time on a machine.
-- Program crates build only for `aarch64-unknown-none-softfloat`; plain
-  `cargo build` at the root builds just `xtask`.
+  every syscall with its result (or just those syscalls' lines).
+- `cargo xtask test [program...]`: builds, boots and compares with the
+  expectations, up to 8 kernels at once, after the host tests
+  (`cargo test -p purebin-graph -p purebin-duty -p xtask` runs just
+  those). `programs/bench*` have no `expected.txt`: benchmarks, not tests.
+- `run`, `trace` and `test` use the Mac's hypervisor (HVF) where there is
+  one, else they emulate the CPU. `--emulate` asks for emulation
+  (instruction tracing, a second check), `--accel` insists on HVF;
+  `--release` builds with the release profile (the default is debug);
+  `--fp-save-always` is a diagnostic build (the `simd` module docs).
 
 ## The setup function
 
@@ -217,34 +208,17 @@ purebin_machine::handler! {
   rather than a process started at boot. A consumer of a failed run's
   output waits forever, so name the producer in the code too
   (`first_failure(&[build, run])`), or the kernel stops with 105.
-- `p` is the program's handle (`purebin_machine::Process`): its syscall
-  table, `p.env`, `p.stack_size`, and `p.permissive()` to see how far a
-  program gets (don't ship it).
 - One line per syscall, `nr::` implied (`p.syscall(nr::READ, fds.read())`
   is the same). To replace a ready-made handler, change the function on
-  its line. Registering a syscall twice panics at boot. Helpers that set
-  up a kind of program are plain functions taking `p`.
-- Custom handlers, three forms:
-  - **`handler!` (preferred):** typed arguments (`purebin_machine::args`;
-    `crates/purebin-posix/src/` has many examples).
-  - A plain `fn(ctx: &mut Ctx, args: [u64; 6]) -> SysResult`.
-  - A closure for one-liners. It may capture up to 16 bytes of `Copy`
-    data, typically a subsystem instance: `move |ctx, args| my_read(fds,
-    ctx, args)`.
-- Return `Ok(value)` or `Err(Errno::...)`; the program sees `-errno`
-  (`Errno(n)` for any Linux number). Return values follow the *raw*
-  syscall, not the libc wrapper (raw `getcwd` returns the length).
-- `Ctx` and `UserPtr` read and write program memory by copies
-  (`read_into`, `write_from`, `to_vec`, `cstr`, `read`/`write` of a
-  `Plain` value; `fill_from`/`drain_to` move a buffer to or from a file
-  in chunks): `EFAULT` for unmapped addresses. `ctx.caller()` is the
-  process making the call.
-- Your own kind of descriptor (a fake device, a generated `/proc` file)
-  is a type implementing `purebin_posix::fd::OpenFile`, installed by a custom
-  handler with `fds.install(...)`; see `purebin_posix::fd`'s docs.
-- A handler never waits: it calls `ctx.block(key, deadline, on_wake)`
-  and returns, and another handler `thread::wake(key, n)`s it; see
-  `purebin_machine::thread`.
+  its line. Helpers that set up a kind of program are plain functions
+  taking `p`.
+- A custom handler is a `handler!` (typed arguments,
+  `purebin_machine::args`; `crates/purebin-posix/src/` has many examples),
+  a plain `fn(ctx: &mut Ctx, args: [u64; 6]) -> SysResult`, or a closure
+  for one-liners. It returns what the *raw* syscall returns, not the libc
+  wrapper (raw `getcwd` returns the length), or `Err(Errno::...)`. It
+  reads and writes program memory through `Ctx` and `UserPtr`, and never
+  waits: it blocks with `ctx.block` (`purebin_machine::thread`).
 
 ## Subsystems
 
@@ -264,39 +238,27 @@ handlers. A kernel only contains the subsystems it creates.
 - Name the instances `fds`, `files` and `poll`: stop reports suggest
   bound handlers by those names, with the line that creates the instance.
 - Files: the root is a tree, `purebin_posix::fs::Tree::empty().file(..).dir(..)`;
-  `files.mount`, `mount_read_only`, `ram_limit` and `purebin_posix::fs::Dev`
-  do the rest. `purebin_posix::fs`'s docs hold the model: trees,
-  variables, and the layer a program writes in.
-- Output is the same every run: the clock starts at a fixed date
-  (`purebin_posix::time`), there is no time zone file (local time is UTC
-  unless `TZ` is set), and `AT_RANDOM` is fixed.
+  `purebin_posix::fs`'s docs hold the model: trees, variables, and the
+  layer a program writes in.
 
 ## Channels to the Mac
 
-- A kernel declares what it needs from the Mac with macros:
-  `host_dir!`, `outbound!`, `host_port!`, `host_cache!`, `host_entropy!`,
-  `kernel_arg!`, built on `purebin_machine::record!`. A record is in the
-  kernel exactly when the code declaring it is linked, so xtask sets up
-  only what a kernel can use; xtask's module docs list what each record
-  gets.
-- Program fd 1 goes to the first UART (QEMU's stdout, what tests
-  compare); fd 2 and `klog!` go to the second (stderr). The kernel exits
-  by writing an exit marker there and powering off
-  (`purebin_machine::console`), and xtask exits with the marker's code.
-  There is no semihosting, so the same kernel runs emulated and
-  accelerated.
-- Outbound connections (`outbound!`) and the action cache (`host_cache!`)
-  go through gvproxy, a network stack in a process on the Mac whose
-  connections are the Mac's own. Under `xtask test` each boot's
-  action-cache identity is its own, so tests never depend on earlier
-  runs' records (`uses_cache` in xtask).
-- Ports reachable from the Mac (`host_port!`) need vmnet-helper
-  (Homebrew tap `nirs/vmnet-helper`, macOS 26+, no root). xtask prints
-  each port's URL at `<program>.local`.
-- Host directories (`host_dir!`) are hashed by xtask into Merkle trees
-  and watched with FSEvents (`xtask/src/host_tree.rs`); xtask serves
-  listings and files by hash to the kernel and sends new roots
-  (`purebin_host::Host`).
+A kernel declares what it needs from the Mac with macros, and xtask sets
+up only what a kernel links (xtask's module docs: what each gets):
+
+- `host_dir!`: a directory on the Mac as an input, kept up to date
+  (`purebin_host`).
+- `outbound!`: destinations programs may connect to; `host_cache!`: the
+  action cache, bazel-remote on the Mac. Both go through gvproxy, whose
+  connections are the Mac's own.
+- `host_port!`: a port reachable from the Mac. It needs vmnet-helper
+  (Homebrew tap `nirs/vmnet-helper`, macOS 26+, no root); xtask prints
+  its URL at `<program>.local`.
+- `host_entropy!`: real randomness; `kernel_arg!`: a `name=value` given
+  to `xtask run`.
+
+Program fd 1 is QEMU's stdout, what tests compare; fd 2 and `klog!` are
+its stderr.
 
 ## Ready-made handlers
 
@@ -305,82 +267,14 @@ The list, each with its shortcut in one line, is `ALL` in
 grouped by topic. Read it when planning a kernel. The same note appears
 in stop reports under each suggested handler, and in the summary. One
 handler can serve several syscalls (`purebin_posix::ignore` for `MUNMAP`,
-`MPROTECT`, `MADVISE`, ...).
+`MPROTECT`, `MADVISE`, ...). A handler useful to other programs goes into
+the library (`purebin_machine::ready`'s docs say how).
 
 Handler sets register the entries that reach nothing beyond the process
 (`purebin_posix`'s crate docs): `process::startup`, `mem::heap` or
 `fd::heap`, `fd::io`, and `fs::glibc` for a dynamically linked glibc
-program. A syscall registered twice with a different handler panics, so
-the harness's own table lists only what its sets don't have (the same
-handler again is accepted).
-
-Typical sets (see `programs/*/src/main.rs`):
-
-- **Static musl C:** `startup`, plus `heap` if it allocates, `io` (or
-  `WRITEV` → `purebin_posix::console::writev` without descriptors), then
-  `OPENAT` etc. for files.
-- **Dynamically linked glibc C:** `purebin_posix::fs::glibc(p, fds,
-  files)`, then what the program does (`programs/nix-hello`).
-- **glibc threads:** the glibc set plus `CLONE3` (`purebin_posix::thread::clone3`),
-  `FUTEX`, `EXIT` (→ `purebin_posix::thread::exit_thread`), `GETTID`,
-  `RT_SIGACTION`, `RT_SIGPROCMASK`, `MADVISE` (`purebin_node`'s table).
-- **Node.js:** the glibc threads set plus clocks, identity (`CAPGET` →
-  `purebin_posix::process::capget_none`, uids, `GETPID`, `READLINKAT` (its
-  own path, `/proc/self/exe`: not there), `GETCWD`, `UNAME`, `SYSINFO`), `STATX` (its script
-  and modules), libuv's event loop
-  (`EPOLL_*`, `EVENTFD2`, `PIPE2`, `IO_URING_SETUP` → `purebin_posix::unavailable`),
-  `PRCTL`, `FCNTL`, `IOCTL`. `purebin_node`'s `node.node_tool` makes a
-  tool with what Node itself needs, its root and environment
-  (`programs/devserver`).
-- **npm:** `node.npm_tool` (its table, root, environment and flags): the
-  Node set plus `GETGROUPS`, `MKDIRAT`, `PWRITEV`, `RENAMEAT`, `GETPPID`,
-  sockets in its registry; installing adds `GETDENTS64`,
-  `PREAD64`, `SYMLINKAT`, `UNLINKAT`, `FCHMODAT` (ignored), `UMASK`,
-  `GETRUSAGE` (`programs/devserver`).
-- **Reading files (musl stdio):** `OPENAT`, `READ`, `READV`, `LSEEK`, `CLOSE`.
-- **Writing files (musl):** `OPENAT`, `WRITE`, `READ`, `LSEEK`, `CLOSE`,
-  plus what the program does to them: `PWRITE64`/`PREAD64`, `FTRUNCATE`,
-  `NEWFSTATAT`, `RENAMEAT`, `UNLINKAT`; `fopen("a")` adds `FCNTL`
-  (`programs/files`).
-- **SQLite:** the C set plus `OPENAT`, `FACCESSAT`, `FSTAT`, `NEWFSTATAT`,
-  `FCNTL` (locks), `PREAD64`, `READ`, `READV`, `LSEEK`, `CLOSE`,
-  `GETPID`, `GETUID`, `GETEUID`, `CLOCK_GETTIME`, `RT_SIGACTION`,
-  `RT_SIGPROCMASK` (`programs/sqlite3`); writing adds `PWRITE64`, `FSYNC`,
-  `UNLINKAT`, `FCHOWN`, `MREMAP` (`programs/sqlite3`).
-- **Directories:** `OPENAT`, `GETDENTS64`, `NEWFSTATAT`, `MKDIRAT`,
-  `UNLINKAT` (`AT_REMOVEDIR`), `CLOSE`, `LSEEK` for `rewinddir`; musl's
-  `opendir` mallocs its buffer (`BRK`, `MMAP`).
-- **Rust std (musl):** `SET_TID_ADDRESS`, `PPOLL`, `RT_SIGACTION`,
-  `RT_SIGPROCMASK`, `SIGALTSTACK`, `BRK`, `MMAP`, `MUNMAP`, `MPROTECT`,
-  `WRITE`, `EXIT_GROUP`; `GETRANDOM` for HashMap, `CLOCK_GETTIME` for
-  `Instant`, `GETTID` if it panics. Files add `OPENAT`, `FCNTL`, `FSTAT`,
-  `NEWFSTATAT`, `READ`, `CLOSE`.
-- **musl pthreads:** the C set plus `MMAP`, `MPROTECT`, `MUNMAP`,
-  `RT_SIGPROCMASK`, `CLONE`, `FUTEX`, `EXIT` (→
-  `purebin_posix::thread::exit_thread`), `NANOSLEEP`/`SCHED_YIELD` if it sleeps or
-  yields (`programs/threads`).
-- **Go (static, `CGO_ENABLED=0`):** `SCHED_GETAFFINITY`, `OPENAT`, `READ`,
-  `CLOSE`, `FCNTL`, `PRLIMIT64`, `MMAP`, `MUNMAP`, `MADVISE`, `PRCTL`,
-  `RT_SIGACTION`, `RT_SIGPROCMASK`, `SIGALTSTACK`, `CLONE`, `GETTID`,
-  `FUTEX`, `NANOSLEEP`, `CLOCK_GETTIME`, `WRITE`, `EXIT_GROUP`; timers add
-  `EPOLL_CREATE1`, `EVENTFD2`, `EPOLL_CTL`, `EPOLL_PWAIT`; contention adds
-  `SCHED_YIELD`, `TGKILL`, `GETPID`, `EXIT` (`programs/gostuff`). Go's `os`
-  registers every fd with epoll (files get `EPERM`, as on Linux);
-  `programs/esbuild` adds directory listing. The trace starts with ~190
-  `mmap`/`prctl`/`munmap` calls: Go tries address hints above our 39-bit
-  address space and falls back. Harmless.
-
-If a handler would be useful to other programs, add it to the library:
-
-1. a documented `pub fn` in `crates/purebin-posix/src/`, written with
-   `handler!` (say what shortcut it takes);
-2. an `r!(nr::..., module::handler, "note")` entry in `ALL` in
-   `crates/purebin-machine/src/ready_list.rs`, so stop reports suggest it (and a
-   line in the typical sets above, if it belongs to one);
-3. for cases it deliberately doesn't handle (a kernel limitation, not a
-   program mistake): `return Err(ctx.unsupported(Errno::EINVAL,
-   format_args!("...")))`, so the refusal shows up as `UNSUPPORTED`
-   instead of a silent error.
+program. The harness's own table lists only what its sets don't have.
+For a kind of program, the closest harness in `programs/` shows the rest.
 
 ## Choosing a shortcut
 
@@ -392,77 +286,30 @@ Prefer the smallest behavior that keeps *this* program correct:
   or an error the program handles (check with `trace`).
 - Anything the output depends on: implement it properly.
 
-## Pitfalls in handlers and harnesses
-
-- A process's or program's state (`StateRef`, from `state()` or
-  `ctx.process()`) panics if taken twice at once. Keep it in a short
-  scope, never across calls back into the kernel.
-- Handlers never wait: they call `ctx.block(..)`, and open files return
-  `EAGAIN` for `purebin_posix::fd::Open::or_wait` to block on. Kernel
-  code runs with interrupts masked and is never preempted (`irq`,
-  `thread`).
-- Program memory is only copied, never a Rust reference (its other
-  threads write it on other cores): `Ctx::read_user_bytes` and kin,
-  `UserPtr::fill_from`/`drain_to`, which validate and copy shared pages
-  before a write (`mmu` module docs).
-- The kernel has one 256 KiB stack per core, with a guard page
-  (`trap::TrapStack`): don't build big structs on it; initialize them in
-  place.
-- Every directory under `programs/` must be a crate (`programs/.cargo` is
-  excluded); a stray folder there breaks all cargo commands.
-
 ## Getting a binary
 
 - A test program: a file `user/<name>.rs`, built by xtask with `rustc
   --target aarch64-unknown-linux-musl` (Rust's lld and bundled musl),
   `no_std`, calling musl's functions as a C program would, `printf`
   included (`programs/hello-c`; xtask's `user_bins` module: why).
-- Rust with its standard library: a standalone Cargo project in `user/` with its own `[workspace]`,
-  `target = "aarch64-unknown-linux-musl"` and `linker = "rust-lld"`
+- Rust with its standard library: a standalone Cargo project in `user/`
   (`programs/hello-rust/user/`).
 - Go: built in the kernel by Go from the Nix store, a tool's run whose
-  result is cached across tests (`programs/gostuff`: `go build` with
-  `CGO_ENABLED=0`, `-trimpath`; nothing is committed but the source).
+  result is cached across tests (`programs/gostuff`; nothing is committed
+  but the source).
 - Existing programs: from the Nix store, a pinned store path and its
   closure (`purebin_fetch::nix`: `programs/nix-hello`, `programs/sqlite3`,
-  `programs/esbuild`).
+  `programs/esbuild`). A dynamically linked one runs as on Linux: the
+  kernel loads it and the loader it names, which maps the libraries, all
+  files (`purebin_posix::fs::glibc`).
 - Binaries aren't committed: xtask builds `bin/` from `user/` whenever
-  the source changed (`xtask/src/user_bins.rs`). They're embedded with
+  the source changed. They're embedded with
   `purebin_machine::include_aligned!("../bin/x")`; large is fine, since
   pages are mapped in place and copied on write. A link in `bin/` to
   another program's binary is committed (`git add -f`: `bin/` is ignored).
-- Don't stage anything in a new directory under `programs/` before
-  `xtask new` (see "Pitfalls").
-
-## Dynamically linked programs
-
-A binary with a `PT_INTERP` runs as on Linux: the kernel loads the program
-and the dynamic loader it names, which opens and maps the shared libraries
-itself. So the loader and every library are files. glibc comes from the
-Nix store (a pinned store path, fetched and checked by the kernel): its
-closure at `/nix/store`, where its loader looks for the libraries, and
-its `lib/` at `/lib`, where a binary built elsewhere names the loader.
-They're the inputs of a tool's run, which executes once they're here (a
-process started at boot can't wait for them):
-
-```rust
-let glibc = downloads.nix().closure(GLIBC);   // GLIBC: a pinned store path
-let tool = purebin_run::Tool::new(k, "/bin/hello", &["/nix/store", "/lib"], |p, fds, files| {
-    purebin_posix::fs::glibc(p, fds, files);  // the loader and glibc's start
-    purebin_machine::syscalls!(p, { /* what the program does */ });
-}).files("/bin", purebin_posix::fs::Tree::empty().file("/hello", purebin_machine::include_aligned!("../bin/hello")));
-let run = tool.run(&[], &[glibc.store().into(), glibc.tree("lib").into()]); // /lib/ld-linux-aarch64.so.1
-k.exit_code(purebin_run::evaluate(run));
-```
-
-- A library glibc hasn't shows as "error while loading shared
-  libraries" (exit 127): take it from its store path too.
-- Programs from the Nix store name their loader and libraries by store
-  path: only `/nix/store` to mount (`programs/nix-hello`,
-  `programs/sqlite3`). A binary built elsewhere names
-  `/lib/ld-linux-aarch64.so.1`, as above.
-- Reports name the file for addresses in a library
-  (`pc 0x200017f770 (libc.so.6+0x9f770) <__ptmalloc_init+0x48>`).
+- Every directory under `programs/` must be a crate (`programs/.cargo` is
+  excluded): a stray folder there, even one staged before `xtask new`,
+  breaks all cargo commands.
 
 ## Several programs, and what connects them
 
@@ -518,81 +365,67 @@ consumer.
 
 ## Layout
 
-- `crates/` — the `no_std` library, one crate per layer (each depends
-  only on the ones above it; a kernel depends on what it uses). Each
-  crate's docs hold its model; this list says where to start.
-  - `purebin-graph` (no dependencies; tested on the host): the graph a
-    kernel evaluates and its scheduler's step: `Node`, `Step`,
-    `ExitCode`, `walk`, `step`, `Evaluator`.
-  - `purebin-duty` (no dependencies; tested on the host): the idle
-    duty's decisions from one snapshot: when the subsystems act (`Pace`),
-    and whether the kernel goes on (`decide`).
-  - `purebin-machine`: the machine processes run on; its crate docs hold
-    the project's goal and principles. Start from `Kernel` (what `setup`
-    configures), `cores` (the locks and their order), `domain` (a
-    process started by kernel code and its descendants, with ids and a
-    lock of their own: each execution's), `lock`, `Program`, `Process` (`process::load`: the ELF and
-    dynamic loaders), `Subsystem`, `syscall` (dispatch, `syscalls!`, stop
-    reports), `args` (`handler!`), `exit_code` (`Job`), `goals` (the idle
-    loop), `thread`, `mmu`, `trap`, `signal`, `bytes`, and `record`
-    (`record!`, behind every channel's macro). `user/`: the vDSO
-    (`Process::no_vdso`), built into `bin/vdso.so`.
+- `crates/`: the `no_std` library, one crate per layer (each depends only
+  on the ones above it; a kernel depends on what it uses). Each crate's
+  docs hold its model and say where to start.
+  - `purebin-graph`, `purebin-duty`: the graph a kernel evaluates, and the
+    idle duty's decisions (no dependencies; tested on the host).
+  - `purebin-machine`: the machine processes run on (cores, memory,
+    traps, threads, syscall dispatch); its docs hold the project's goal
+    and principles.
   - `purebin-posix`: the POSIX handlers and subsystems a harness
-    registers (crate docs: instances, handler sets such as
-    `process::startup` and `fs::glibc`). `fd` (`Fds`, `Open`, `OpenFile`),
-    `pipe`, `poll` (eventfd/epoll), `mem`, `process`, `thread`, `time`,
-    `signal`, `random` (`host_entropy!`), `console` (fd 1/2 without a
-    table). `fs`: files by path and the model of inputs (module docs):
-    `Files` (mounts, `inputs()`), `Tree` (`fs/tree.rs`: immutable,
-    hashed, named, overlaid, fetched later), `Var` (`fs/var.rs`:
-    `fs::overlay`, `last_ready`, `cache_as_one`), `Source`, the layer a
-    program writes in (`fs/overlay.rs` over `fs/ram.rs`), read tracking
-    (`fs/reads.rs`), `Dev` and `Generated` (`/dev`, `/proc`-like files).
-    `spawn`: `Processes` (posix_spawn, vfork, fork, `execve` decided by
-    the program's exec handler, `wait4`; `process`, `adopt`, `started`).
-  - `purebin-run`: the build engine on the graph. `Tool` (a program, its
-    setup and mount points: `Tool::new`, `root`, `files`, `identity`),
-    `Run` (a tool with arguments and inputs, as a node: `run.output()`),
-    `graph` (the evaluator as a subsystem: `evaluate`, `goal`,
-    `first_failure`), `execution` (`Execution`), `world()`.
-  - `purebin-net`: TCP sockets between programs: `Net` (a namespace),
-    `Sockets` (one per program); `host_port!` and `outbound!` for
-    connections with the host (`host.rs`: virtio-net and smoltcp).
-  - `purebin-cache`: the action cache on the host, an engine of runs
-    (`open`, `host_cache!`, `Cache::use_for_runs`; `host_cache!(gcs:
-    "bucket")` puts a Google Cloud Storage bucket behind the Mac's
-    cache). Its crate docs hold its entries, lookups and trees; `cycle.rs` the rounds of gRPC calls;
-    `remote.rs` the kernel's end of `bin/cache-proxy` (built from
-    `user/`). The fetchers cache through it.
-  - `purebin-host`: host directories as inputs: `Host` and `host_dir!`
-    (hashed and served by xtask, `xtask/src/host_tree.rs`, over a
-    virtio console port: `link`).
-  - `purebin-dashboard`: the dashboard, a program (`bin/dashboard`)
-    showing each run's last execution (`purebin_dashboard::serve`).
-    `purebin-dashboard-files`: the file tree it links to (`bin/files`;
-    `serve`, `FileTree::show`).
-  - `purebin-fetch`: files from the internet, pinned by hash: `download`
-    (`Downloads`, a restricted curl), `nix` (store paths and their
-    closures: `Nix::closure`, `Closure::store`), `mirror` (an HTTPS
-    server's immutable files in a `Net`).
-  - `purebin-node`: Node and npm from the Nix store as tools
-    (`Node::v26`, `Node::node_tool`, `Node::npm_tool`, `Npm::install`).
-    `purebin-git`: a repository's tree at a commit (`Git::checkout`,
-    `Git::resolve`). `purebin-map`: a tool run per item of a tree, the
-    outputs merged (`Map`). `purebin-timeline`: a test that moves an input
-    through versions (`Timeline`, `steps`).
-  - `purebin-all`: depends on every crate, for `cargo doc`, and checks
-    that `ready_list.rs` names real handlers.
-- `programs/<name>/` — one crate per program (scaffold with `xtask new`):
-  `src/main.rs` (the **harness**: the kernel's definition, its `setup`),
-  `user/` (the binary's source), built by xtask into `bin/` (not in the
-  repository; a committed link there may point at another program's
-  binary; `xtask/src/user_bins.rs`), `expected.txt`, optional
-  `expected_exit`, `expected_files/` and `expected_absent` (what `test`
-  checks: xtask's module docs), `NOTES.md` (shortcuts taken), optional
-  `files/` (data files the harness embeds).
-- `xtask/` — host tool: builds programs and kernels, boots them in QEMU,
-  and gives each kernel what its records ask for (`xtask/src/main.rs`).
+    registers: descriptors, files and the model of inputs, processes.
+  - `purebin-run`: the build engine on the graph: tools and their runs.
+  - `purebin-net`: TCP between programs and with the Mac.
+  - `purebin-cache`: the action cache on the Mac (and a Google Cloud
+    Storage bucket behind it).
+  - `purebin-host`: directories on the Mac as inputs.
+  - `purebin-dashboard`, `purebin-dashboard-files`: the dashboard of runs.
+  - `purebin-fetch`: files from the internet, pinned by hash (downloads,
+    Nix store paths, a mirror).
+  - `purebin-node`, `purebin-git`, `purebin-map`, `purebin-timeline`:
+    Node and npm as tools, a repository's tree, a tool run per item, a
+    test that moves an input through versions.
+  - `purebin-all`: every crate, for `cargo doc`.
+- `programs/<name>/`: one crate per program: `src/main.rs` (the harness),
+  `user/` (the binary's source, built into `bin/`), the expectations,
+  `NOTES.md` (shortcuts taken), optional `files/` (data the harness
+  embeds).
+- `xtask/`: the host tool: builds programs and kernels, boots them in
+  QEMU, and gives each kernel what its records ask for.
+
+## Changing the library
+
+- The kernel never touches FP/SIMD registers, and traps don't save them.
+  Code that uses them runs inside `simd::with`, and `xtask test` rejects
+  any other; `--fp-save-always` is the diagnostic (`simd` module docs).
+- Never make a `virtio-drivers` transport just to look at a device:
+  dropping one resets it (`virtio::devices`, `Slot::transport`).
+- A device's interrupt only makes the devices due a poll; the idle
+  duty's core polls them if it sleeps, else whoever lets go of the
+  kernel lock (`subsystem::poll_if_due`). A connection the kernel serves
+  makes them due when a program changes it (`subsystem::poll_soon`).
+- The kernel uses every core QEMU gives it (xtask: `-smp` = the host's
+  cores). A trap takes its thread's domain's lock; page faults and the
+  handlers on `local_list.rs` run under it alone, any other handler takes
+  the kernel lock too (`cores` module docs: the locks and their order).
+  A handler goes on that list only if it touches nothing but the calling
+  process; one with a path that needs more calls `ctx.kernel_lock()?`
+  first. A process's threads run on several cores at once (their
+  traps take turns on its domain's lock; `mmu` module docs: page tables
+  changed under them); one idle core has the idle duty (devices,
+  `Subsystem::idle`, the decision in `thread::pick`), under the kernel
+  lock.
+- While no thread can run, the subsystems act (`Subsystem::idle`; the
+  graph's evaluator steps there, `purebin_run::graph`). `thread::pick` is
+  the one place that decides to go on, exit, report a deadlock or stop
+  behind a failure; the `thread` and `goals` module docs describe it.
+- RAM is `mmu::RAM_SIZE` (24 GiB), which must match xtask's `-m 24G`.
+- The ready-made handler list (`ready_list.rs`) holds strings only
+  (`ready` module docs).
+- Items one crate needs from another but harnesses shouldn't use are
+  `#[doc(hidden)] pub`.
+- `nr.rs` is generated; don't edit its numbers.
 
 ## License
 

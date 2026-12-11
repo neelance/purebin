@@ -14,7 +14,10 @@ it with Go from the Nix store, once (see "How it's built").
   besides sysmon (`clone`). They run on the cores at once; idle ones sleep
   in `futex`/`nanosleep`. Threads are switched at blocking syscalls and in
   10 ms slices by the timer while more are runnable than there are cores
-  (`purebin_posix::thread`, see the guide's Threads section).
+  (`purebin_posix::thread`).
+- **Files and epoll.** Go's `os` registers every descriptor it opens
+  with epoll; a regular file gets `EPERM`, as on Linux, and Go then
+  reads it directly.
 - **The timer** is Go's network poller: `epoll_create1` + an `eventfd`, then
   `epoll_pwait` with a 15 ms timeout while every goroutine waits.
 - **Memory.** Go reserves ~600 MiB of address space up front (`PROT_NONE`)

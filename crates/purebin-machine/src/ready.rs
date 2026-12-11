@@ -8,6 +8,13 @@
 //! not. The list is `ready_list.rs`. `crates/purebin-all` includes it too,
 //! with macros that check every path names a handler; `cargo xtask test`
 //! builds it.
+//!
+//! A handler useful to other programs goes into the library: a
+//! documented `pub fn` in a subsystem crate, written with `handler!`,
+//! saying which shortcut it takes; then an `r!(nr::..., module::handler,
+//! "note")` entry in `ALL`, so stop reports suggest it. A case it
+//! deliberately doesn't handle returns
+//! [`Ctx::unsupported`](crate::Ctx::unsupported).
 
 /// A ready-made handler for syscall `nr`.
 pub struct Ready {

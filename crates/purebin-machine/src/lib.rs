@@ -84,6 +84,17 @@
 //! - The program's fd 1 and [`println!`] go to the PL011 UART (QEMU stdout).
 //! - The program's fd 2 and [`klog!`] go to the second UART (QEMU stderr); see [`console`].
 //! - [`exit`] ends QEMU with the given exit code.
+//!
+//! Where to start: [`Kernel`] (what `setup` configures), [`cores`] (the
+//! locks and their order), [`domain`] (a process started by kernel code
+//! and its descendants, with ids and a lock of their own: each
+//! execution's), `lock`, [`Program`], [`Process`] (`process::load`: the
+//! ELF and dynamic loaders), [`Subsystem`], [`syscall`] (dispatch,
+//! [`syscalls!`], stop reports), [`args`] ([`handler!`]), [`exit_code`]
+//! ([`Job`]), [`goals`] (the idle loop), [`thread`], [`mmu`], [`trap`],
+//! [`signal`], [`bytes`], and [`record`](mod@record) ([`record!`], behind every
+//! channel's macro). The crate's `user/` is the vDSO
+//! ([`Process::no_vdso`]), built into `bin/vdso.so`.
 
 #![no_std]
 

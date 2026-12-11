@@ -372,6 +372,13 @@ pub fn names_directory(path: &[u8]) -> bool {
 /// `prlimit64`). What the program can open is what `files` mounts, so a
 /// harness's table adds only what says something about the program.
 /// Shortcut: `mprotect` does nothing, and every page stays accessible.
+///
+/// The loader and the libraries are files. A binary from the Nix store
+/// names them by store path, so its closure at `/nix/store` is all it
+/// needs (`programs/nix-hello`); one built elsewhere names
+/// `/lib/ld-linux-aarch64.so.1`, so glibc's `lib/` goes at `/lib` too.
+/// Either is an input of a tool's run, which executes once it's there (a
+/// process started at boot can't wait for it).
 pub fn glibc(p: &Process, fds: &'static Fds, files: &'static Files) {
     process::start(p);
     fd::heap(p, fds);

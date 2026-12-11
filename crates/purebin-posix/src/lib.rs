@@ -37,6 +37,17 @@
 //! is a descriptor call in `fd`, and `mmap` of a file is `fd`'s, calling
 //! `mem`'s anonymous one.
 //!
+//! Where to start besides those: [`fd`] ([`fd::Fds`], [`fd::Open`],
+//! [`fd::OpenFile`]); in [`fs`], [`fs::Files`] (mounts, inputs),
+//! [`fs::Tree`] (immutable, hashed, named, overlaid, fetched later),
+//! [`fs::Var`] ([`fs::overlay`], [`fs::last_ready`],
+//! [`fs::cache_as_one`]), [`fs::Source`], the layer a program writes in,
+//! read tracking, [`fs::Dev`] and [`fs::Generated`] (`/dev`, `/proc`-like
+//! files); [`spawn::Processes`] (posix_spawn, vfork, fork, `execve`
+//! decided by the program's exec handler, `wait4`); [`pipe`], [`poll`]
+//! (eventfd, epoll), [`mem`], [`process`], [`thread`], [`time`],
+//! [`signal`], [`random`], [`console`] (fd 1 and 2 without a table).
+//!
 //! Each handler documents its shortcuts. When one doesn't fit your program,
 //! replace the function on that line with your own (a `fn` or a closure).
 
