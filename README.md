@@ -33,8 +33,9 @@ and `AT_RANDOM` is fixed. What else a result depends on is an input the
 harness names.
 
 Needs (Homebrew): rustup, qemu, podman (for its gvproxy: kernels that
-connect out or use the action cache), bazel-remote (the action cache);
-for ports reachable from the Mac, vmnet-helper (below). rustup is
+connect out, use the action cache or have ports reachable from the
+Mac), bazel-remote (the action cache); on Linux, the same from its
+packages. rustup is
 keg-only: put `/opt/homebrew/opt/rustup/bin` on the `PATH` if `cargo` is
 missing. `cargo doc` in `crates/purebin-all` builds the docs of every
 crate: what a harness uses is explained there, and this guide points to
@@ -264,11 +265,10 @@ up only what a kernel links (xtask's module docs: what each gets):
 - `host_dir!`: a directory on the Mac as an input, kept up to date
   (`purebin_host`).
 - `outbound!`: destinations programs may connect to; `host_cache!`: the
-  action cache, bazel-remote on the Mac. Both go through gvproxy, whose
-  connections are the Mac's own.
-- `host_port!`: a port reachable from the Mac. It needs vmnet-helper
-  (Homebrew tap `nirs/vmnet-helper`, macOS 26+, no root); xtask prints
-  its URL at `<program>.local`.
+  action cache, bazel-remote on the Mac; `host_port!`: a port reachable
+  from the Mac, at the same number on its 127.0.0.1 (xtask prints the
+  URL). All three go through gvproxy, whose connections are the Mac's
+  own.
 - `host_entropy!`: real randomness; `kernel_arg!`: a `name=value` given
   to `xtask run`.
 

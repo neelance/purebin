@@ -32,14 +32,13 @@
 //! peer reads end of file, and its writes fail with `EPIPE`.
 //!
 //! `net.reachable_from_host(purebin_net::host_port!(8080))` makes port
-//! 8080 of this `Net` reachable at the kernel's own address on a network
-//! only the host reaches (vmnet, through vmnet-helper; a virtio-net device
-//! and a TCP/IP stack in the kernel: `host.rs`). The declaration goes into
-//! the kernel image (`.purebin_host_ports`). xtask reads it, starts
-//! vmnet-helper on a free subnet, names the address `<program>.local` and
-//! prints the URL (`http://devserver-host.local:8080/`). Nothing goes out
-//! that way. A program accepts a host connection like one from another
-//! program; its peer is the host, `10.77.<n>.1`.
+//! 8080 of this `Net` reachable from the host (a virtio-net device and a
+//! TCP/IP stack in the kernel: `host.rs`). The declaration goes into the
+//! kernel image (`.purebin_host_ports`). xtask reads it, has gvproxy
+//! forward port 8080 of the host's 127.0.0.1 to the kernel's, and prints
+//! the URL (`http://127.0.0.1:8080/`). A program accepts a host connection
+//! like one from another program; its peer is gvproxy's gateway,
+//! `10.0.2.2`.
 //!
 //! `sockets.allow_outbound(purebin_net::outbound!("nodejs.org", 443))`
 //! lets one program connect to that host and port outside the VM, and
@@ -177,10 +176,10 @@ impl HostPort {
 /// Declares a port reachable from the host for
 /// [`Net::reachable_from_host`](crate::Net::reachable_from_host):
 /// `host_port!(8080)`, or with a name for xtask's line,
-/// `host_port!(7000, "dashboard")`. xtask gives the kernel an address of
-/// its own, so kernels with the same ports run side by side, and prints
-/// `http://<address>:<port>/` for each. It needs vmnet-helper for that and
-/// fails without it.
+/// `host_port!(7000, "dashboard")`. xtask has gvproxy forward the same
+/// port on the host's 127.0.0.1 and prints `http://127.0.0.1:<port>/` for
+/// each. The run fails if another process has the port on the host (a
+/// second kernel with the same ports, too).
 #[macro_export]
 macro_rules! host_port {
     ($port:literal) => {

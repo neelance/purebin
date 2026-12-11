@@ -26,11 +26,9 @@
 //! architecture, not a chip's caches and timing. So `test --emulate` is a
 //! second check.
 //!
-//! For ports a kernel makes reachable (`host_port!`), the kernel gets its
-//! own address on a network only the Mac reaches, through vmnet-helper
-//! (required for them; macOS 26+, no root). The address is named
-//! `<program>.local` while the kernel runs (`local_name.rs`), and each
-//! port is there under its own number.
+//! For ports a kernel makes reachable (`host_port!`), gvproxy forwards
+//! the same port on the host's `127.0.0.1` to the kernel's; xtask prints
+//! each URL. A port another process has fails the run.
 //!
 //! Before building kernels, `run`, `trace` and `test` build the binaries
 //! programs run from their source where it changed: `user/` into `bin/`,
@@ -61,7 +59,7 @@
 //! - `host_dir!`: its trees, served on a virtio console port
 //!   ([`host_dirs`], `host_tree.rs`).
 //! - `outbound!`: gvproxy's network out ([`Gvproxy`], [`outbound_hosts`]).
-//! - `host_port!`: an address of its own through vmnet-helper ([`Vmnet`],
+//! - `host_port!`: ports gvproxy forwards from the host ([`Gvproxy`],
 //!   [`host_ports`]).
 //! - `host_cache!`: bazel-remote, reached through gvproxy, and the
 //!   kernel's identity ([`uses_cache`], `remote_cache.rs`); with a Google
@@ -75,7 +73,6 @@
 
 mod host_tree;
 mod kernel_stream;
-mod local_name;
 mod qmp;
 mod remote_cache;
 mod stop;
@@ -84,7 +81,8 @@ mod user_bins;
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs::{File, OpenOptions};
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufReader, Read, Write};
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitCode, ExitStatus, Stdio};
 use std::slice::ChunksExact;
@@ -135,7 +133,7 @@ fn main() -> ExitCode {
         eprintln!("kernel arguments (name=value) are for run and trace");
         return ExitCode::from(2);
     }
-    // QEMU, vmnet-helper and gvproxy stop with xtask, whatever signal stops it.
+    // QEMU and gvproxy stop with xtask, whatever signal stops it.
     stop::install();
     let accel = if has("--emulate") { None } else { hypervisor() };
     if has("--accel") && accel.is_none() {
@@ -347,13 +345,7 @@ fn qemu(
     fresh: bool,
     tmp: &Path,
     opts: &Options,
-) -> Result<
-    (
-        Command,
-        (Option<Vmnet>, Option<Gvproxy>, Option<host_tree::Watched>),
-    ),
-    String,
-> {
+) -> Result<(Command, (Option<Gvproxy>, Option<host_tree::Watched>)), String> {
     let kernel = &records.path;
     let mut cmd = Command::new("qemu-system-aarch64");
     if let Some(accel) = opts.accel {
@@ -409,59 +401,6 @@ fn qemu(
         // virtio devices use the modern interface (`purebin_machine::virtio`).
         cmd.args(["-global", "virtio-mmio.force-legacy=false"]);
     }
-    // The kernel's own address on a network only the Mac reaches, for its
-    // ports (vmnet through vmnet-helper).
-    let mut vmnet = if ports.is_empty() {
-        None
-    } else {
-        let names: Vec<String> = ports.iter().map(|p| p.port.to_string()).collect();
-        Some(Vmnet::start(tmp)?.ok_or_else(|| {
-            format!(
-                "the kernel has ports reachable from the Mac ({}), which need vmnet-helper (macOS 26+, no root): \
-                 brew tap nirs/vmnet-helper && brew trust --formula nirs/vmnet-helper/vmnet-helper && brew install vmnet-helper",
-                names.join(", ")
-            )
-        })?)
-    };
-    if let Some(v) = &mut vmnet {
-        // A name for the address while it runs (multicast DNS).
-        let program = kernel
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        v.name = local_name::announce(&program, &v.guest, ports[0].port);
-        // `vmnet-helper` hands packets over a datagram socket; the card
-        // has the MAC address vmnet gave, which the kernel looks for.
-        let (q, h) = (
-            qemu_path(&tmp.join("vmnet-qemu.sock")),
-            qemu_path(&v.socket),
-        );
-        cmd.arg("-netdev").arg(format!(
-            "dgram,id=vmnet,local.type=unix,local.path={q},remote.type=unix,remote.path={h}"
-        ));
-        cmd.arg("-device")
-            .arg(format!("virtio-net-device,netdev=vmnet,mac={}", v.mac));
-        let file = tmp.join("net");
-        fs::write(&file, format!("mac={}\naddress={}/24\n", v.mac, v.guest))
-            .map_err(|e| format!("{}: {e}", file.display()))?;
-        cmd.arg("-fw_cfg")
-            .arg(format!("name=opt/purebin/net,file={}", qemu_path(&file)));
-        let host = match &v.name {
-            Some(name) => {
-                eprintln!("[xtask] the kernel is {} ({})", name.host, v.guest);
-                name.host.clone()
-            }
-            None => v.guest.clone(),
-        };
-        for p in &ports {
-            let what = if p.name.is_empty() {
-                format!("port {}", p.port)
-            } else {
-                format!("{} (port {})", p.name, p.port)
-            };
-            eprintln!("[xtask] {what} → http://{host}:{}/", p.port);
-        }
-    }
     let remote = if records.has(".purebin_host_cache") {
         Some(remote_cache::get(
             cache_dir,
@@ -470,12 +409,13 @@ fn qemu(
     } else {
         None
     };
-    let gvproxy = if outbound.is_empty() && remote.is_none() {
+    let gvproxy = if outbound.is_empty() && remote.is_none() && ports.is_empty() {
         None
     } else {
         // gvproxy's network, for the outbound destinations a kernel declares
         // (`purebin_net::outbound!`); the kernel lets programs connect only
-        // there. Nothing comes in this way. The action cache
+        // there. What comes in is what gvproxy forwards: the declared ports
+        // (`purebin_net::host_port!`), from the host's 127.0.0.1. The action cache
         // (`purebin_cache::host_cache!`) is on the Mac, at gvproxy's
         // 10.0.2.100 (the Mac's 127.0.0.1) and bazel-remote's port, which
         // the kernel reads from fw_cfg (`opt/purebin/remote-cache`).
@@ -483,6 +423,17 @@ fn qemu(
             eprintln!("[xtask] the kernel may connect to: {}", outbound.join(", "));
         }
         let g = Gvproxy::start(tmp)?;
+        for p in &ports {
+            g.expose(p.port)?;
+            let what = if p.name.is_empty() {
+                format!("port {}", p.port)
+            } else {
+                format!("{} (port {})", p.name, p.port)
+            };
+            // 127.0.0.1, not localhost: that may be ::1, where another
+            // program may have the port (macOS's AirPlay has 7000).
+            eprintln!("[xtask] {what} → http://127.0.0.1:{}/", p.port);
+        }
         cmd.arg("-netdev").arg(format!(
             "stream,id=net0,server=off,addr.type=unix,addr.path={}",
             qemu_path(&g.socket)
@@ -518,7 +469,7 @@ fn qemu(
         // Real randomness for programs that need it (`purebin_posix::host_entropy!`).
         cmd.args(["-device", "virtio-rng-device"]);
     }
-    Ok((cmd, (vmnet, gvproxy, watched)))
+    Ok((cmd, (gvproxy, watched)))
 }
 
 /// gvproxy (gvisor-tap-vsock's, as Podman runs it) for one boot: a
@@ -531,16 +482,19 @@ struct Gvproxy {
     process: Child,
     /// The socket QEMU connects to.
     socket: PathBuf,
+    /// gvproxy's HTTP API, for the forwarded ports.
+    api: PathBuf,
 }
 
 impl Gvproxy {
     fn start(tmp: &Path) -> Result<Gvproxy, String> {
         let bin = gvproxy().ok_or("the kernel connects out, which needs gvproxy: brew install podman (it comes with Podman; on Linux, a gvproxy or gvisor-tap-vsock package)")?;
         let socket = tmp.join("gvproxy.sock");
-        if socket.as_os_str().len() > 100 {
+        let api = tmp.join("gvproxy-api.sock");
+        if api.as_os_str().len() > 100 {
             return Err(format!(
                 "{}: too long for a socket path (the temp dir is too deep)",
-                socket.display()
+                api.display()
             ));
         }
         let log = tmp.join("gvproxy.log");
@@ -557,6 +511,8 @@ impl Gvproxy {
                 "10.0.2.100",
             ])
             .args(["-ssh-port", "-1"]) // no port on the Mac forwarded to the kernel's SSH
+            .arg("-listen")
+            .arg(format!("unix://{}", api.display()))
             .arg("-listen-qemu")
             .arg(format!("unix://{}", socket.display()))
             .stdin(Stdio::null())
@@ -566,7 +522,7 @@ impl Gvproxy {
             .map_err(|e| format!("{}: {e}", bin.display()))?;
         stop::child(process.id());
         let deadline = Instant::now() + Duration::from_secs(10);
-        while !socket.exists() {
+        while !socket.exists() || !api.exists() {
             if process.try_wait().ok().flatten().is_some() || Instant::now() > deadline {
                 let _ = process.kill();
                 let _ = process.wait();
@@ -576,7 +532,41 @@ impl Gvproxy {
             }
             thread::sleep(Duration::from_millis(5));
         }
-        Ok(Gvproxy { process, socket })
+        Ok(Gvproxy {
+            process,
+            socket,
+            api,
+        })
+    }
+
+    /// Forwards `port` on the host's 127.0.0.1 to the kernel's, through
+    /// gvproxy's API (`POST /services/forwarder/expose`).
+    fn expose(&self, port: u16) -> Result<(), String> {
+        let body = format!(
+            r#"{{"local":"127.0.0.1:{port}","remote":"10.0.2.15:{port}","protocol":"tcp"}}"#
+        );
+        let mut conn =
+            UnixStream::connect(&self.api).map_err(|e| format!("{}: {e}", self.api.display()))?;
+        write!(
+            conn,
+            "POST /services/forwarder/expose HTTP/1.0\r\nHost: gvproxy\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .map_err(|e| format!("gvproxy's API: {e}"))?;
+        let mut answer = String::new();
+        conn.read_to_string(&mut answer)
+            .map_err(|e| format!("gvproxy's API: {e}"))?;
+        let ok = answer
+            .lines()
+            .next()
+            .is_some_and(|l| l.split(' ').nth(1) == Some("200"));
+        if ok {
+            return Ok(());
+        }
+        let why = answer.split("\r\n\r\n").nth(1).unwrap_or(&answer).trim();
+        Err(format!(
+            "port {port} on the host: {why} (another process has it?)"
+        ))
     }
 }
 
@@ -605,134 +595,6 @@ fn gvproxy() -> Option<PathBuf> {
     .map(PathBuf::from)
     .chain(env::split_paths(&path).map(|d| d.join("gvproxy")))
     .find(|p| p.exists())
-}
-
-/// vmnet-helper (Homebrew, `nirs/vmnet-helper`; macOS 26+, no root)
-/// running for one boot: a host-only vmnet network `10.77.<n>.0/24`, the
-/// Mac at `.1`, the kernel at `.2`. Stopped on drop, and with the rest of
-/// the process group on Ctrl-C.
-struct Vmnet {
-    helper: Child,
-    /// The helper's datagram socket, which QEMU connects to.
-    socket: PathBuf,
-    /// The MAC address vmnet expects the kernel's card to have.
-    mac: String,
-    guest: String,
-    /// Its name (`<program>.local`), if `dns-sd` could announce one.
-    name: Option<local_name::LocalName>,
-}
-
-impl Vmnet {
-    /// Starts vmnet-helper on a free subnet. `None` if it isn't installed.
-    fn start(tmp: &Path) -> Result<Option<Vmnet>, String> {
-        let Some(helper) = vmnet_helper() else {
-            return Ok(None);
-        };
-        let socket = tmp.join("vmnet.sock");
-        if socket.as_os_str().len() > 100 {
-            return Err(format!(
-                "{}: too long for a socket path (the temp dir is too deep)",
-                socket.display()
-            ));
-        }
-        let (n, lock) = free_subnet()?;
-        let log = tmp.join("vmnet-helper.log");
-        let log_file = File::create(&log).map_err(|e| format!("{}: {e}", log.display()))?;
-        let mut child = Command::new(&helper)
-            .arg("--socket")
-            .arg(&socket)
-            .args(["--operation-mode", "host", "--subnet-mask", "255.255.255.0"])
-            .arg("--start-address")
-            .arg(format!("10.77.{n}.1"))
-            .arg("--end-address")
-            .arg(format!("10.77.{n}.254"))
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(log_file)
-            .spawn()
-            .map_err(|e| format!("{}: {e}", helper.display()))?;
-        stop::child(child.id());
-        // Its first line, once the network is up: JSON with the MAC address.
-        let mut line = String::new();
-        let _ = BufRead::read_line(&mut BufReader::new(child.stdout.take().unwrap()), &mut line);
-        let _ = fs::remove_file(&lock); // the interface itself now shows the subnet is taken
-        let mac = line
-            .split("\"vmnet_mac_address\":\"")
-            .nth(1)
-            .and_then(|r| r.split('"').next())
-            .map(str::to_string);
-        let Some(mac) = mac else {
-            let _ = child.kill();
-            let _ = child.wait();
-            stop::forget_child(child.id());
-            let err = fs::read_to_string(&log).unwrap_or_default();
-            return Err(format!(
-                "vmnet-helper didn't start: {}",
-                err.lines()
-                    .find(|l| l.contains("ERROR"))
-                    .unwrap_or(err.trim())
-            ));
-        };
-        Ok(Some(Vmnet {
-            helper: child,
-            socket,
-            mac,
-            guest: format!("10.77.{n}.2"),
-            name: None,
-        }))
-    }
-}
-
-impl Drop for Vmnet {
-    fn drop(&mut self) {
-        let _ = self.helper.kill();
-        let _ = self.helper.wait();
-        stop::forget_child(self.helper.id());
-    }
-}
-
-/// vmnet-helper, if installed (Homebrew puts it in libexec).
-fn vmnet_helper() -> Option<PathBuf> {
-    [
-        "/opt/homebrew/opt/vmnet-helper/libexec/vmnet-helper",
-        "/usr/local/opt/vmnet-helper/libexec/vmnet-helper",
-    ]
-    .iter()
-    .map(PathBuf::from)
-    .find(|p| p.exists())
-}
-
-/// A `10.77.<n>.0/24` no interface on the Mac uses, and a lock file that
-/// keeps another xtask from taking it while the helper starts. The lock is
-/// removed then; one older than a minute is stale.
-fn free_subnet() -> Result<(u8, PathBuf), String> {
-    let out = Command::new("ifconfig")
-        .output()
-        .map_err(|e| format!("ifconfig: {e}"))?;
-    let used = String::from_utf8_lossy(&out.stdout).into_owned();
-    let locks = root().join("target").join("purebin-vmnet");
-    fs::create_dir_all(&locks).map_err(|e| format!("{}: {e}", locks.display()))?;
-    for n in 1..=254u8 {
-        if used.contains(&format!("inet 10.77.{n}.")) {
-            continue;
-        }
-        let lock = locks.join(n.to_string());
-        let stale = fs::metadata(&lock)
-            .and_then(|m| m.modified())
-            .is_ok_and(|t| t.elapsed().is_ok_and(|e| e > Duration::from_secs(60)));
-        if stale {
-            let _ = fs::remove_file(&lock);
-        }
-        if OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&lock)
-            .is_ok()
-        {
-            return Ok((n, lock));
-        }
-    }
-    Err("no free subnet in 10.77.0.0/16 for vmnet".into())
 }
 
 /// The declarations a kernel image holds for xtask (`host_dir!`,

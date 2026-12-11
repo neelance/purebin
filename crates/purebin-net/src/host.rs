@@ -3,15 +3,11 @@
 //! [`Stream`] in the [`Net`]. The program listening on a port accepts a
 //! connection from the host like one from another program.
 //!
-//! Up to two cards ("links"):
-//! - The network out (10.0.2.15, through gvproxy on the host, which xtask
-//!   starts): outbound connections and DNS, only to declared
-//!   destinations. Nothing comes in this way.
-//! - The kernel's own address on a network only the host reaches (vmnet,
-//!   through vmnet-helper), when xtask sets one up: incoming connections
-//!   to the declared ports, at their own numbers. Nothing goes out through
-//!   it (no route, no DNS). xtask names its MAC address and the address in
-//!   fw_cfg (`opt/purebin/net`).
+//! One card, at 10.0.2.15 on gvproxy's network (xtask starts gvproxy on
+//! the host): outbound connections and DNS, only to declared
+//! destinations, and incoming connections to the declared ports, which
+//! xtask has gvproxy forward from the same port on the host's
+//! `127.0.0.1`.
 //!
 //! The stack runs when the kernel polls the devices: after a card's
 //! interrupt, after a program used a bridged connection, at the stack's
@@ -20,17 +16,15 @@
 
 use alloc::boxed::Box;
 use alloc::rc::Rc;
-use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 use core::net::Ipv4Addr;
 use core::sync::atomic::{AtomicBool, Ordering};
-use core::{array, str};
 
 use purebin_machine::subsystem::Subsystem;
 use purebin_machine::virtio::{Hal, Slot};
-use purebin_machine::{Errno, clock, kernel_args, subsystem, virtio};
+use purebin_machine::{Errno, clock, subsystem, virtio};
 use purebin_posix::fd;
 use smoltcp::iface::{Config, Interface, SocketHandle, SocketSet};
 use smoltcp::phy::{Device, DeviceCapabilities, Medium};
@@ -131,10 +125,8 @@ struct Link {
 }
 
 struct Inner {
-    /// The network out: outbound connections and DNS.
-    out: Option<Link>,
-    /// The kernel's own address, for incoming connections only.
-    own: Option<Link>,
+    /// The card: outbound connections, DNS and the ports.
+    link: Link,
     ports: Vec<u16>,
     /// Connections from the host so far, for the summary.
     accepted: usize,
@@ -157,36 +149,9 @@ fn now() -> Instant {
     Instant::from_micros((clock::uptime_ns() / 1000) as i64)
 }
 
-/// The kernel's own address and its card's MAC, if xtask set one up
-/// (`opt/purebin/net`: `mac=..` and `address=a.b.c.d/prefix` lines).
-fn own_address() -> Option<([u8; 6], [u8; 4], u8)> {
-    let text = kernel_args::from_host(b"opt/purebin/net")?;
-    let text = str::from_utf8(&text).ok()?;
-    let (mut mac, mut addr) = (None, None);
-    for line in text.lines() {
-        match line.split_once('=') {
-            Some(("mac", m)) => {
-                let mut out = [0u8; 6];
-                let mut parts = m.split(':');
-                for b in out.iter_mut() {
-                    *b = u8::from_str_radix(parts.next()?, 16).ok()?;
-                }
-                mac = Some(out);
-            }
-            Some(("address", a)) => {
-                let (ip, prefix) = a.split_once('/')?;
-                addr = Some((ip.parse::<Ipv4Addr>().ok()?.octets(), prefix.parse().ok()?));
-            }
-            _ => {}
-        }
-    }
-    let (ip, prefix) = addr?;
-    Some((mac?, ip, prefix))
-}
-
 impl Link {
-    /// The card in `slot` at `ip`/`prefix`, routed through `gateway` if any.
-    fn new(slot: Slot, ip: [u8; 4], prefix: u8, gateway: Option<[u8; 4]>) -> Link {
+    /// The card in `slot` at `ip`/`prefix`, routed through `gateway`.
+    fn new(slot: Slot, ip: [u8; 4], prefix: u8, gateway: [u8; 4]) -> Link {
         let nic: Nic =
             VirtIONet::new(slot.transport(), 2048).expect("virtio-net: device setup failed");
         let mac = nic.mac_address();
@@ -198,18 +163,11 @@ impl Link {
             let [a, b, c, d] = ip;
             let _ = addrs.push(IpCidr::new(IpAddress::v4(a, b, c, d), prefix));
         });
-        match gateway {
-            Some([a, b, c, d]) => {
-                iface
-                    .routes_mut()
-                    .add_default_ipv4_route(Ipv4Address::new(a, b, c, d))
-                    .expect("route table full");
-            }
-            // The kernel's own address: announce it with a gratuitous ARP,
-            // as a machine joining a network does. vmnet-helper also learns
-            // from the first packet where to send the host's packets.
-            None => announce(&device, mac, ip),
-        }
+        let [a, b, c, d] = gateway;
+        iface
+            .routes_mut()
+            .add_default_ipv4_route(Ipv4Address::new(a, b, c, d))
+            .expect("route table full");
         Link {
             device,
             iface,
@@ -362,12 +320,6 @@ impl Link {
     }
 }
 
-/// Sends a gratuitous ARP for `ip` at `mac`: an ARP request for its own
-/// address, to everyone.
-fn announce(device: &NicDevice, mac: [u8; 6], ip: [u8; 4]) {
-    arp_request(device, mac, ip, ip);
-}
-
 /// Sends an ARP request from `ip` at `mac`: asks everyone on the card's
 /// network who has `target`.
 fn arp_request(device: &NicDevice, mac: [u8; 6], ip: [u8; 4], target: [u8; 4]) {
@@ -386,44 +338,24 @@ fn arp_request(device: &NicDevice, mac: [u8; 6], ip: [u8; 4], target: [u8; 4]) {
 }
 
 impl HostNet {
-    /// Sets up the network cards, for one `Net` per kernel. Panics if QEMU
-    /// has none: xtask adds them for `host_port!` and `outbound!`.
+    /// Sets up the network card, for one `Net` per kernel. Panics if QEMU
+    /// has none: xtask adds it for `host_port!`, `outbound!` and the action
+    /// cache.
     pub(super) fn new(net: &'static Net) -> &'static HostNet {
-        // The cards: two `Net`s on them would take each other's packets.
+        // The card: two `Net`s on it would take each other's packets.
         static TAKEN: AtomicBool = AtomicBool::new(false);
         assert!(
             !TAKEN.swap(true, Ordering::Relaxed),
             "a second purebin_net::Net reaches the host: use one Net for every outbound destination and port reachable from the host"
         );
-        let own_address = own_address();
-        let (mut out, mut own) = (None, None);
-        for slot in virtio::devices(DeviceType::Network) {
-            let mac: [u8; 6] = array::from_fn(|i| slot.config(i));
-            match own_address {
-                Some((own_mac, ip, prefix)) if mac == own_mac && own.is_none() => {
-                    // No route: nothing goes out this way.
-                    own = Some(Link::new(slot, ip, prefix, None));
-                }
-                _ if out.is_none() => out = Some(Link::new(slot, GUEST_IP, 24, Some(GATEWAY_IP))),
-                _ => {}
-            }
-        }
-        assert!(
-            out.is_some() || own.is_some(),
-            "no network device: ports reachable from the host and outbound destinations need the kernel started by xtask"
+        let slot = virtio::devices(DeviceType::Network).next().expect(
+            "no network device: ports reachable from the host and outbound destinations need the kernel started by xtask",
         );
-        if let Some((_, [a, b, c, d], _)) = own_address {
-            assert!(
-                own.is_some(),
-                "network: xtask named a card for {a}.{b}.{c}.{d}, but there is none with its MAC address"
-            );
-            purebin_machine::klog!("network: reachable from the host at {a}.{b}.{c}.{d}");
-        }
+        let link = Link::new(slot, GUEST_IP, 24, GATEWAY_IP);
         let host: &'static HostNet = Box::leak(Box::new(HostNet {
             net,
             inner: RefCell::new(Inner {
-                out,
-                own,
+                link,
                 ports: Vec::new(),
                 accepted: 0,
                 outbound: 0,
@@ -443,9 +375,7 @@ impl HostNet {
         let mut inner = self.inner.borrow_mut();
         let inner = &mut *inner;
         let port = inner.next_local_port;
-        let Some(link) = inner.out.as_mut() else {
-            return Err(Errno::ENETUNREACH);
-        };
+        let link = &mut inner.link;
         inner.next_local_port = if port == 65535 { 49152 } else { port + 1 };
         let mut s = tcp::Socket::new(
             tcp::SocketBuffer::new(vec![0; TCP_BUFFER]),
@@ -492,16 +422,7 @@ impl HostNet {
         if out.iter().all(|o| o.ips.is_some()) {
             return;
         }
-        let Some(link) = inner.out.as_mut() else {
-            for o in out.iter_mut().filter(|o| o.ips.is_none()) {
-                purebin_machine::klog!(
-                    "network: {} can't be reached: no network for outbound connections",
-                    o.host
-                );
-                o.ips = Some(Vec::new());
-            }
-            return;
-        };
+        let link = &mut inner.link;
         let dns_handle = *inner.dns.get_or_insert_with(|| {
             let [a, b, c, d] = DNS_IP;
             link.sockets
@@ -548,12 +469,7 @@ impl HostNet {
     /// Accepts connections to `port` from the host.
     pub(super) fn add_port(&self, port: u16) {
         let mut inner = self.inner.borrow_mut();
-        let Some(link) = inner.own.as_mut() else {
-            panic!(
-                "port {port} reachable from the host: the kernel has no address of its own (xtask sets one up with vmnet-helper)"
-            );
-        };
-        link.keep_listening(port);
+        inner.link.keep_listening(port);
         if !inner.ports.contains(&port) {
             inner.ports.push(port);
         }
@@ -564,26 +480,14 @@ impl Subsystem for HostNet {
     fn poll(&self) -> bool {
         let mut inner = self.inner.borrow_mut();
         let inner = &mut *inner;
-        if let Some(link) = inner.out.as_mut() {
-            link.pump(self.net, &mut inner.accepted);
-        }
-        if let Some(link) = inner.own.as_mut() {
-            link.pump(self.net, &mut inner.accepted);
-        }
+        inner.link.pump(self.net, &mut inner.accepted);
         self.resolve(inner);
         // Keep enough listening, then send what the bridges queued.
-        let ports = inner.ports.clone();
-        if let Some(link) = inner.own.as_mut() {
-            for port in ports {
-                link.keep_listening(port);
-            }
+        let link = &mut inner.link;
+        for &port in &inner.ports {
+            link.keep_listening(port);
         }
-        for link in [inner.out.as_mut(), inner.own.as_mut()]
-            .into_iter()
-            .flatten()
-        {
-            link.iface.poll(now(), &mut link.device, &mut link.sockets);
-        }
+        link.iface.poll(now(), &mut link.device, &mut link.sockets);
         // What came wakes the programs reading it (their streams'
         // readiness), and the kernel's own ends (the action cache's, a
         // mirror's) are read by their subsystems' polls after this one:
@@ -592,16 +496,13 @@ impl Subsystem for HostNet {
         false
     }
 
-    /// The stacks' own next deadline.
+    /// The stack's own next deadline.
     fn poll_at(&self) -> Option<u64> {
         let mut inner = self.inner.borrow_mut();
-        let inner = &mut *inner;
-        [inner.out.as_mut(), inner.own.as_mut()]
-            .into_iter()
-            .flatten()
-            .filter_map(|link| link.iface.poll_at(now(), &link.sockets))
+        let link = &mut inner.link;
+        link.iface
+            .poll_at(now(), &link.sockets)
             .map(|at| at.total_micros().max(0) as u64 * 1000)
-            .min()
     }
 
     fn keeps_alive(&self) -> bool {
@@ -613,12 +514,8 @@ impl Subsystem for HostNet {
 
     fn summary(&self) {
         let inner = self.inner.borrow();
-        let to = match &inner.own {
-            Some(l) => alloc::format!(" to {}", Ipv4Addr::from(l.ip)),
-            None => String::new(),
-        };
         purebin_machine::klog!(
-            "host network: {} connections{to} (ports {:?}), {} made outbound",
+            "host network: {} connections (ports {:?}), {} made outbound",
             inner.accepted,
             inner.ports,
             inner.outbound

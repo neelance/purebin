@@ -45,7 +45,7 @@
 //! `purebin-dashboard-files`): connections kept open and answered side by
 //! side, so one a browser opened ahead of time and left idle holds up no
 //! other. Shortcut: GET (and HEAD) only. A link goes to the same host as
-//! the page at the linked port (the kernel's own address).
+//! the page at the linked port.
 
 #![no_std]
 
@@ -126,9 +126,8 @@ pub fn serve(k: &mut Kernel, net: &'static Net) -> &'static Dashboard {
 }
 
 impl Dashboard {
-    /// Makes it reachable from the host at the kernel's own address, which
-    /// xtask prints (`[xtask] dashboard (port 7000) →
-    /// http://devserver-host.local:7000/`).
+    /// Makes it reachable from the host at port 7000, which xtask prints
+    /// (`[xtask] dashboard (port 7000) → http://127.0.0.1:7000/`).
     pub fn reachable_from_host(&self) -> &Self {
         // The record needs a literal, the same number as PORT.
         const _: () = assert!(PORT == 7000);

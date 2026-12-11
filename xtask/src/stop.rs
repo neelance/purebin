@@ -1,8 +1,8 @@
 //! Stopping cleanly on SIGINT, SIGTERM and SIGHUP: the processes xtask
-//! started (QEMU, vmnet-helper, gvproxy) are stopped and its temp dirs
+//! started (QEMU, gvproxy) are stopped and its temp dirs
 //! removed, whoever sent the signal. Ctrl-C reaches them anyway, since the
 //! terminal signals the whole process group; `kill <xtask>` or a closed
-//! terminal doesn't, and would leave QEMU and vmnet-helper running.
+//! terminal doesn't, and would leave QEMU and gvproxy running.
 //!
 //! The handler only writes the signal's number to a socket. A thread
 //! reading it does the rest, none of which is safe in a signal handler.

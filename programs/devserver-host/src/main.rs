@@ -5,8 +5,7 @@
 //! again when `package.json` or `package-lock.json` does. `node_modules`
 //! stays inside the VM.
 //!
-//! The kernel gets an address of its own (vmnet-helper; xtask prints it).
-//! The server answers on port 8080, the dashboard (what each program read
+//! xtask prints the URLs, on the Mac's 127.0.0.1. The server answers on port 8080, the dashboard (what each program read
 //! and why it restarted) on 7000, the file tree (the app and
 //! `node_modules`, live) on 7001. It runs until QEMU is stopped (Ctrl-C).
 //!
