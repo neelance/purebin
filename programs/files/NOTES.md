@@ -7,16 +7,12 @@ writes a 1 MiB file, uses stdio on files, and edits the embedded
 
 ## How the expected output was made
 
-The program takes a base directory as `argv[1]`. The kernel passes `/`;
-its C version (`user/files.c`, before `user/files.rs` replaced it: the
-Rust file's constants are Linux's) ran natively on a Mac against a
-scratch directory:
-
-```bash
-clang -O2 -o files-host user/files.c
-mkdir -p root/data && printf 'original contents\n' > root/data/in.txt
-./files-host root > expected.txt
-```
+The program takes a base directory as `argv[1]`. The kernel passes `/`.
+Its C version (`user/files.c`, replaced by `user/files.rs` in 309d097)
+ran natively on a Mac with a scratch directory `root` as `argv[1]`,
+holding `data/in.txt` ("original contents" and a newline); its stdout
+is `expected.txt`. The Rust file can't run there: its constants are
+Linux's.
 
 So `expected.txt` is what macOS's real file system does, not what our
 kernel does. The same run produces `expected_files/`: `root/data/in.txt`

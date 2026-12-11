@@ -1,25 +1,27 @@
 # hello-c
 
-Kernel for `bin/hello`: a static C program (musl via `zig cc`) that uses
-printf, argv, an environment variable, malloc/free, and `brk` directly.
+Kernel for `bin/hello`: a static program calling musl as a C program
+would, the pattern for the test programs (`user/*.rs`): printf, argv, an
+environment variable, malloc/free, and `brk` directly. It was C once
+(`hello.c`, replaced in 51188f5); its name and its first line ("Hello
+from C") stayed.
 
 ## Shortcuts taken
 
 - `ioctl` always fails with `ENOTTY` (stdout is never a terminal; the only
   ioctl is musl's `TIOCGWINSZ` check, which then picks full buffering).
-- `sched_getaffinity` reports a single CPU.
 - `munmap` frees the pages' RAM, but the addresses are never reused. The
   program allocates < 1 MiB.
 
 ## Things worth knowing
 
-- zig's musl uses **Zig's own allocator** for malloc (`heap.PageAllocator`),
-  not musl's mallocng. It only uses `mmap`/`munmap` and asks for the CPU count
-  (`sched_getaffinity`). A binary from a regular musl toolchain would use `brk`
-  instead; `user/hello.c` calls `brk` directly so that handler is tested too.
+- musl's malloc (mallocng) takes its first memory from the program break
+  (`brk`), then `mmap`s; the program also grows the break itself, so
+  `brk` is tested past what malloc asks for.
 
 ## Where the binary comes from
 
-`user/hello.c`, built by xtask (needs `zig` and `rustc` on PATH):
-`zig cc -target aarch64-linux-musl -static -O2`, then `llvm-objcopy --strip-debug`
-(musl's debug info is ~1.4 MB; symbols are kept for crash reports).
+`user/hello.rs`, built by xtask (`rustc --target
+aarch64-unknown-linux-musl`, then `llvm-objcopy --strip-debug`; symbols
+are kept for crash reports). xtask's `user_bins` module says how such
+files are written.
