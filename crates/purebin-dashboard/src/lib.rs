@@ -233,15 +233,12 @@ impl Dashboard {
     /// What the page shows of `r`.
     fn view(&'static self, r: &'static Run) -> RunView {
         let run = r.last_execution();
-        let mut status = match run.state {
+        let status = match run.state {
             ExecutionState::Waiting => String::from("waiting"),
             ExecutionState::Running => String::from("running"),
             ExecutionState::Exited(code) => format!("exited ({code})"),
             ExecutionState::Aborted(why) => format!("aborted: {why} (retried)"),
         };
-        if run.cached {
-            status += ", from the cache";
-        }
         let mut output = text(&run.terminal);
         if run.dropped > 0 {
             output = format!("[{} bytes before this not kept]\n{output}", run.dropped);
@@ -317,8 +314,8 @@ struct RunView {
     name: String,
     /// Its arguments, as a command line: what tells a tool's runs apart.
     label: String,
-    /// `running`, `waiting`, `exited (code)` or `aborted: why (retried)`,
-    /// followed by `, from the cache` for a restored execution.
+    /// `running`, `waiting`, `exited (code)` or `aborted: why (retried)`
+    /// (whether it ran or was restored: [`cached`](Self::cached)).
     status: String,
     executions: u32,
     /// Cancelled executions.
