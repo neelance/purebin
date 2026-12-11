@@ -16,27 +16,20 @@ use purebin_machine::Process;
 use purebin_net::Sockets;
 use purebin_posix::fd::Fds;
 use purebin_posix::poll::Poll;
-use purebin_posix::random::{Entropy, HostEntropy};
-use purebin_posix::{thread, time};
+use purebin_posix::{random, thread, time};
 
 /// Registers on `p` what an HTTPS client built on glibc and OpenSSL (curl,
 /// git's helper) needs to fetch: its connections through `sockets`, to the
 /// hosts the caller allowed; waiting on them (`ppoll`, `pselect6`, epoll,
-/// an eventfd to wake itself); the host's clock, for certificate dates;
-/// real randomness, for TLS keys; and threads.
-pub fn https(
-    p: &'static Process,
-    fds: &'static Fds,
-    sockets: &'static Sockets,
-    entropy: &'static HostEntropy,
-) {
-    let entropy = Entropy::open(entropy);
+/// an eventfd to wake itself); the clock, for certificate dates;
+/// randomness, for TLS keys; and threads.
+pub fn https(p: &'static Process, fds: &'static Fds, sockets: &'static Sockets) {
     let poll = Poll::new(fds);
     poll.register_epoll(p); // epoll_create1, epoll_ctl, epoll_pwait
     purebin_machine::syscalls!(p, {
-        CLOCK_GETTIME   => time::clock_gettime_host, // certificate dates
-        GETTIMEOFDAY    => time::gettimeofday_host,
-        GETRANDOM       => entropy.getrandom(),           // TLS keys
+        CLOCK_GETTIME   => time::clock_gettime, // certificate dates
+        GETTIMEOFDAY    => time::gettimeofday,
+        GETRANDOM       => random::getrandom,    // TLS keys
         SOCKET          => sockets.socket(),
         CONNECT         => sockets.connect(),
         SHUTDOWN        => sockets.shutdown(),

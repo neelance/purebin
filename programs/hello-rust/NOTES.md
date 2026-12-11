@@ -14,8 +14,9 @@ using args/env, HashMap, a ~4 MiB Vec, `Instant`, floats, and a caught panic
 - `munmap` frees the pages' RAM, but the addresses are never reused (the
   program needs ~5 MiB).
 - `ppoll` reports fds 0-2 as open and not ready (Rust's startup check).
-- `getrandom` is deterministic, so HashMap seeds are the same on every run.
-- `clock_gettime` counts from boot; only elapsed time matters here.
+- `getrandom` is real randomness: HashMap seeds differ every run, so the
+  program prints nothing in a HashMap's order.
+- Only elapsed time matters here (`clock_gettime`).
 - The panic message goes to fd 2, which `write` sends to the host's stderr;
   `expected.txt` only covers stdout.
 

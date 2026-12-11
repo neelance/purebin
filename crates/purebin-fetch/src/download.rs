@@ -37,8 +37,8 @@
 //! fails itself). Curl failing doesn't stop the kernel.
 //!
 //! The fetcher's permissions are its syscall table (here) and the hosts
-//! the harness allows ([`Downloads::allow`]). It gets the host's clock,
-//! for certificate dates, and real randomness, for TLS keys. Its binary is
+//! the harness allows ([`Downloads::allow`]), with the clock (certificate
+//! dates) and randomness (TLS keys) every program has. Its binary is
 //! nixpkgs' curl ([`CURL`], with the CA bundle [`CACERT`]) from the
 //! downloads' own Nix store ([`Downloads::nix`]). It can't fetch itself,
 //! so its closure is read from the cache only. xtask puts it there before
@@ -236,10 +236,7 @@ pub const CACERT: &str = "/nix/store/j21c6l74ch4fdzpl25lsywm0wy95s9gr-nss-cacert
 
 impl Downloads {
     /// Downloads with files in `cache`, fetched over `net` by a program
-    /// named `download`. It uses real randomness for TLS, so a kernel that
-    /// downloads gets the random-number device
-    /// ([`host_entropy!`](purebin_posix::host_entropy)). Lives for the rest
-    /// of the run.
+    /// named `download`. Lives for the rest of the run.
     pub fn new(k: &mut Kernel, cache: &'static Cache, net: &'static Net) -> &'static Downloads {
         // The fetcher can't fetch itself: xtask puts its store paths'
         // closures into the cache before boot.
@@ -251,7 +248,6 @@ impl Downloads {
         let root = Tree::empty().file("/etc/passwd", b"root:x:0:0:root:/root:/bin/sh\n");
         let input = Source::new();
         let outbound: &'static Outbound = Box::leak(Box::default());
-        let entropy = purebin_posix::host_entropy!();
         // Its binary is curl from its store, an input. What a run fetches
         // is pinned and checked by the kernel, so a run is computed from
         // its list, and the action cache can answer it.
@@ -263,7 +259,7 @@ impl Downloads {
                 let sockets = Sockets::new(net, fds);
                 outbound.add(sockets);
                 fs::glibc(p, fds, files);
-                crate::https(p, fds, sockets, entropy);
+                crate::https(p, fds, sockets);
                 purebin_machine::syscalls!(p, {
                     RT_SIGACTION    => signal::rt_sigaction_ignore,
                     RT_SIGPROCMASK  => signal::rt_sigprocmask_ignore,

@@ -134,7 +134,13 @@ pub(super) struct Table {
 
 /// Wall-clock time, in seconds since the Unix epoch.
 fn now() -> u64 {
-    clock::BOOT_EPOCH + clock::uptime_ns() / 1_000_000_000
+    clock::unix_ns() / 1_000_000_000
+}
+
+/// When the kernel booted, in seconds since the Unix epoch: the time of
+/// files nobody wrote.
+fn boot_secs() -> u64 {
+    clock::boot_unix_ns() / 1_000_000_000
 }
 
 impl Table {
@@ -145,7 +151,7 @@ impl Table {
             true,
             None,
             Bytes::EMPTY,
-            clock::BOOT_EPOCH,
+            boot_secs(),
         ))];
         Table::of(files)
     }
@@ -216,7 +222,7 @@ impl Table {
             .expect("Ram::file: path too long or under a file");
         let f = self.file_mut(idx);
         f.data = data;
-        f.mtime = clock::BOOT_EPOCH;
+        f.mtime = boot_secs();
     }
 
     /// Why the last failed operation failed, if it was a kernel limit (out

@@ -35,8 +35,8 @@
 //!
 //! Programs see what a tree shows: files and directories 0755 (the host's
 //! `x` bits aren't kept), links 0777, owned by root, listings sorted by
-//! name, sizes the host's. All times are 2026-01-01: a program should
-//! depend on contents, not on when they were written. Sockets and pipes
+//! name, sizes the host's. All times are the kernel's boot time: a
+//! program should depend on contents, not on when they were written. Sockets and pipes
 //! aren't there.
 //!
 //! Shortcuts: a file is copied into RAM when opened. A file that changed

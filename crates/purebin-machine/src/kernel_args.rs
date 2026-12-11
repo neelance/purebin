@@ -143,7 +143,7 @@ pub fn from_host(name: &[u8]) -> Option<Vec<u8>> {
 
 /// QEMU's firmware configuration device on `virt` (MMIO): named files the
 /// host gives the guest.
-mod fw_cfg {
+pub(crate) mod fw_cfg {
     use alloc::vec::Vec;
 
     const BASE: usize = 0x0902_0000;
@@ -167,6 +167,23 @@ mod fw_cfg {
 
     /// The file named `name`, if the host gave one.
     pub(super) fn file(name: &[u8]) -> Option<Vec<u8>> {
+        let size = open(name)?;
+        let mut data = alloc::vec![0u8; size];
+        read(&mut data);
+        Some(data)
+    }
+
+    /// Up to `out.len()` bytes of the file named `name`, without the heap
+    /// (a kernel may have none): how many, if the host gave it.
+    pub(crate) fn file_into(name: &[u8], out: &mut [u8]) -> Option<usize> {
+        let n = open(name)?.min(out.len());
+        read(&mut out[..n]);
+        Some(n)
+    }
+
+    /// Selects the file named `name` for reading: its size, if the host
+    /// gave one.
+    fn open(name: &[u8]) -> Option<usize> {
         select(SIGNATURE);
         let mut sig = [0u8; 4];
         read(&mut sig);
@@ -185,9 +202,7 @@ mod fw_cfg {
             let n = &entry[8..];
             if &n[..n.iter().position(|&b| b == 0).unwrap_or(56)] == name {
                 select(key);
-                let mut data = alloc::vec![0u8; size];
-                read(&mut data);
-                return Some(data);
+                return Some(size);
             }
         }
         None

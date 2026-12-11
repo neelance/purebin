@@ -73,7 +73,7 @@ fn shell(
             purebin_machine::syscalls!(p, {
                 // Startup: glibc's loader maps the libraries from the store
                 // (mmap of files), glibc sets up its thread and allocator.
-                GETRANDOM       => random::getrandom_deterministic,
+                GETRANDOM       => random::getrandom,
                 // The shell's signal handlers.
                 RT_SIGACTION    => signal::rt_sigaction_ignore,
                 RT_SIGPROCMASK  => signal::rt_sigprocmask_ignore,

@@ -28,9 +28,6 @@ const VDSO_BASE: usize = INTERP_BASE - (1 << 20);
 /// Top of the program's stack (exclusive).
 pub const STACK_TOP: usize = 0x7f_ffff_f000;
 
-/// Shortcut: AT_RANDOM bytes are fixed so runs are reproducible.
-const AT_RANDOM_BYTES: [u8; 16] = *b"purebin-not-rand";
-
 const PT_LOAD: u32 = 1;
 const PT_DYNAMIC: u32 = 2;
 const PT_INTERP: u32 = 3;
@@ -114,9 +111,6 @@ pub struct ProcessInfo {
     /// Where a signal handler without a restorer returns: the vDSO's
     /// `__kernel_rt_sigreturn`, or 0 without a vDSO.
     pub sigreturn: u64,
-    /// The program read the host's real time (`clock_gettime_host`), so
-    /// absolute `CLOCK_REALTIME` timeouts are on that clock too.
-    pub host_clock: bool,
     /// Its signals' actions.
     pub signals: Actions,
 }
@@ -131,7 +125,6 @@ impl ProcessInfo {
         brk: 0,
         mmap_next: 0,
         sigreturn: 0,
-        host_clock: false,
         signals: Actions::DEFAULT,
     };
 }
@@ -384,13 +377,14 @@ pub(crate) fn load_program(p: &'static Process, file: &Bytes) -> TrapFrame {
         brk: image_end,
         mmap_next: MMAP_BASE,
         sigreturn,
-        host_clock: false,
         signals: Actions::DEFAULT, // handlers go at an exec
     };
     p.state().process = info;
 
     let mut stack = StackWriter { sp: STACK_TOP };
-    let random = stack.push_bytes(&AT_RANDOM_BYTES);
+    let mut at_random = [0u8; 16];
+    crate::random::fill(&mut at_random);
+    let random = stack.push_bytes(&at_random);
     let platform = stack.push_cstr("aarch64");
     // The strings back to back, the first lowest. Each one's address is the
     // last one's plus its length and NUL, so no table is needed.

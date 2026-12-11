@@ -29,7 +29,7 @@ reports for the bundle. 0.27.2's own output on macOS wasn't compared.
   parents itself first, so it never relies on this.
 - **`mprotect` is ignored** (all pages read/write/execute: glibc's loader
   protects RELRO and guard pages).
-- `getrandom` is deterministic; `rseq` is unavailable; `set_robust_list`
+- `getrandom` is real randomness (esbuilds output doesn't depend on it); `rseq` is unavailable; `set_robust_list`
   only checks its length (glibc's start).
 - **Signals are never delivered** (`rt_sigaction`, `rt_sigprocmask`,
   `sigaltstack` accepted and ignored). Go only needs them for preemption

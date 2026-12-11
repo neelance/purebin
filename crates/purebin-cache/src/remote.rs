@@ -439,7 +439,7 @@ impl Remote {
             RT_SIGACTION   => signal::rt_sigaction_ignore,
             RT_SIGPROCMASK => signal::rt_sigprocmask_ignore,
             SIGALTSTACK    => signal::sigaltstack_ignore,
-            GETRANDOM      => random::getrandom_deterministic,
+            GETRANDOM      => random::getrandom,
             CLOCK_GETTIME  => time::clock_gettime,
             GETTID         => thread::gettid,
             FCNTL          => fds.fcntl(),

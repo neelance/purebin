@@ -165,10 +165,10 @@ handler! {
 /// `t` is on the wall clock the program sees (`CLOCK_REALTIME`, from
 /// [`realtime_base_ns`](crate::time::realtime_base_ns)); otherwise it's on
 /// `CLOCK_MONOTONIC`, the time since boot.
-fn deadline_at(ctx: &mut Ctx<'_>, t: Timespec, realtime: bool) -> Result<u64, Errno> {
+fn deadline_at(t: Timespec, realtime: bool) -> Result<u64, Errno> {
     let ns = timespec_ns(t)?;
     let epoch = if realtime {
-        time::realtime_base_ns(ctx.process().host_clock)
+        time::realtime_base_ns()
     } else {
         0
     };
@@ -215,7 +215,7 @@ handler! {
                 let deadline = match (timeout.is_null(), cmd) {
                     (true, _) => None,
                     (false, FUTEX_WAIT) => Some(deadline_after(timeout.read(ctx)?)?),
-                    (false, _) => Some(deadline_at(ctx, timeout.read(ctx)?, op & FUTEX_CLOCK_REALTIME != 0)?),
+                    (false, _) => Some(deadline_at(timeout.read(ctx)?, op & FUTEX_CLOCK_REALTIME != 0)?),
                 };
                 ctx.block(addr.addr(), deadline, OnWake::Return(0));
                 Err(Errno::ETIMEDOUT)
@@ -267,7 +267,7 @@ handler! {
             _ => return Err(Errno::EINVAL),
         };
         let t = req.read(ctx)?;
-        let deadline = if flags & TIMER_ABSTIME == 0 { deadline_after(t)? } else { deadline_at(ctx, t, realtime)? };
+        let deadline = if flags & TIMER_ABSTIME == 0 { deadline_after(t)? } else { deadline_at(t, realtime)? };
         ctx.block(0, Some(deadline), OnWake::Return(0));
         Ok(0)
     }

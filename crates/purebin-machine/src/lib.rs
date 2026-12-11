@@ -48,8 +48,8 @@
 //! new image per commit would miss every cached run. The harness declares
 //! each one and decides what its value means.
 //!
-//! **Computed or observed.** A tool's run is computed: its result is a
-//! function of its inputs (its tool, arguments and what it read of its
+//! **Computed or observed.** A tool's run is computed: its result, as the
+//! harness defines it, is a function of its inputs (its tool, arguments and what it read of its
 //! input trees), so the same inputs may be answered with a stored result
 //! from the action cache. A test's main output is observed: what the
 //! kernel prints and exits with under the test's conditions, and the
@@ -61,6 +61,18 @@
 //! another condition, and answers them from it. A result that depends on
 //! more than its files (the network, a server's state) names that state
 //! as an input, so whether it may be reused follows from its inputs too.
+//!
+//! **Determinism is the harness's.** Programs see the host's real time and
+//! real randomness (`getrandom`, `/dev/urandom`, `AT_RANDOM`: [`random`]),
+//! as on Linux. purebin doesn't try to make a program reproducible as a
+//! whole, only the part of a result that matters for the cache, and that
+//! part is the harness's to make deterministic: by projecting it (an
+//! output tree without mtimes, a summary without durations), by giving
+//! the program what makes it stable (a seed, a fixed date, a handler of
+//! its own: `programs/sysinfo`), or by naming what it depends on as an
+//! input. A program that must be reproducible as a whole has to
+//! cooperate (`SOURCE_DATE_EPOCH`, a seed it takes); the kernel doesn't
+//! fake the world for it.
 //!
 //! A program crate configures a [`Kernel`] in its setup function: the
 //! [`Process`] to run, that program's syscall handlers, and its exit code
@@ -120,6 +132,7 @@ pub mod mmu;
 pub mod nr;
 pub mod process;
 pub mod program;
+pub mod random;
 pub mod ready;
 pub mod record;
 pub mod signal;

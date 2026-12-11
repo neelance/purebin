@@ -1386,7 +1386,14 @@ impl View {
             Entry::File(f) => (S_IFREG | 0o755, f.size, 1),
             Entry::Link(target) => (S_IFLNK | 0o777, target.len(), 1),
         };
-        Stat::node(self.dev, node, mode, nlink, size, clock::BOOT_EPOCH)
+        Stat::node(
+            self.dev,
+            node,
+            mode,
+            nlink,
+            size,
+            clock::boot_unix_ns() / 1_000_000_000,
+        )
     }
 }
 

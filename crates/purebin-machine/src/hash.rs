@@ -10,7 +10,6 @@
 //! Debug builds check once that both agree.
 
 use alloc::string::String;
-use alloc::vec::Vec;
 use core::slice;
 use core::sync::atomic::AtomicU8;
 use core::sync::atomic::Ordering::Relaxed;
@@ -155,7 +154,8 @@ fn has_sha2_instructions() -> bool {
 /// block and padding boundaries, fed whole and in pieces).
 fn self_check() {
     use sha2::Digest;
-    let data: Vec<u8> = (0..1000u32).map(|i| (i * 7 + i / 13) as u8).collect();
+    // An array, not a Vec: a kernel may have no heap (`programs/hello-asm`).
+    let data: [u8; 1000] = core::array::from_fn(|i| (i * 7 + i / 13) as u8);
     for len in [0, 1, 3, 55, 56, 57, 63, 64, 65, 119, 120, 128, 129, 1000] {
         let want: [u8; 32] = sha2::Sha256::digest(&data[..len]).into();
         let mut whole = Sha256::Hardware {

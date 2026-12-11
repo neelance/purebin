@@ -28,9 +28,9 @@ and exit status.
   bash (`e.interpreter`, `e.script`). git's scripts also expect
   coreutils, sed and grep on `PATH`.
 - **Permissions per program**: only `git-remote-https` has sockets (to
-  github.com:443 only), real randomness (TLS keys) and the host's clock
-  (certificate dates); git and the shell have the files, pipes and the
-  process calls; the tools have files only.
+  github.com:443 only); git and the shell have the files, pipes and the
+  process calls; the tools have files only. All have the clock and
+  randomness.
 - **Names**: the kernel resolves github.com at boot
   (`Net::want_outbound`) and git starts once `/etc/hosts` is there (its root is
   `net.with_hosts(root)`: a variable, ready once the names resolved).
@@ -48,8 +48,9 @@ and exit status.
   does nothing.
 - glibc asks nscd over a Unix socket before reading `/etc/passwd`: the
   local programs' `socket` is `ENOSYS`; `/etc/passwd` has root.
-- `getrandom` and the clock are deterministic for all but the HTTPS
-  helper; `membarrier` is `ENOSYS` (none of the programs calls it), `fsync`
+- The commits' dates are fixed by the harness (`GIT_AUTHOR_DATE`,
+  `GIT_COMMITTER_DATE`), so their ids are the same every run though the
+  clock is real; `membarrier` is `ENOSYS` (none of the programs calls it), `fsync`
   does nothing.
 - The test needs the network (GitHub), and clones the branch's head, not
   a pinned commit: if octocat/Hello-World changes, so does the output.

@@ -33,9 +33,12 @@
 //! path: [`Tree::named`]) is compared by identity while the run decides,
 //! so it's fetched only if the run must execute.
 //!
-//! Runs must be deterministic: the harness gives a tool nothing its inputs
-//! don't determine, so a run's exit status and output depend only on its
-//! inputs. Terminal output isn't part of the result.
+//! A run's result (its exit status and output tree) is what the action
+//! cache keeps, so the harness makes it deterministic: the same inputs
+//! give the same result. Programs see the real time and randomness
+//! (`purebin_machine`'s principles), so a tool whose output would carry
+//! them is given what keeps it stable (a fixed date, a seed, an output
+//! without timestamps). Terminal output isn't part of the result.
 
 #![no_std]
 

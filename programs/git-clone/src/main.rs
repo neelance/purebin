@@ -86,7 +86,6 @@ fn setup(k: &mut Kernel) {
 
     let github = purebin_net::outbound!("github.com", 443);
     net.want_outbound(github); // resolved at boot: /etc/hosts
-    let entropy = purebin_posix::host_entropy!();
     let procs = Processes::new();
 
     // What every program here gets: git's own base from
@@ -104,14 +103,13 @@ fn setup(k: &mut Kernel) {
             PRCTL           => purebin_posix::ignore, // a process's name (coreutils)
         });
     };
-    // The deterministic clock and randomness (temporary file names), for
-    // the tools.
+    // The clock and randomness (temporary file names), for the tools.
     let local = move |p: &'static Process| {
         purebin_machine::syscalls!(p, {
             SOCKET          => purebin_posix::unavailable, // glibc asks nscd first, then reads /etc/passwd
             CLOCK_GETTIME   => time::clock_gettime,
             GETTIMEOFDAY    => time::gettimeofday,
-            GETRANDOM       => random::getrandom_deterministic,
+            GETRANDOM       => random::getrandom,
         });
     };
 
@@ -124,7 +122,7 @@ fn setup(k: &mut Kernel) {
             common(p, fds, files);
             let sockets = Sockets::new(net, fds);
             sockets.allow_outbound(github);
-            syscalls::remote(p, fds, sockets, entropy);
+            syscalls::remote(p, fds, sockets);
         },
     );
     // git's message helper for its scripts, and the tools the scripts

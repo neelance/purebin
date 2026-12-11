@@ -7,7 +7,6 @@ use purebin_net::Sockets;
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::Files;
 use purebin_posix::poll::Poll;
-use purebin_posix::random::HostEntropy;
 use purebin_posix::spawn::Processes;
 use purebin_posix::{fs, mem, process, random, signal, thread, time};
 
@@ -58,26 +57,21 @@ pub fn common(
 }
 
 /// git-remote-https on top of [`common`]: HTTPS through `sockets` (to the
-/// hosts the caller allowed it), the host's clock (certificate dates) and
-/// real randomness (TLS keys), threads.
-pub fn remote(
-    p: &'static Process,
-    fds: &'static Fds,
-    sockets: &'static Sockets,
-    entropy: &'static HostEntropy,
-) {
-    purebin_fetch::https(p, fds, sockets, entropy);
+/// hosts the caller allowed it), the clock (certificate dates) and
+/// randomness (TLS keys), threads.
+pub fn remote(p: &'static Process, fds: &'static Fds, sockets: &'static Sockets) {
+    purebin_fetch::https(p, fds, sockets);
 }
 
-/// git on top of [`common`]: the deterministic clock and randomness
-/// (temporary file names), and the programs it starts through `procs`
+/// git on top of [`common`]: the clock and randomness (temporary file
+/// names), and the programs it starts through `procs`
 /// (pipes, fork/exec, waiting); no network.
 pub fn git(p: &'static Process, fds: &'static Fds, procs: &'static Processes) {
     let poll = Poll::new(fds);
     purebin_machine::syscalls!(p, {
         CLOCK_GETTIME   => time::clock_gettime,
         GETTIMEOFDAY    => time::gettimeofday,
-        GETRANDOM       => random::getrandom_deterministic, // temporary file names
+        GETRANDOM       => random::getrandom, // temporary file names
         SOCKET          => purebin_posix::unavailable, // glibc asks nscd first
         PIPE2           => fds.pipe2(),
         PPOLL           => poll.ppoll(),

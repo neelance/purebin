@@ -59,7 +59,7 @@ fn setup(k: &mut Kernel) {
             // glibc's loader maps the libraries from the store.
             fs::glibc(p, fds, files);
             purebin_machine::syscalls!(p, {
-                GETRANDOM       => random::getrandom_deterministic,
+                GETRANDOM       => random::getrandom,
                 // Go runtime startup: CPU count (GOMAXPROCS = 1), std fd checks
                 // (F_GETFL), rlimit for os.
                 FCNTL           => fds.fcntl(),

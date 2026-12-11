@@ -39,7 +39,7 @@ fn setup(k: &mut Kernel) {
             fs::glibc(p, fds, files);
             purebin_machine::syscalls!(p, {
                 PREAD64         => fds.pread64(),
-                GETRANDOM       => random::getrandom_deterministic,
+                GETRANDOM       => random::getrandom,
             });
         },
     );

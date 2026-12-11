@@ -51,10 +51,8 @@ pub fn rust_std(p: &Process, fds: &'static Fds) {
 
 /// [`rust_std`] for a program on tokio's reactor (an async server): its
 /// `ppoll` waits, and the reactor's eventfd and epoll are there, on
-/// `fds`, in the returned [`Poll`]; random keys for its hash maps
-/// (nothing secret: the same bytes at each boot, apart from the other
-/// programs': [`random::getrandom_apart`]), its thread's id and the
-/// clock.
+/// `fds`, in the returned [`Poll`]; random keys for its hash maps, its
+/// thread's id and the clock.
 pub fn rust_tokio(p: &Process, fds: &'static Fds) -> &'static Poll {
     rust_start(p, fds);
     let poll = Poll::new(fds);
@@ -64,7 +62,7 @@ pub fn rust_tokio(p: &Process, fds: &'static Fds) -> &'static Poll {
         EPOLL_CREATE1  => poll.epoll_create1(),
         EPOLL_CTL      => poll.epoll_ctl(),
         EPOLL_PWAIT    => poll.epoll_pwait(),
-        GETRANDOM      => random::getrandom_apart,
+        GETRANDOM      => random::getrandom,
         GETTID         => crate::thread::gettid,
         CLOCK_GETTIME  => time::clock_gettime,
     });

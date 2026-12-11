@@ -42,8 +42,7 @@
 //! ([`purebin_posix::spawn`]): git with its files (each command's layer)
 //! and pipes, starting git again (`index-pack`, `rev-list`) and
 //! `git-remote-https`. Only the helper has sockets (to the hosts the
-//! harness allows, [`Git::allow`]), the host clock (certificate dates) and
-//! real randomness (TLS keys).
+//! harness allows, [`Git::allow`]).
 //!
 //! A checkout that can't be had (no such ref, git failed) is logged. Its
 //! tree stays empty and runs waiting for it don't execute.
@@ -299,12 +298,8 @@ pub struct Git {
 
 impl Git {
     /// Checkouts with trees in the cache, fetched over `net` by git from
-    /// `nix`'s store (`downloads.nix()`). TLS needs real randomness, so a
-    /// kernel with git gets the random-number device
-    /// ([`host_entropy!`](purebin_posix::host_entropy)). Lives for the rest
-    /// of the run.
+    /// `nix`'s store (`downloads.nix()`). Lives for the rest of the run.
     pub fn new(k: &mut Kernel, nix: &'static Nix, net: &'static Net) -> &'static Git {
-        let entropy = purebin_posix::host_entropy!();
         let cache = nix.cache();
         let (git, cacert) = (nix.closure(GIT), nix.closure(CACERT));
         let root = Tree::empty().dir("/tmp").file(
@@ -325,7 +320,7 @@ impl Git {
                 for dest in outbound.borrow().iter() {
                     sockets.allow_outbound(dest);
                 }
-                syscalls::remote(p, fds, sockets, entropy);
+                syscalls::remote(p, fds, sockets);
             },
         );
 

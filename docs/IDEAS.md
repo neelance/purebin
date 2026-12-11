@@ -110,8 +110,8 @@ Reference paths are relative to the upstream repositories:
     exit status.
   - Uncacheable (run, not stored, logged with the reason): reading an
     inherited descriptor that isn't `/dev/null` or at end of file;
-    answers from outside (host sockets, host clock, real randomness, an
-    untracked host directory: handlers would mark themselves); writing a
+    answers from outside (host sockets, an untracked host directory:
+    handlers would mark themselves); writing a
     file system that isn't tracked.
   - The harness says `cached` because whether a step is pure is its
     knowledge, as its permissions are; the checks catch a program that
@@ -234,7 +234,8 @@ Reference paths are relative to the upstream repositories:
 
 ## Not worth copying (decided)
 
-- Real `AT_RANDOM`, ASLR: they cost reproducible output.
+- ASLR: the same addresses every run keep crash reports and traces
+  comparable.
 - Wait queues with masks and the prepare/re-check/block loop (gVisor
   `waiter`, Starnix `task/waiter.rs`): they exist for real concurrency and
   lost wake-ups. Our `u64` keys plus `OnWake::Restart` are simpler.

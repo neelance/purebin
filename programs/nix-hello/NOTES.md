@@ -20,5 +20,5 @@ once they were fetched).
 
 ## Shortcuts taken
 
-- `getrandom` is deterministic.
+- `getrandom` is real randomness; hello prints none of it.
 - The store is in RAM (about 48 MB here, glibc's locale data most of it).

@@ -197,9 +197,9 @@ impl Node {
     /// table): for a program of Node's child processes that start Node
     /// again (`Processes::program_at` with [`binary`](Self::binary)).
     pub fn syscalls(p: &'static Process, fds: &'static Fds, files: &'static Files) {
-        // Nothing here reaches outside the kernel: randomness is
-        // deterministic, the clock starts at boot, there are no
-        // sockets, and the files are what `files` has mounted.
+        // Nothing here reaches outside the kernel but the clock and
+        // randomness: there are no sockets, and the files are what
+        // `files` has mounted.
         let poll = Poll::new(fds);
         // The dynamic loader: open, read and map each library.
         fs::glibc(p, fds, files);
@@ -212,7 +212,7 @@ impl Node {
             MREMAP          => mem::mremap_copy,
 
             // glibc's startup and threads (V8's platform workers, libuv's pool).
-            GETRANDOM       => random::getrandom_deterministic,
+            GETRANDOM       => random::getrandom,
             CLONE3          => thread::clone3,
             FUTEX           => thread::futex,
             EXIT            => thread::exit_thread,

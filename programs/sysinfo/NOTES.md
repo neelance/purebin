@@ -10,9 +10,9 @@ Kernel for `bin/sysinfo`: prints uname fields, cwd, the local date, pid/uid/gid.
   relative paths).
 - `getuid`, `getgid` (`purebin_posix::process::getuid_root`): always 0 (root).
 - `getpid`: always 1.
-- `clock_gettime`: wall clock starts at 2026-01-01 00:00:00 UTC at boot. The
-  expected output prints minutes, so the test relies on the program finishing
-  within 60 s of boot (it takes well under a second).
+- `clock_gettime`: the harness's own `new_year`, always 2026-01-01
+  00:00:00 UTC, so the printed date is the same every run (the kernel's
+  clock is the real time). The program reads no other clock.
 - Time zone: musl looks for `TZ` (no environment) and then opens
   `/etc/localtime`; `purebin_posix::fs::openat` returns `ENOENT` (no such file), so musl
   falls back to UTC, which prints `UTC` for `%Z`. If a file system with

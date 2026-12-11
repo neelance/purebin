@@ -27,10 +27,13 @@ action's output is its deterministic part (an exported tree without
 mtimes, a summary without durations), and that projection is part of
 the action's definition.
 
-A program's output is the same every run: the clock starts at a fixed
-date, there is no time zone file (local time is UTC unless `TZ` is set),
-and `AT_RANDOM` is fixed. What else a result depends on is an input the
-harness names.
+Programs see the real time and real randomness, as on Linux. purebin
+doesn't make a program reproducible: the harness makes the part of a
+result the cache keeps deterministic (that projection, a seed or a
+fixed date it gives the program, an input it names), and a program that
+must be reproducible as a whole has to cooperate (`SOURCE_DATE_EPOCH`, a
+seed it takes). There is no time zone file: local time is UTC unless
+`TZ` is set.
 
 Needs, on a Mac (Homebrew): rustup, qemu, podman (for its gvproxy:
 kernels that connect out, use the action cache or have ports reachable
@@ -275,8 +278,7 @@ up only what a kernel links (xtask's module docs: what each gets):
   from the Mac, at the same number on its 127.0.0.1 (xtask prints the
   URL). All three go through gvproxy, whose connections are the Mac's
   own.
-- `host_entropy!`: real randomness; `kernel_arg!`: a `name=value` given
-  to `xtask run`.
+- `kernel_arg!`: a `name=value` given to `xtask run`.
 
 Program fd 1 is QEMU's stdout, what tests compare; fd 2 and `klog!` are
 its stderr.

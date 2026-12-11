@@ -1,7 +1,7 @@
 //! [`Dev`]: the device files programs expect in `/dev`. Writes to any of
 //! them are dropped. Reads of `null` end at once, reads of `zero` give
-//! zeros, and reads of `random` and `urandom` give the deterministic
-//! pseudo-random bytes of [`crate::random`]. Mount it:
+//! zeros, and reads of `random` and `urandom` give random bytes
+//! (`purebin_machine::random`). Mount it:
 //! `files.mount("/dev", purebin_posix::fs::Dev::new())`.
 
 use alloc::rc::Rc;
@@ -11,8 +11,8 @@ use purebin_machine::Bytes;
 use purebin_machine::syscall::{Ctx, Errno};
 
 use super::{Access, DT_CHR, FileSystem, put_listing};
+use crate::fd;
 use crate::fd::{OpenFile, S_IFCHR, S_IFDIR, Stat};
-use crate::{fd, random};
 
 /// The device files of `/dev`.
 pub struct Dev;
@@ -94,7 +94,7 @@ impl OpenFile for DevFile {
                 Ok(buf.len())
             }
             _ => {
-                random::fill_deterministic(buf);
+                purebin_machine::random::fill(buf);
                 Ok(buf.len())
             }
         }

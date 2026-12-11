@@ -67,7 +67,6 @@
 //!   ([`cache_bucket`]).
 //! - `.purebin_nix_prefetch`: the fetcher's store paths, put in the cache
 //!   before boot ([`nix_prefetch`]).
-//! - `host_entropy!`: a `virtio-rng-device`.
 //! - `kernel_arg!`: the names `name=value` arguments may use, given in
 //!   fw_cfg ([`kernel_arg_names`]).
 
@@ -377,6 +376,17 @@ fn qemu(
         .args(["-serial", "file:/dev/stderr"])
         .arg("-kernel")
         .arg(kernel);
+    // The seed of the kernel's randomness, new each boot
+    // (`purebin_machine::random`).
+    let mut seed = [0u8; 32];
+    Read::read_exact(
+        &mut File::open("/dev/urandom").map_err(|e| e.to_string())?,
+        &mut seed,
+    )
+    .map_err(|e| format!("/dev/urandom: {e}"))?;
+    let hex: String = seed.iter().map(|b| format!("{b:02x}")).collect();
+    cmd.arg("-fw_cfg")
+        .arg(format!("name=opt/purebin/seed,string={hex}"));
     let declared = kernel_arg_names(records);
     let given = &opts.kernel_args;
     for a in given {
@@ -411,8 +421,7 @@ fn qemu(
     let ports = host_ports(records);
     let outbound = outbound_hosts(records);
     let cache = uses_cache(records, cache_dir, tmp, &mut cmd, fresh)?;
-    let entropy = records.has(".purebin_host_entropy");
-    if !shares.is_empty() || !ports.is_empty() || !outbound.is_empty() || cache || entropy {
+    if !shares.is_empty() || !ports.is_empty() || !outbound.is_empty() || cache {
         // virtio devices use the modern interface (`purebin_machine::virtio`).
         cmd.args(["-global", "virtio-mmio.force-legacy=false"]);
     }
@@ -480,10 +489,6 @@ fn qemu(
         ]);
         Some(watched)
     };
-    if entropy {
-        // Real randomness for programs that need it (`purebin_posix::host_entropy!`).
-        cmd.args(["-device", "virtio-rng-device"]);
-    }
     Ok((cmd, (gvproxy, watched)))
 }
 

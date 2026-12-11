@@ -30,7 +30,7 @@ fn setup(k: &mut Kernel) {
 
         // Process features: output, HashMap seed, Instant, panic message.
         WRITE          => console::write,
-        GETRANDOM      => random::getrandom_deterministic,
+        GETRANDOM      => random::getrandom,
         CLOCK_GETTIME  => time::clock_gettime,
         GETTID         => process::getpid,
     });
