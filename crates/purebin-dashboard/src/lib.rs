@@ -36,8 +36,10 @@
 //! it is asked for. A group shows its counts and a bar, and its parts
 //! executing or failed; one of at most 10 parts unfolds to show them all,
 //! a bigger one links to a page of its own (`/group?id=<id>`, every part,
-//! nested groups the same way). Entries come in the goals'
-//! order, inputs first: a step where its parts would be.
+//! nested groups the same way). Entries come in the goals' order, inputs
+//! first: a step where its parts would be; runs of tools that serve the
+//! others ([`purebin_run::Tool::shown_last`]: the fetcher's) after all
+//! else.
 //!
 //! The server is hyper on one thread (`user/src/lib.rs`, shared with
 //! `purebin-dashboard-files`): connections kept open and answered side by
@@ -155,11 +157,13 @@ impl Dashboard {
                 within(&p, &mut parts);
             }
         }
-        let entries = needed
+        // Runs of tools that serve the others last (`Tool::shown_last`).
+        let (mut entries, last): (Vec<_>, Vec<_>) = needed
             .iter()
             .filter(|&&n| !parts.contains(&addr(n)))
-            .filter_map(|&n| self.entry(n))
-            .collect();
+            .partition(|&&n| !as_run(n).is_some_and(Run::shown_last));
+        entries.extend(last);
+        let entries = entries.into_iter().filter_map(|&n| self.entry(n)).collect();
         let links = self
             .links
             .borrow()

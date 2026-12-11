@@ -290,6 +290,9 @@ impl Downloads {
         // says instead. Then the CA bundle.
         let armcap =
             leak_str(format!("OPENSSL_armcap={:#x}", openssl_armcap(arch::hwcaps().0)).as_bytes());
+        // It serves every layer's files: on the dashboard, after what they
+        // do.
+        tool.shown_last();
         tool.env(Box::leak(
             alloc::vec![
                 armcap,

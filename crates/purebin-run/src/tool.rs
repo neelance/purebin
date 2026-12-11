@@ -88,6 +88,8 @@ pub struct Tool {
     pub(super) name: &'static str,
     /// What reports and the dashboard call its runs.
     naming: Cell<Naming>,
+    /// The dashboard lists its runs after the others ([`Self::shown_last`]).
+    pub(super) last: Cell<bool>,
     /// Its binary's path in an execution's view.
     pub(super) path: &'static str,
     /// Its position among the kernel's tools (the first made is 0): what
@@ -179,6 +181,7 @@ impl Tool {
             root: Cell::new(None),
             own: RefCell::default(),
             naming: Cell::new(Naming::Binary),
+            last: Cell::new(false),
             identity: Cell::new(None),
             stdout_to: Cell::new(None),
             read_only: RefCell::default(),
@@ -327,6 +330,14 @@ impl Tool {
     /// binary's file name (`node`): `cspell`. Not part of its runs' keys.
     pub fn named(&'static self, name: &'static str) -> &'static Tool {
         self.naming.set(Naming::Fixed(name));
+        self
+    }
+
+    /// The dashboard lists its runs after every other entry, for a tool
+    /// that serves the others (a fetcher): needed by much, it would come
+    /// first in the goals' order, yet says least of what they do.
+    pub fn shown_last(&'static self) -> &'static Tool {
+        self.last.set(true);
         self
     }
 

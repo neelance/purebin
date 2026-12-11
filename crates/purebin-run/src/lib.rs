@@ -450,6 +450,11 @@ impl Run {
         self.tool.run_name(&self.key.argv)
     }
 
+    /// The dashboard lists it after the others ([`Tool::shown_last`]).
+    pub fn shown_last(&self) -> bool {
+        self.tool.last.get()
+    }
+
     /// An evaluation uses it.
     #[doc(hidden)]
     pub fn used(&self) {
