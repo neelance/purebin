@@ -96,7 +96,7 @@ function tool(r, now) {
   const facts = [];
   if (r.executions) facts.push(`<span>${plural(r.executions, 'execution', 'executions')}</span>`);
   // How long the program ran, or that its result came from the cache.
-  if (r.cached) facts.push('<span>from the cache</span>');
+  if (r.cached) facts.push('<span>from cache</span>');
   else if (r.duration_ms != null) facts.push(`<span>${k === 'run' ? `running for ${duration(r.duration_ms)}` : `took ${duration(r.duration_ms)}`}</span>`);
   if (cancels) facts.push(`<span>${cancels} cancelled</span>`);
   if (r.cause) {
