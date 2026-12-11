@@ -258,6 +258,11 @@ impl Dashboard {
                 at_ms,
             }),
             reads: r.last_reads_count(),
+            duration_ms: run.started_ms.map(|s| {
+                run.ended_ms
+                    .unwrap_or_else(|| clock::uptime_ns() / 1_000_000)
+                    - s
+            }),
             output,
         }
     }
@@ -323,6 +328,9 @@ struct RunView {
     /// How many paths its last execution read so far (listed by
     /// `/state/reads-<id>`).
     reads: usize,
+    /// How long its last execution ran, or has run so far: `None` for one
+    /// restored from the cache.
+    duration_ms: Option<u64>,
     /// The last execution's terminal output (stdout and stderr).
     output: String,
 }

@@ -45,6 +45,10 @@ pub struct Execution {
     pub cause: Option<(Vec<u8>, u64)>,
     /// Restored from the action cache: the program didn't run.
     pub cached: bool,
+    /// When the program started and ended (ms since boot): `None` before,
+    /// and neither for one restored from the cache.
+    pub started_ms: Option<u64>,
+    pub ended_ms: Option<u64>,
 }
 
 impl Execution {
@@ -55,6 +59,8 @@ impl Execution {
             dropped: 0,
             cause,
             cached: false,
+            started_ms: None,
+            ended_ms: None,
         }
     }
 }

@@ -81,6 +81,13 @@ const groupKind = (g) => g.failed ? 'fail' : g.executing ? 'run' : g.waiting ? '
 // The status, shorter: `exited 0 · from the cache`.
 const says = (status) => status.replace(/^exited \((\d+)\)/, 'exited $1').replace(', from the cache', ' · from the cache');
 
+// "0.4 s", "12 s", "2 min 5 s".
+function duration(ms) {
+  if (ms < 10_000) return `${(ms / 1000).toFixed(1)} s`;
+  const s = Math.round(ms / 1000);
+  return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`;
+}
+
 // A run: its name and status, its command, and a line of facts with its
 // output to unfold, and a link to the paths it read.
 function tool(r, now) {
@@ -88,6 +95,8 @@ function tool(r, now) {
   const cancels = Number(r.note.match(/(\d+) cancelled/)?.[1] ?? 0);
   const facts = [];
   if (r.executions) facts.push(`<span>${plural(r.executions, 'execution', 'executions')}</span>`);
+  // How long the program ran (not for a result from the cache).
+  if (r.duration_ms != null) facts.push(`<span>${k === 'run' ? `running for ${duration(r.duration_ms)}` : `took ${duration(r.duration_ms)}`}</span>`);
   if (cancels) facts.push(`<span>${cancels} cancelled</span>`);
   if (r.cause) {
     facts.push(`<span><span class="path">${esc(r.cause.path)}</span> changed ${Math.round((now - r.cause.at_ms) / 1000)} s ago</span>`);

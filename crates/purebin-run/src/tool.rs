@@ -720,7 +720,9 @@ impl Tool {
         set_executing(program, Some(w));
         self.most_at_once
             .set(self.most_at_once.get().max(self.executing() as u32));
-        *run.last.borrow_mut() = Execution::new(ExecutionState::Running, run.next_cause.take());
+        let mut last = Execution::new(ExecutionState::Running, run.next_cause.take());
+        last.started_ms = Some(run.started_ms.get());
+        *run.last.borrow_mut() = last;
         w
     }
 }
@@ -855,7 +857,8 @@ impl Worker {
         let label = run.label();
         let ended = process.ended().expect("an exited execution");
         let terminal = run.last.borrow().terminal.clone();
-        let ms = crate::now_ms() - run.started_ms.get();
+        let now = crate::now_ms();
+        let ms = now - run.started_ms.get();
         purebin_machine::klog!(
             "{}: `{label}` ended ({ended:?}) after {}.{} s",
             run.name(),
@@ -887,7 +890,11 @@ impl Worker {
             purebin_machine::klog!("{}: storing `{label}` failed: errno {}", run.name(), e.0);
         }
         process.release_when_idle();
-        run.last.borrow_mut().state = state;
+        {
+            let mut last = run.last.borrow_mut();
+            last.state = state;
+            last.ended_ms = Some(now);
+        }
         if ended == Ended::Aborted(fs::INPUT_LOST) {
             run.again(self); // no result: it decides again once its input is made again
             return;
