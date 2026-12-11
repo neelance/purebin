@@ -448,7 +448,9 @@ consumer.
   (`ready` module docs).
 - Items one crate needs from another but harnesses shouldn't use are
   `#[doc(hidden)] pub`.
-- `nr.rs` is generated; don't edit its numbers.
+- `arch/<arch>/nr.rs` is generated; don't edit its numbers. Each
+  architecture is a module under `purebin-machine`'s `arch/` (its docs
+  list what one has); the rest of the crate uses only those.
 
 ## License
 

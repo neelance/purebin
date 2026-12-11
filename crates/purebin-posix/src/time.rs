@@ -1,4 +1,4 @@
-//! Clocks, from the ARM generic timer (CNTVCT_EL0).
+//! Clocks, from the kernel's counter (`purebin_machine::clock`).
 //!
 //! `CLOCK_REALTIME` is the host's real time (to the second it had at boot,
 //! [`clock::unix_ns`](purebin_machine::clock::unix_ns)), as on Linux.
@@ -10,7 +10,6 @@
 //! monotonic and CPU-time clocks there, as these handlers would, without a
 //! syscall; `CLOCK_REALTIME` always comes here.
 
-use core::arch::asm;
 
 use purebin_machine::args::UserPtr;
 use purebin_machine::clock::{boot_unix_ns, unix_ns, uptime_ns};
@@ -74,10 +73,7 @@ handler! {
             return Err(Errno::EINVAL);
         }
         if !res.is_null() {
-            let freq: u64;
-            // SAFETY: reading a system register has no effect.
-            unsafe { asm!("mrs {}, cntfrq_el0", out(reg) freq, options(nomem, nostack)) };
-            res.write(ctx, [0, 1_000_000_000u64.div_ceil(freq)])?;
+            res.write(ctx, [0, purebin_machine::clock::resolution_ns()])?;
         }
         Ok(0)
     }

@@ -45,7 +45,6 @@
 //! (`thread`'s `pick`), under the kernel lock: it polls the devices, lets
 //! the subsystems act and decides whether the kernel goes on.
 
-use core::arch::asm;
 use core::hint;
 use core::sync::atomic::Ordering::{Acquire, Relaxed, SeqCst};
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize};
@@ -134,10 +133,7 @@ pub(crate) fn of(c: usize) -> &'static PerCore {
 /// from boot on.
 #[inline]
 pub fn index() -> usize {
-    let i: usize;
-    // SAFETY: reading a system register has no effect.
-    unsafe { asm!("mrs {}, tpidr_el1", out(reg) i, options(nomem, nostack, preserves_flags)) };
-    i
+    crate::arch::core_index()
 }
 
 static COUNT: AtomicUsize = AtomicUsize::new(1);
@@ -203,9 +199,8 @@ fn take_ticket() {
         if SERVING.load(SeqCst) != ticket {
             // The timer too: the wake-up SGI may not come (`irq::wake`).
             irq::timer_at(clock::uptime_ns() + LOCK_SLEEP_NS);
-            // SAFETY: waits for an interrupt (masked: it wakes the core
-            // without being taken).
-            unsafe { asm!("wfi", options(nomem, nostack)) };
+            // Masked: the interrupt wakes the core without being taken.
+            crate::arch::wait_for_interrupt();
             irq::drain();
         }
         slot.store(0, SeqCst);
@@ -296,9 +291,8 @@ pub(crate) fn sleep_until(until: u64, seen: u64) {
     SLEEPING.fetch_or(bit, SeqCst);
     if WORK.load(SeqCst) == seen {
         irq::timer_at(until);
-        // SAFETY: waits for an interrupt (masked: it wakes the core
-        // without being taken).
-        unsafe { asm!("wfi", options(nomem, nostack)) };
+        // Masked: the interrupt wakes the core without being taken.
+        crate::arch::wait_for_interrupt();
         irq::drain();
     }
     SLEEPING.fetch_and(!bit, SeqCst);

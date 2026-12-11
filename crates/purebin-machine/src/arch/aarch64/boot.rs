@@ -82,7 +82,7 @@ __purebin_secondary:
 "#,
     stack = sym trap::TRAP_STACK,
     top = const trap::BOOT_SP_OFFSET,
-    regs = sym mmu::BOOT_REGS,
+    regs = sym super::BOOT_REGS,
 );
 
 unsafe extern "Rust" {

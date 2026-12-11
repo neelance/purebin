@@ -216,8 +216,9 @@ fn load(file: &Bytes, bias: usize, what: &str) -> Loaded {
         "{what} is not a 64-bit little-endian ELF"
     );
     assert!(
-        u16_at(elf, 18) == 183,
-        "{what} is not an AArch64 ELF (e_machine {})",
+        u16_at(elf, 18) == arch::ELF_MACHINE,
+        "{what} is not an ELF for {} (e_machine {})",
+        arch::PLATFORM,
         u16_at(elf, 18)
     );
     let phoff = u64_at(elf, 32);
@@ -385,7 +386,7 @@ pub(crate) fn load_program(p: &'static Process, file: &Bytes) -> TrapFrame {
     let mut at_random = [0u8; 16];
     crate::random::fill(&mut at_random);
     let random = stack.push_bytes(&at_random);
-    let platform = stack.push_cstr("aarch64");
+    let platform = stack.push_cstr(arch::PLATFORM);
     // The strings back to back, the first lowest. Each one's address is the
     // last one's plus its length and NUL, so no table is needed.
     for a in argv.iter().rev() {

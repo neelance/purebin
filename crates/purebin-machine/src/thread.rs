@@ -43,7 +43,6 @@
 //! than one thread, and one path is the one the tests exercise.
 
 use alloc::vec::Vec;
-use core::arch::asm;
 use core::ops::{Deref, DerefMut};
 use core::sync::atomic::Ordering::{Acquire, Relaxed, Release};
 use core::{mem, ptr, slice};
@@ -578,7 +577,7 @@ pub(crate) fn first_runnable() -> TrapFrame {
     process::switch_process(t.slots[next].process);
     let r = t.slots.regs(next);
     simd::load_program(&r.fp);
-    write_tpidr(r.tpidr);
+    crate::arch::set_thread_pointer(r.tpidr);
     let frame = r.frame;
     arm_timer_in(t);
     frame
@@ -604,7 +603,7 @@ pub fn spawn(frame: TrapFrame, tls: Option<u64>, clear_child_tid: u64) -> Option
     let tid = domain::new_id(process::domain_of(process));
     let (s, r) = new_thread(t, process, tid, frame)?;
     simd::save_program(&mut r.fp); // the creating thread's
-    r.tpidr = tls.unwrap_or_else(read_tpidr);
+    r.tpidr = tls.unwrap_or_else(crate::arch::thread_pointer);
     s.clear_child_tid = clear_child_tid;
     Some(tid)
 }
@@ -617,7 +616,7 @@ pub(crate) fn spawn_into(process: usize, tid: u64, frame: TrapFrame) {
     let mut sched = sched();
     let (_, r) = new_thread(&mut sched, process, tid, frame).expect("out of memory for a thread");
     simd::save_program(&mut r.fp);
-    r.tpidr = read_tpidr();
+    r.tpidr = crate::arch::thread_pointer();
 }
 
 /// A thread of a stopped process as it was when it stopped
@@ -1007,7 +1006,7 @@ pub(crate) fn syscall_done(frame: &mut TrapFrame) -> bool {
     }
     r.frame = *frame;
     simd::save_program(&mut r.fp);
-    r.tpidr = read_tpidr();
+    r.tpidr = crate::arch::thread_pointer();
     s.frame_saved = true;
     true
 }
@@ -1155,7 +1154,7 @@ fn switch_if_needed(frame: &mut TrapFrame) -> bool {
             let r = t.slots.regs_mut(cur);
             r.frame = *frame;
             simd::save_program(&mut r.fp);
-            r.tpidr = read_tpidr();
+            r.tpidr = crate::arch::thread_pointer();
         }
         t.set_on(cur, NOT_ON);
         if frozen {
@@ -1197,7 +1196,7 @@ fn switch_if_needed(frame: &mut TrapFrame) -> bool {
     let r = t.slots.regs(next);
     *frame = r.frame;
     simd::load_program(&r.fp);
-    write_tpidr(r.tpidr);
+    crate::arch::set_thread_pointer(r.tpidr);
     arm_timer_in(t); // a new slice, and maybe a new deadline
     signal_ready(t, next)
 }
@@ -1461,15 +1460,3 @@ fn take(next: usize) -> bool {
     false
 }
 
-fn read_tpidr() -> u64 {
-    let v: u64;
-    // SAFETY: reading a system register has no effect.
-    unsafe { asm!("mrs {}, tpidr_el0", out(reg) v, options(nomem, nostack)) };
-    v
-}
-
-fn write_tpidr(v: u64) {
-    // SAFETY: TPIDR_EL0 is the program's thread pointer: writing it affects
-    // only the program.
-    unsafe { asm!("msr tpidr_el0, {}", in(reg) v, options(nomem, nostack)) };
-}

@@ -39,7 +39,6 @@
 //! | anything else below 2^48    | free for the program (EL0 pages)         |
 
 use alloc::vec::Vec;
-use core::arch::asm;
 use core::cell::UnsafeCell;
 use core::ops::Range;
 use core::sync::atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering};
@@ -65,29 +64,10 @@ pub const DEVICE_REGION: Range<usize> = 0x0800_0000..0x0A20_0000;
 /// Exclusive upper bound of virtual addresses (T0SZ = 16).
 pub const VA_LIMIT: usize = 1 << 48;
 
-// Descriptor bits.
-const VALID: u64 = 1 << 0;
-const TABLE_OR_PAGE: u64 = 1 << 1;
-const ATTR_NORMAL: u64 = 0 << 2; // MAIR index 0
-const ATTR_DEVICE: u64 = 1 << 2; // MAIR index 1
-const AP_EL0: u64 = 1 << 6;
-const SH_INNER: u64 = 3 << 8;
-const AF: u64 = 1 << 10;
-/// AP[2]: read-only (at EL0 and EL1).
-const AP_RO: u64 = 1 << 7;
-const PXN: u64 = 1 << 53;
-/// Software bit (ignored by the MMU): this read-only page shares a frame
-/// with embedded data; the first write copies it ([`copy_on_write`]).
-const SHARED: u64 = 1 << 55;
-/// APTable[1] of a table descriptor: no writes to anything under it, at
-/// any level. With [`SHARED`] (ignored by the hardware in a table
-/// descriptor too), a level-3 table that several spaces point to
-/// ([`share_space`]).
-const AP_TABLE_RO: u64 = 1 << 62;
-const UXN: u64 = 1 << 54;
-const ADDR_MASK: u64 = 0x0000_ffff_ffff_f000;
-
-const USER_PAGE: u64 = VALID | TABLE_OR_PAGE | ATTR_NORMAL | AP_EL0 | SH_INNER | AF | PXN;
+use crate::arch::pte as desc;
+use crate::arch::pte::{
+    ADDR_MASK, DEVICE_BLOCK, KERNEL_BLOCK, KERNEL_PAGE, SHARED, TABLE, USER_PAGE,
+};
 
 static NEXT_FRAME: AtomicUsize = AtomicUsize::new(0);
 /// The calling core's current root table.
@@ -560,7 +540,7 @@ fn index(va: usize, level: u32) -> usize {
 /// Builds the kernel's page tables and turns on the MMU and caches.
 pub fn init() {
     let (root, l1) = (alloc_frame(), alloc_frame());
-    table(root)[0] = l1 as u64 | VALID | TABLE_OR_PAGE;
+    table(root)[0] = l1 as u64 | TABLE;
     cores::of(0).root.store(root, Ordering::Relaxed);
     TEMPLATE.store(root, Ordering::Relaxed);
 
@@ -570,9 +550,9 @@ pub fn init() {
     for i in RAM_L1 {
         let ram_l2 = alloc_frame();
         for (j, e) in table(ram_l2).iter_mut().enumerate() {
-            *e = ((i << 30) + (j << 21)) as u64 | VALID | ATTR_NORMAL | SH_INNER | AF | UXN;
+            *e = ((i << 30) + (j << 21)) as u64 | KERNEL_BLOCK;
         }
-        table(l1)[i] = ram_l2 as u64 | VALID | TABLE_OR_PAGE;
+        table(l1)[i] = ram_l2 as u64 | TABLE;
     }
     for guard in trap::stack_guards() {
         unmap_kernel_page((table(l1)[index(guard, 1)] & ADDR_MASK) as usize, guard);
@@ -580,68 +560,14 @@ pub fn init() {
 
     for pa in DEVICE_REGION.step_by(2 << 20) {
         let l2 = next_table(l1, index(pa, 1));
-        table(l2)[index(pa, 2)] = pa as u64 | VALID | ATTR_DEVICE | AF | UXN | PXN;
+        table(l2)[index(pa, 2)] = pa as u64 | DEVICE_BLOCK;
     }
 
-    #[allow(clippy::identity_op)] // attribute 1 spelled out, though it's 0
-    let mair: u64 = 0xff | (0x00 << 8); // 0: normal write-back, 1: device nGnRnE
-    let tcr: u64 = 16            // T0SZ: 48-bit VA
-        | (1 << 8)               // IRGN0: write-back
-        | (1 << 10)              // ORGN0: write-back
-        | (3 << 12)              // SH0: inner shareable
-        | (1 << 23)              // EPD1: no TTBR1 walks
-        | (2 << 30)              // TG1: 4 KiB (must be valid even if unused)
-        | (2 << 32); // IPS: 40-bit PA
-    let sctlr: u64 = 0x30d0_0800 // RES1 bits
-        | (1 << 0)               // M: MMU on
-        | (1 << 2)               // C: data cache
-        | (1 << 3)               // SA: SP alignment check EL1
-        | (1 << 4)               // SA0: SP alignment check EL0
-        | (1 << 12)              // I: instruction cache
-        | (1 << 14)              // DZE: EL0 may use DC ZVA
-        | (1 << 15)              // UCT: EL0 may read CTR_EL0
-        | (1 << 16)              // nTWI: EL0 WFI does not trap
-        | (1 << 18)              // nTWE: EL0 WFE does not trap
-        | (1 << 26); // UCI: EL0 cache maintenance
-    // For the other cores, which turn their MMU on before running Rust
-    // (`boot`). Written with the MMU off, so to RAM itself, where they
-    // read it with theirs off.
-    // SAFETY: boot, one core: no other reference to BOOT_REGS.
-    unsafe { *ptr::addr_of_mut!(BOOT_REGS) = BootRegs([mair, tcr, root as u64, sctlr]) };
-    // SAFETY: boot, before any program: system registers for the
-    // translation regime this module set up above (tables built, identity
-    // map in place).
-    unsafe {
-        asm!(
-            "msr mair_el1, {mair}",
-            "msr tcr_el1, {tcr}",
-            "msr ttbr0_el1, {ttbr}",
-            "isb",
-            "tlbi vmalle1",
-            "dsb ish",
-            "isb",
-            "msr sctlr_el1, {sctlr}",
-            "isb",
-            // Let EL0 read the counters (CNTVCT/CNTPCT).
-            "mov {tmp}, #3",
-            "msr cntkctl_el1, {tmp}",
-            mair = in(reg) mair,
-            tcr = in(reg) tcr,
-            ttbr = in(reg) root,
-            sctlr = in(reg) sctlr,
-            tmp = out(reg) _,
-            options(nostack),
-        );
-    }
+    // SAFETY: boot, before any program: the tables built above, with the
+    // identity map in place.
+    unsafe { crate::arch::enable_mmu(root) };
     MMU_ON.store(true, Ordering::Relaxed);
 }
-
-/// MAIR, TCR, TTBR0 (the kernel's table) and SCTLR, as the boot core set
-/// them up, for the other cores (`boot`).
-#[repr(C, align(64))]
-pub(crate) struct BootRegs([u64; 4]);
-#[unsafe(no_mangle)]
-pub(crate) static mut BOOT_REGS: BootRegs = BootRegs([0; 4]);
 
 /// A core other than the boot core, its MMU on (`boot`): its current table
 /// is the kernel's.
@@ -667,19 +593,13 @@ pub fn is_stack_guard(addr: usize) -> bool {
 fn unmap_kernel_page(ram_l2: usize, addr: usize) {
     let j = index(addr, 2);
     let e2 = table(ram_l2)[j];
-    let l3 = if e2 & TABLE_OR_PAGE == 0 {
+    let l3 = if !desc::is_table(e2) {
         let base = align_down(addr, 2 << 20);
         let l3 = alloc_frame();
         for (k, e) in table(l3).iter_mut().enumerate() {
-            *e = (base + k * PAGE_SIZE) as u64
-                | VALID
-                | TABLE_OR_PAGE
-                | ATTR_NORMAL
-                | SH_INNER
-                | AF
-                | UXN;
+            *e = (base + k * PAGE_SIZE) as u64 | KERNEL_PAGE;
         }
-        table(ram_l2)[j] = l3 as u64 | VALID | TABLE_OR_PAGE;
+        table(ram_l2)[j] = l3 as u64 | TABLE;
         l3
     } else {
         (e2 & ADDR_MASK) as usize
@@ -767,48 +687,20 @@ pub fn loaded_anywhere(idx: usize) -> bool {
 /// (`switch_to_table`), and the barrier here orders the change before
 /// the look at the roots.
 fn loaded_elsewhere_now() -> bool {
-    // SAFETY: a barrier only.
-    unsafe { asm!("dsb ish", options(nostack)) };
+    crate::arch::barrier();
     loaded_elsewhere(current_space())
 }
 
 /// Drops the TLB entries for page `va` of the current space: on every
 /// core if `everywhere`, else on this one.
 fn invalidate_page(va: usize, everywhere: bool) {
-    let page = (va >> 12) as u64;
-    // SAFETY: TLB maintenance only.
-    unsafe {
-        if everywhere {
-            asm!("dsb ishst", "tlbi vaae1is, {}", "dsb ish", "isb", in(reg) page, options(nostack));
-        } else {
-            asm!("dsb ishst", "tlbi vaae1, {}", "dsb ish", "isb", in(reg) page, options(nostack));
-        }
-    }
+    crate::arch::invalidate_pages(core::iter::once(va), everywhere);
 }
 
 /// Drops every TLB entry: on every core if `everywhere`, else on this
 /// one.
 fn invalidate_all(everywhere: bool) {
-    // SAFETY: TLB maintenance only.
-    unsafe {
-        if everywhere {
-            asm!(
-                "dsb ishst",
-                "tlbi vmalle1is",
-                "dsb ish",
-                "isb",
-                options(nostack)
-            );
-        } else {
-            asm!(
-                "dsb ishst",
-                "tlbi vmalle1",
-                "dsb ish",
-                "isb",
-                options(nostack)
-            );
-        }
-    }
+    crate::arch::invalidate_all(everywhere);
 }
 
 /// The calling core loads the kernel's table alone, while it has nothing
@@ -833,7 +725,7 @@ pub fn new_space() -> usize {
     let (root, l1) = (alloc_frame(), alloc_frame());
     for i in 0..512 {
         let entry = table(template)[i];
-        table(l1)[i] = if !RAM_L1.contains(&i) && entry & VALID != 0 && entry & TABLE_OR_PAGE != 0 {
+        table(l1)[i] = if !RAM_L1.contains(&i) && desc::is_table(entry) {
             let l2 = alloc_frame();
             *table(l2) = *table((entry & ADDR_MASK) as usize);
             l2 as u64 | (entry & !ADDR_MASK)
@@ -841,14 +733,14 @@ pub fn new_space() -> usize {
             entry
         };
     }
-    table(root)[0] = l1 as u64 | VALID | TABLE_OR_PAGE;
+    table(root)[0] = l1 as u64 | TABLE;
     SPACES[idx].root.store(root, Ordering::Relaxed);
     idx
 }
 
 /// The table an entry points to (valid, not a block).
 fn next(entry: u64) -> Option<usize> {
-    (entry & VALID != 0 && entry & TABLE_OR_PAGE != 0).then_some((entry & ADDR_MASK) as usize)
+    desc::is_table(entry).then_some((entry & ADDR_MASK) as usize)
 }
 
 /// Calls `f` with each L2 table of program pages under root table `root`,
@@ -889,7 +781,7 @@ fn user_l3_entries(root: usize, mut f: impl FnMut(usize, usize, usize)) {
 fn l3_made_in(root: usize, va: usize) -> usize {
     let l2 = next_table(next_table(root, index(va, 0)), index(va, 1));
     let i2 = index(va, 2);
-    if table(l2)[i2] & (VALID | SHARED) == VALID | SHARED {
+    if desc::is_valid(table(l2)[i2]) && table(l2)[i2] & SHARED != 0 {
         return own_l3(l2, i2);
     }
     next_table(l2, i2)
@@ -914,7 +806,7 @@ fn own_l3(l2: usize, i2: usize) -> usize {
     } else {
         let copy = alloc_frame_unzeroed();
         *table(copy) = *table(shared);
-        for e3 in table(copy).iter().filter(|e| **e & VALID != 0) {
+        for e3 in table(copy).iter().filter(|e| desc::is_valid(**e)) {
             debug_assert!(e3 & SHARED != 0, "a private page in a shared table");
             hold_frame((e3 & ADDR_MASK) as usize);
         }
@@ -930,7 +822,7 @@ fn own_l3(l2: usize, i2: usize) -> usize {
     // thread faulting meanwhile retries once its trap gets the domain lock.
     table(l2)[i2] = 0;
     invalidate_all(loaded_elsewhere_now());
-    table(l2)[i2] = own as u64 | VALID | TABLE_OR_PAGE;
+    table(l2)[i2] = own as u64 | TABLE;
     sync();
     own
 }
@@ -939,7 +831,7 @@ fn own_l3(l2: usize, i2: usize) -> usize {
 /// pages.
 fn release_l3(l3: usize) {
     for e3 in table(l3).iter() {
-        if e3 & VALID != 0 {
+        if desc::is_valid(*e3) {
             drop_page(*e3);
         }
     }
@@ -1018,45 +910,30 @@ pub fn share_space(src: usize) -> usize {
         let l3 = (entry & ADDR_MASK) as usize;
         if entry & SHARED == 0 {
             for e3 in table(l3).iter_mut() {
-                if *e3 & (VALID | SHARED) == VALID {
+                if desc::is_valid(*e3) && *e3 & SHARED == 0 {
                     hold_frame((*e3 & ADDR_MASK) as usize); // `src`'s, now shared
-                    *e3 |= AP_RO | SHARED;
+                    *e3 = desc::read_only(*e3) | SHARED;
                 }
             }
             hold_frame(l3); // `src`'s
-            table(l2)[i2] = entry | SHARED | AP_TABLE_RO;
+            table(l2)[i2] = desc::table_read_only(entry) | SHARED;
         }
         hold_frame(l3);
         let to_l2 = next_table(next_table(to, index(base, 0)), index(base, 1));
         table(to_l2)[index(base, 2)] = table(l2)[i2];
     });
     if loaded_anywhere(src) {
-        // SAFETY: TLB maintenance only, on every core: `src`'s pages are
-        // read-only now.
-        unsafe {
-            asm!(
-                "dsb ishst",
-                "tlbi vmalle1is",
-                "dsb ish",
-                "isb",
-                options(nostack)
-            )
-        };
+        // On every core: `src`'s pages are read-only now.
+        invalidate_all(true);
     }
     let lazy = with_lazy(src, |l| *l);
     with_lazy(idx, |l| *l = lazy);
     idx
 }
 
-/// Loads root table `root` into TTBR0. There are no ASIDs, so it forgets
-/// the old table's translations and any instructions cached for its
-/// addresses.
-///
-/// The instruction cache is invalidated here even where it is physically
-/// tagged (an `ic iallu`: ~50 ns accelerated, beside the TLB's refill):
-/// code the kernel copies without [`sync_icache`] (an `mremap`'s pages)
-/// is then fetched afresh by any core that runs it, with no
-/// rule for each copy to follow.
+/// Loads root table `root` ([`arch::load_root`](crate::arch::load_root):
+/// the old table's translations, and instructions cached for its
+/// addresses, are forgotten).
 fn switch_to_table(root: usize) {
     // A space freed elsewhere while this core had it loaded (`free_space`)
     // is released by the core that loads another, under the same lock:
@@ -1069,23 +946,9 @@ fn switch_to_table(root: usize) {
 fn switch_with(root: usize, _mem: &Option<LockedGuard<'static, ()>>) {
     let old = cores::mine().root.swap(root, Ordering::Relaxed);
     // SAFETY: `root` is a space's table, a copy of the kernel's template
-    // (`new_space`): the kernel's code, stack and RAM stay mapped.
-    unsafe {
-        asm!(
-            // The root published (`loaded_elsewhere_now`) before this
-            // core flushes its TLB and walks the table.
-            "dsb ish",
-            "msr ttbr0_el1, {}",
-            "isb",
-            "tlbi vmalle1",
-            "dsb ish",
-            "ic iallu",
-            "dsb ish",
-            "isb",
-            in(reg) root,
-            options(nostack),
-        );
-    }
+    // (`new_space`): the kernel's code, stack and RAM stay mapped. The
+    // root is published (`loaded_elsewhere_now`) before the core walks it.
+    unsafe { crate::arch::load_root(root) };
     if DOOMED.load(Ordering::Relaxed) > 0 {
         let doomed = (0..MAX_SPACES).find(|&i| {
             SPACES[i].doomed.load(Ordering::Relaxed) && root_of(i) == old && !loaded_anywhere(i)
@@ -1128,13 +991,13 @@ pub fn write_user_u32(space: usize, va: usize, value: u32) -> bool {
 /// Returns the next-level table under `parent[idx]`, creating it if needed.
 fn next_table(parent: usize, idx: usize) -> usize {
     let entry = table(parent)[idx];
-    if entry & VALID == 0 {
+    if !desc::is_valid(entry) {
         let t = alloc_frame();
-        table(parent)[idx] = t as u64 | VALID | TABLE_OR_PAGE;
+        table(parent)[idx] = t as u64 | TABLE;
         t
     } else {
         assert!(
-            entry & TABLE_OR_PAGE != 0,
+            desc::is_table(entry),
             "address range is covered by a kernel block mapping"
         );
         (entry & ADDR_MASK) as usize
@@ -1177,7 +1040,7 @@ pub fn map_user_page(va: usize) {
         "cannot map user page at {va:#x}: reserved for the kernel or out of range"
     );
     let entry = &mut table(l3_table_made(va))[index(va, 3)];
-    if *entry & VALID == 0 {
+    if !desc::is_valid(*entry) {
         *entry = alloc_frame() as u64 | USER_PAGE;
     }
 }
@@ -1199,7 +1062,7 @@ pub fn map_user_shared(va: usize, pa: usize) {
         "a shared mapping of a frame nobody holds ({pa:#x})"
     );
     hold_frame(pa);
-    set_pte(va, pa as u64 | USER_PAGE | AP_RO | SHARED);
+    set_pte(va, desc::read_only(pa as u64 | USER_PAGE) | SHARED);
     SHARED_PAGES.fetch_add(1, Ordering::Relaxed);
 }
 
@@ -1216,7 +1079,7 @@ pub static TAKEN_PAGES: AtomicUsize = AtomicUsize::new(0);
 fn set_pte(va: usize, entry: u64) {
     let l3 = l3_table_made(va);
     let old = table(l3)[index(va, 3)];
-    if old & VALID != 0 {
+    if desc::is_valid(old) {
         table(l3)[index(va, 3)] = 0;
         invalidate_page(va, loaded_elsewhere_now());
         drop_page(old);
@@ -1253,7 +1116,7 @@ pub fn unmap_range(start: usize, end: usize) -> usize {
         let l3 = own_l3(l2, i2);
         let slot = &mut table(l3)[index(va, 3)];
         let old = mem::replace(slot, 0);
-        if old & VALID != 0 {
+        if desc::is_valid(old) {
             match dropped.get_mut(freed) {
                 Some(d) => *d = (va, old),
                 None => more.push(old),
@@ -1267,20 +1130,7 @@ pub fn unmap_range(start: usize, end: usize) -> usize {
     }
     let everywhere = loaded_elsewhere_now();
     if freed <= FLUSH_PAGES {
-        // SAFETY: TLB maintenance only: the entries' writes are seen by
-        // the table walker, then their stale translations are dropped.
-        unsafe {
-            asm!("dsb ishst", options(nostack));
-            for &(va, _) in &dropped[..freed] {
-                let page = (va >> 12) as u64;
-                if everywhere {
-                    asm!("tlbi vaae1is, {}", in(reg) page, options(nostack));
-                } else {
-                    asm!("tlbi vaae1, {}", in(reg) page, options(nostack));
-                }
-            }
-            asm!("dsb ish", "isb", options(nostack));
-        }
+        crate::arch::invalidate_pages(dropped[..freed].iter().map(|&(va, _)| va), everywhere);
     } else {
         invalidate_all(everywhere);
     }
@@ -1304,7 +1154,7 @@ fn pte(va: usize) -> Option<u64> {
         return None;
     }
     let entry = table(l3_table(va)?)[index(va, 3)];
-    (entry & VALID != 0 && entry & TABLE_OR_PAGE != 0).then_some(entry)
+    desc::is_table(entry).then_some(entry)
 }
 
 /// True if the page holding `va` is a shared (copy-on-write) page.
@@ -1329,7 +1179,7 @@ pub fn copy_on_write(va: usize) -> bool {
     if entry & SHARED == 0 {
         // Another thread of the space copied it meanwhile, if it's
         // writable now.
-        return entry & VALID != 0 && entry & AP_EL0 != 0 && entry & AP_RO == 0;
+        return desc::is_valid(entry) && desc::is_user(entry) && desc::is_writable(entry);
     }
     // Its own table first: taking a shared one holds every page again.
     let l3 = l3_table_made(page);
@@ -1431,7 +1281,7 @@ pub fn fault_in(va: usize) -> bool {
 
 /// True if the page containing `va` is mapped for the program.
 pub fn is_user_mapped(va: usize) -> bool {
-    pte(va).is_some_and(|e| e & AP_EL0 != 0)
+    pte(va).is_some_and(desc::is_user)
 }
 
 /// Readies `va..va+len` of the current space for the kernel to access
@@ -1475,69 +1325,7 @@ pub fn user_range(va: usize, len: usize, write: bool) -> bool {
 
 /// Makes page-table writes visible to the table walker.
 pub fn sync() {
-    // SAFETY: barriers only.
-    unsafe { asm!("dsb ishst", "isb", options(nostack)) };
+    crate::arch::sync_tables();
 }
 
-/// Writes `start..end` from the data cache back to RAM, so that an observer
-/// reading physical memory directly (the host, via QEMU) sees it.
-pub fn clean_dcache(start: usize, end: usize) {
-    // SAFETY: cache maintenance on lines the caller's range covers; it
-    // changes no data.
-    each_dcache_line(start, end, |a| unsafe {
-        asm!("dc cvac, {}", in(reg) a, options(nostack))
-    });
-    // SAFETY: a barrier only.
-    unsafe { asm!("dsb sy", options(nostack)) };
-}
-
-/// Makes freshly written code in `start..end` visible to instruction fetch.
-/// Only the maintenance the CPU needs, as `CTR_EL0` says (and Linux does):
-/// with IDC, instruction fetch sees the data cache, so no line is cleaned
-/// to the point of unification; with DIC, the instruction cache keeps up
-/// by itself. Apple's CPUs under HVF have IDC, not DIC. The instruction
-/// cache is invalidated whole: per line, a page's 64 lines cost more than
-/// that (measured on a copy-on-write fault: ~300 ns against ~120).
-pub fn sync_icache(start: usize, end: usize) {
-    let ctr: u64;
-    // SAFETY: reading CTR_EL0 has no effect.
-    unsafe { asm!("mrs {}, ctr_el0", out(reg) ctr, options(nomem, nostack)) };
-    if ctr & CTR_IDC == 0 {
-        // SAFETY: cache maintenance on lines the caller's range covers; it
-        // changes no data.
-        each_dcache_line(start, end, |a| unsafe {
-            asm!("dc cvau, {}", in(reg) a, options(nostack))
-        });
-    }
-    // SAFETY: barriers only.
-    unsafe { asm!("dsb ish", options(nostack)) };
-    if ctr & CTR_DIC == 0 {
-        // SAFETY: an instruction-cache invalidation and a barrier only.
-        unsafe { asm!("ic ialluis", "dsb ish", options(nostack)) };
-    }
-    // SAFETY: a barrier only.
-    unsafe { asm!("isb", options(nostack)) };
-}
-
-/// `CTR_EL0.IDC`: cleaning the data cache isn't needed for instruction
-/// fetch to see data.
-const CTR_IDC: u64 = 1 << 28;
-/// `CTR_EL0.DIC`: invalidating the instruction cache isn't needed.
-const CTR_DIC: u64 = 1 << 29;
-
-/// Calls `op` with each data-cache line's address in `start..end`. None
-/// for an empty range, whose pointer may be dangling (an empty slice's).
-fn each_dcache_line(start: usize, end: usize, op: impl Fn(usize)) {
-    if start >= end {
-        return;
-    }
-    let ctr: u64;
-    // SAFETY: reading CTR_EL0 has no effect.
-    unsafe { asm!("mrs {}, ctr_el0", out(reg) ctr, options(nomem, nostack)) };
-    let line = 4usize << ((ctr >> 16) & 0xf);
-    let mut a = align_down(start, line);
-    while a < end {
-        op(a);
-        a += line;
-    }
-}
+pub use crate::arch::{clean_dcache, sync_icache};

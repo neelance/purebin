@@ -200,7 +200,7 @@ handler! {
     /// Shortcut: fixed strings; `release` is plausible for glibc/musl version
     /// checks.
     pub fn uname(ctx, buf: UserPtr<Utsname>) -> SysResult {
-        const FIELDS: [&[u8]; 6] = [b"Linux", b"purebin", b"6.1.0-purebin", b"#1", b"aarch64", b"(none)"];
+        const FIELDS: [&[u8]; 6] = [b"Linux", b"purebin", b"6.1.0-purebin", b"#1", purebin_machine::arch::PLATFORM.as_bytes(), b"(none)"];
         let mut u: Utsname = [[0; 65]; 6];
         for (field, value) in u.iter_mut().zip(FIELDS) {
             field[..value.len()].copy_from_slice(value);

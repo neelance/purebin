@@ -1,6 +1,5 @@
-//! The kernel's clock: the ARM generic timer (CNTVCT_EL0).
+//! The kernel's clock: the architecture's counter (`arch::counter`).
 
-use core::arch::asm;
 use core::sync::atomic::AtomicU64;
 use core::sync::atomic::Ordering::Relaxed;
 
@@ -29,11 +28,11 @@ pub fn unix_ns() -> u64 {
 
 /// Nanoseconds since boot.
 pub fn uptime_ns() -> u64 {
-    let (count, freq): (u64, u64);
-    // SAFETY: barrier and counter reads only.
-    unsafe {
-        asm!("isb", "mrs {}, cntvct_el0", out(reg) count, options(nomem, nostack));
-        asm!("mrs {}, cntfrq_el0", out(reg) freq, options(nomem, nostack));
-    }
+    let (count, freq) = crate::arch::counter();
     ((count as u128) * 1_000_000_000 / freq as u128) as u64
+}
+
+/// One tick of the counter every clock reads, in ns (rounded up).
+pub fn resolution_ns() -> u64 {
+    1_000_000_000u64.div_ceil(crate::arch::counter().1)
 }

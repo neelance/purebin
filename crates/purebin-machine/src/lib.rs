@@ -113,8 +113,8 @@
 extern crate alloc;
 
 pub mod arch;
+pub use arch::{irq, nr, simd, trap, uart};
 pub mod args;
-mod boot;
 pub mod bytes;
 pub mod clock;
 pub mod console;
@@ -124,24 +124,19 @@ pub mod exit_code;
 pub mod goals;
 pub mod hash;
 pub mod heap;
-pub mod irq;
 pub mod kernel;
 pub mod kernel_args;
 mod lock;
 pub mod mmu;
-pub mod nr;
 pub mod process;
 pub mod program;
 pub mod random;
 pub mod ready;
 pub mod record;
 pub mod signal;
-pub mod simd;
 pub mod subsystem;
 pub mod syscall;
 pub mod thread;
-pub mod trap;
-pub mod uart;
 pub mod virtio;
 
 use alloc::boxed::Box;
@@ -191,8 +186,7 @@ pub fn exit(code: u32) -> ! {
         Err(core) if core == me => console::exit(code),
         // Another core exits: it powers off.
         Err(_) => loop {
-            // SAFETY: waiting for an interrupt only.
-            unsafe { core::arch::asm!("wfi", options(nomem, nostack)) };
+            arch::wait_for_interrupt();
         },
         Ok(_) => {}
     }

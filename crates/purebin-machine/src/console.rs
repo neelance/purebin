@@ -8,7 +8,6 @@
 //! files ([`FILE_MARKER`]). xtask turns the marker into its own exit code
 //! and doesn't show the line.
 
-use core::arch::asm;
 use core::fmt::{self, Write};
 use core::sync::atomic::{AtomicBool, Ordering};
 
@@ -63,18 +62,10 @@ pub fn exit(code: u32) -> ! {
     KERNEL.flush();
     if FILES_ANNOUNCED.load(Ordering::Relaxed) {
         loop {
-            // SAFETY: waiting for an interrupt only.
-            unsafe { asm!("wfi", options(nomem, nostack)) };
+            crate::arch::wait_for_interrupt();
         }
     }
-    // QEMU virt's PSCI conduit is HVC: there is no EL2/EL3 firmware.
-    // SAFETY: PSCI SYSTEM_OFF: the machine powers off; nothing after it
-    // runs.
-    unsafe { asm!("hvc #0", in("x0") 0x8400_0008u64, options(nomem, nostack)) };
-    loop {
-        // SAFETY: waiting for an event only.
-        unsafe { asm!("wfe", options(nomem, nostack)) };
-    }
+    crate::arch::power_off()
 }
 
 pub struct Stderr;
