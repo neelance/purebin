@@ -31,6 +31,82 @@ pub struct TrapFrame {
 const FRAME_SIZE: usize = size_of::<TrapFrame>();
 const _: () = assert!(FRAME_SIZE == 272);
 
+/// What the rest of the kernel reads and writes of a frame: Linux's
+/// AArch64 syscall convention (`svc #0`, the number in x8, arguments in
+/// x0..x5, the result in x0).
+impl TrapFrame {
+    /// A program's registers at its start: all zero (x0 = 0: no rtld
+    /// fini) but `pc` and `sp`.
+    pub fn entry(pc: u64, sp: u64) -> TrapFrame {
+        TrapFrame {
+            sp,
+            pc,
+            ..TrapFrame::default()
+        }
+    }
+
+    pub fn sp(&self) -> u64 {
+        self.sp
+    }
+
+    pub fn set_sp(&mut self, sp: u64) {
+        self.sp = sp;
+    }
+
+    /// The syscall's number.
+    pub fn syscall_nr(&self) -> usize {
+        self.x[8] as usize
+    }
+
+    /// The syscall's six arguments.
+    pub fn syscall_args(&self) -> [u64; 6] {
+        [self.x[0], self.x[1], self.x[2], self.x[3], self.x[4], self.x[5]]
+    }
+
+    /// The syscall's result, as the program sees it.
+    pub fn result(&self) -> u64 {
+        self.x[0]
+    }
+
+    pub fn set_result(&mut self, v: u64) {
+        self.x[0] = v;
+    }
+
+    /// What the result overwrites (x0, the first argument): kept by a
+    /// thread blocked in the syscall, for [`restart_syscall`](Self::restart_syscall).
+    pub fn syscall_clobbered(&self) -> u64 {
+        self.x[0]
+    }
+
+    /// Makes the syscall happen again when the program resumes:
+    /// `clobbered` back in x0, and the pc back at the `svc`.
+    pub fn restart_syscall(&mut self, clobbered: u64) {
+        self.x[0] = clobbered;
+        self.pc -= 4;
+    }
+
+    /// Where the syscall's instruction is (ELR points after it).
+    pub fn syscall_pc(&self) -> u64 {
+        self.pc - 4
+    }
+
+    /// Where the trap happened and who called it, for reports:
+    /// `pc <function+offset>, lr(x30) <...>`.
+    pub fn at_syscall(&self) -> At {
+        At(self.syscall_pc(), self.x[30])
+    }
+}
+
+/// [`TrapFrame::at_syscall`]: the pc, and the link register (usually
+/// the libc wrapper's caller: why the program makes this call).
+pub struct At(pub u64, pub u64);
+
+impl fmt::Display for At {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "pc {}, lr(x30) {}", Addr(self.0), Addr(self.1))
+    }
+}
+
 global_asm!(
     r#"
 .section .text.vectors, "ax"

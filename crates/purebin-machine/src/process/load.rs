@@ -469,12 +469,8 @@ pub(crate) fn load_program(p: &'static Process, file: &Bytes) -> TrapFrame {
         );
     }
 
-    // Linux enters with all registers zero (x0 = 0 means "no rtld fini").
-    TrapFrame {
-        sp: sp as u64,
-        pc: start_pc as u64,
-        ..TrapFrame::default()
-    }
+    // Linux enters with all registers zero but these.
+    TrapFrame::entry(start_pc as u64, sp as u64)
 }
 
 /// Code loaded from files other than the program: the dynamic loader and

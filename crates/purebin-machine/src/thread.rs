@@ -52,7 +52,7 @@ use purebin_duty::{IDLE_POLL_NS, Pace, Then, View};
 use crate::cores::{self, MAX_CORES, Padded};
 use crate::domain::{self, Domain, Tid};
 use crate::lock::{Locked, LockedGuard};
-use crate::process::{Addr, Label, LabelOf, Process};
+use crate::process::{Label, LabelOf, Process};
 use crate::syscall::Errno;
 use crate::trap::TrapFrame;
 use crate::{clock, goals, irq, klog, mmu, nr, process, signal, simd, subsystem, syscall};
@@ -99,9 +99,10 @@ pub struct Wait {
     /// thread, so the kernel keeps polling for it instead of reporting a
     /// deadlock.
     pub host: bool,
-    /// Syscall number and original x0, for restarting and for reports.
+    /// Syscall number and the register its result overwrote
+    /// (`TrapFrame::syscall_clobbered`), for restarting and for reports.
     nr: usize,
-    x0: u64,
+    clobbered: u64,
     /// Order of blocking, so [`wake`] wakes the longest waiter first.
     seq: u64,
 }
@@ -592,8 +593,8 @@ pub(crate) fn spawn_main(frame: TrapFrame, process: usize, tid: u64) {
 }
 
 /// Creates a thread that starts with registers `frame` (typically a copy of
-/// the caller's, with x0 = 0 and a new sp), the caller's FP/SIMD
-/// registers, and `TPIDR_EL0` = `tls` (or the caller's). It belongs to the
+/// the caller's, with the result 0 and a new sp), the caller's FP/SIMD
+/// registers, and the thread pointer `tls` (or the caller's). It belongs to the
 /// caller's process and runs on any core, at once if one is idle.
 /// Returns its id, or `None` if there's no memory for it.
 pub fn spawn(frame: TrapFrame, tls: Option<u64>, clear_child_tid: u64) -> Option<u64> {
@@ -753,7 +754,7 @@ pub(crate) fn block(
     on_wake: OnWake,
     host: bool,
     nr: usize,
-    x0: u64,
+    clobbered: u64,
 ) {
     let mut sched = sched();
     let t = &mut *sched;
@@ -767,7 +768,7 @@ pub(crate) fn block(
         on_wake,
         host,
         nr,
-        x0,
+        clobbered,
         seq: t.seq,
     });
     t.core().reschedule = true;
@@ -870,7 +871,7 @@ pub fn requeue(from: u64, to: u64, max: usize) -> usize {
 }
 
 /// Makes a blocked thread runnable, by [`wake`] or because its deadline
-/// passed (then x0 holds what the handler returned already). The wake
+/// passed (then the registers hold what the handler returned already). The wake
 /// waits in its slot for the core that runs it (`woken`).
 fn resume(t: &mut Threads, i: usize, timed_out: bool) {
     let (s, r) = t.slots.both(i);
@@ -895,23 +896,23 @@ fn resume_slot(s: &mut Thread, regs: &Regs, timed_out: bool) {
         } else {
             "woken"
         };
-        let x0 = match w.on_wake {
+        let result = match w.on_wake {
             OnWake::Return(v) if !timed_out => v as i64,
-            _ => regs.frame.x[0] as i64,
+            _ => regs.frame.result() as i64,
         };
         let label = LabelOf(s.process);
         let tid = Tid(process::domain_of(s.process), s.tid);
         if w.on_wake == OnWake::Restart && !timed_out {
             klog!("{label}[{tid}] {name} {how}");
-        } else if (-4095..0).contains(&x0) {
-            let e = Errno(-x0 as u32);
+        } else if (-4095..0).contains(&result) {
+            let e = Errno(-result as u32);
             klog!(
                 "{label}[{tid}] {name} {how} = -{} ({})",
                 e.0,
                 syscall::errno_name(e)
             );
         } else {
-            klog!("{label}[{tid}] {name} {how} = {x0:#x}");
+            klog!("{label}[{tid}] {name} {how} = {result:#x}");
         }
     }
 }
@@ -977,10 +978,9 @@ pub(crate) fn end_process(process: usize) {
 /// syscall's result, or the syscall again.
 fn woken(frame: &mut TrapFrame, restart_deadline: &mut Option<Option<u64>>, w: Wait) {
     match w.on_wake {
-        OnWake::Return(v) => frame.x[0] = v,
+        OnWake::Return(v) => frame.set_result(v),
         OnWake::Restart => {
-            frame.x[0] = w.x0;
-            frame.pc -= 4; // back to the SVC
+            frame.restart_syscall(w.clobbered);
             *restart_deadline = Some(w.deadline);
         }
     }
@@ -1419,12 +1419,11 @@ fn deadlock() -> ! {
         let name = nr::name(w.nr).unwrap_or("?");
         process::switch_process(s.process);
         klog!(
-            "  {}thread {}: {name} waiting on {:#x}, at pc {}, lr(x30) {}",
+            "  {}thread {}: {name} waiting on {:#x}, at {}",
             Label,
             Tid(process::domain_of(s.process), s.tid),
             w.key,
-            Addr(r.frame.pc - 4),
-            Addr(r.frame.x[30])
+            r.frame.at_syscall()
         );
     }
     crate::exit(EXIT_DEADLOCK)

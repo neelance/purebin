@@ -77,13 +77,13 @@ handler! {
     }
 }
 
-/// A new thread's or child's registers: the caller's, with x0 = 0 (what
-/// `clone` returns there) and sp = `stack` (if not 0).
+/// A new thread's or child's registers: the caller's, with the result 0
+/// (what `clone` returns there) and the stack pointer `stack` (if not 0).
 pub(crate) fn child_frame(ctx: &Ctx<'_>, stack: u64) -> TrapFrame {
     let mut frame = *ctx.frame;
-    frame.x[0] = 0;
+    frame.set_result(0);
     if stack != 0 {
-        frame.sp = stack;
+        frame.set_sp(stack);
     }
     frame
 }

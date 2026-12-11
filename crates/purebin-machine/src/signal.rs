@@ -179,7 +179,7 @@ pub(crate) fn deliver(frame: &mut TrapFrame, sig: u32, blocked: u64) -> Option<u
     } else {
         None
     };
-    let sp = frame.sp;
+    let sp = frame.sp();
     if !crate::arch::signal::enter_handler(frame, sig, blocked, action.handler, restorer) {
         crate::klog!(
             "{}signal {sig}: no room on the stack at {:#x} for its frame; ending the process",

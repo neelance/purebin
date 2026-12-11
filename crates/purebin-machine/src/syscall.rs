@@ -9,7 +9,7 @@ use core::{any, mem, ptr, slice};
 use crate::args::Plain;
 use crate::process::Addr;
 use crate::thread::OnWake;
-use crate::trap::{Line, TrapFrame};
+use crate::trap::{At, Line, TrapFrame};
 use crate::{
     Process, Program, cores, domain, klog, mmu, nr, process, ready, subsystem, thread, trap,
 };
@@ -113,20 +113,12 @@ impl Ctx<'_> {
         if let Err(e) = kernel_lock() {
             return e;
         }
-        let args = [
-            self.frame.x[0],
-            self.frame.x[1],
-            self.frame.x[2],
-            self.frame.x[3],
-            self.frame.x[4],
-            self.frame.x[5],
-        ];
+        let args = self.frame.syscall_args();
         klog!(
-            "{}UNSUPPORTED: {} at pc {}, lr(x30) {}",
+            "{}UNSUPPORTED: {} at {}",
             process::Label,
             describe(self.nr, &args).as_str(),
-            Addr(self.frame.pc - 4),
-            Addr(self.frame.x[30])
+            self.frame.at_syscall()
         );
         klog!("  {what}. Write a custom handler if the program needs this.");
         let caller = process::current_process();
@@ -268,7 +260,7 @@ impl Ctx<'_> {
     /// Err(Errno::ETIMEDOUT) // what the program sees if the deadline passes first
     /// ```
     pub fn block(&mut self, key: u64, deadline: Option<u64>, on_wake: OnWake) {
-        thread::block(key, deadline, on_wake, false, self.nr, self.frame.x[0]);
+        thread::block(key, deadline, on_wake, false, self.nr, self.frame.syscall_clobbered());
     }
 
     /// Like [`block`](Self::block), for a wait only the host can end (data
@@ -276,7 +268,7 @@ impl Ctx<'_> {
     /// like this, the kernel keeps polling devices instead of reporting a
     /// deadlock.
     pub fn block_for_host(&mut self, key: u64, deadline: Option<u64>, on_wake: OnWake) {
-        thread::block(key, deadline, on_wake, true, self.nr, self.frame.x[0]);
+        thread::block(key, deadline, on_wake, true, self.nr, self.frame.syscall_clobbered());
     }
 
     /// Lets other runnable threads run before the caller continues.
@@ -345,11 +337,9 @@ const LOCAL: &[&str] = {
 };
 
 pub(crate) fn dispatch(frame: &mut TrapFrame) {
-    let nr = frame.x[8] as usize;
-    let args = [
-        frame.x[0], frame.x[1], frame.x[2], frame.x[3], frame.x[4], frame.x[5],
-    ];
-    let pc = frame.pc - 4; // ELR points after the SVC
+    let nr = frame.syscall_nr();
+    let args = frame.syscall_args();
+    let pc = frame.syscall_pc();
     // The program's state is borrowed briefly, never across the handler,
     // which may use it too.
     let p = process::current_process();
@@ -393,13 +383,13 @@ pub(crate) fn dispatch(frame: &mut TrapFrame) {
             );
             Err(Errno::ENOSYS)
         }
-        None => stop(nr, call.as_ref().unwrap(), pc, frame.x[30]),
+        None => stop(nr, call.as_ref().unwrap(), frame.at_syscall()),
     };
 
-    frame.x[0] = match result {
+    frame.set_result(match result {
         Ok(v) => v,
         Err(e) => (-(e.0 as i64)) as u64,
-    };
+    });
     let blocked = thread::syscall_done(frame);
     if let Err(e) = result
         && handler.is_some()
@@ -596,13 +586,13 @@ fn print_program_summary(program: &'static Program) {
     }
 }
 
-fn stop(nr: usize, call: &Line, pc: u64, lr: u64) -> ! {
+fn stop(nr: usize, call: &Line, at: At) -> ! {
     klog!(
         "{}STOP: unimplemented syscall {}",
         process::Label,
         call.as_str()
     );
-    klog!("  at pc {}, lr(x30) {}", Addr(pc), Addr(lr));
+    klog!("  at {at}");
     match nr::name(nr) {
         Some(name) => {
             let mut any = false;
