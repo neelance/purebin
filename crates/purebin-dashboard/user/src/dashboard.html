@@ -85,11 +85,9 @@ const says = (status) => status.replace(/^exited \((\d+)\)/, 'exited $1').replac
 // output to unfold, and a link to the paths it read.
 function tool(r, now) {
   const k = kind(r.status);
-  const hits = Number(r.note.match(/^(\d+) cache hits/)?.[1] ?? 0);
   const cancels = Number(r.note.match(/(\d+) cancelled/)?.[1] ?? 0);
   const facts = [];
   if (r.executions) facts.push(`<span>${plural(r.executions, 'execution', 'executions')}</span>`);
-  if (hits) facts.push(`<span>${plural(hits, 'cache hit', 'cache hits')}</span>`);
   if (cancels) facts.push(`<span>${cancels} cancelled</span>`);
   if (r.cause) {
     facts.push(`<span><span class="path">${esc(r.cause.path)}</span> changed ${Math.round((now - r.cause.at_ms) / 1000)} s ago</span>`);

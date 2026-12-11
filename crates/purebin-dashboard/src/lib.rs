@@ -126,7 +126,7 @@ impl Dashboard {
     }
 
     /// Shows `run` (a tool's run, such as npm's install or a server): its
-    /// executions and cache hits, what made it run again, what its last
+    /// executions, what made it run again, what its last
     /// execution read so far, and its terminal output, also one the cache
     /// had.
     pub fn run(&self, run: &'static Run) -> &Self {
@@ -252,7 +252,7 @@ impl Dashboard {
             label: r.label(),
             status,
             executions: r.executions(),
-            note: format!("{} cache hits, {} cancelled", r.hits(), r.cancels()),
+            note: format!("{} cancelled", r.cancels()),
             cause: run.cause.map(|(path, at_ms)| Cause {
                 path: text(&path),
                 at_ms,
@@ -315,7 +315,7 @@ struct RunView {
     /// followed by `, from the cache` for a restored execution.
     status: String,
     executions: u32,
-    /// Cache hits and cancelled executions.
+    /// Cancelled executions.
     note: String,
     /// What made the last execution start: the path whose change
     /// cancelled the one before.
