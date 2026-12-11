@@ -25,7 +25,10 @@ fn setup(k: &mut Kernel) {
     })
     .files(
         "/bin",
-        Tree::empty().file("/stuck", purebin_machine::include_aligned!("../bin/stuck")),
+        Tree::empty().file(
+            "/stuck",
+            purebin_machine::include_aligned!("../../stuck/bin/stuck"),
+        ),
     );
     let src = Source::new();
     src.file("/input.txt", b"one\n");

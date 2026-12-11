@@ -35,7 +35,10 @@ fn setup(k: &mut Kernel) {
     })
     .files(
         "/bin",
-        Tree::empty().file("/hello", purebin_machine::include_aligned!("../bin/hello")),
+        Tree::empty().file(
+            "/hello",
+            purebin_machine::include_aligned!("../../hello-asm/bin/hello"),
+        ),
     );
     let mut code: &'static dyn ExitCode = hello.run(&[], &[]);
     for i in 0..DEPTH {

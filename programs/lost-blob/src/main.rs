@@ -48,7 +48,10 @@ fn setup(k: &mut Kernel) {
     let make = make.run(&[], &[input.into()]);
     let sum = Tool::new(k, "/in/bin/sum", &["/in", "/in/src"], c_syscalls).files(
         "/in/bin",
-        Tree::empty().file("/sum", purebin_machine::include_aligned!("../bin/sum")),
+        Tree::empty().file(
+            "/sum",
+            purebin_machine::include_aligned!("../../cache-trees/bin/sum"),
+        ),
     );
     let sum = sum.run(&[], &[make.output().at("/out").into(), input.into()]);
     // The large file's blob is named by its bytes' SHA-256.

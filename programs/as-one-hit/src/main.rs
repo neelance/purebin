@@ -36,12 +36,18 @@ fn setup(k: &mut Kernel) {
     ]);
     let make = Tool::new(k, "/bin/make", &["/src"], c_syscalls).files(
         "/bin",
-        Tree::empty().file("/make", purebin_machine::include_aligned!("../bin/make")),
+        Tree::empty().file(
+            "/make",
+            purebin_machine::include_aligned!("../../lost-blob/bin/make"),
+        ),
     );
     let make = make.run(&[], &[input.into()]);
     let sum = Tool::new(k, "/in/bin/sum", &["/in", "/in/src"], c_syscalls).files(
         "/in/bin",
-        Tree::empty().file("/sum", purebin_machine::include_aligned!("../bin/sum")),
+        Tree::empty().file(
+            "/sum",
+            purebin_machine::include_aligned!("../../cache-trees/bin/sum"),
+        ),
     );
     let out = fs::cache_as_one(make.output().at("/out"));
     let sum = sum.run(&[], &[out.into(), input.into()]);

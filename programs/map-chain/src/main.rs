@@ -65,7 +65,10 @@ fn setup(k: &mut Kernel) {
     })
     .files(
         "/bin",
-        Tree::empty().file("/gen", purebin_machine::include_aligned!("../bin/gen")),
+        Tree::empty().file(
+            "/gen",
+            purebin_machine::include_aligned!("../../codegen/bin/gen"),
+        ),
     );
     // "size" (`user/size.rs`), with gen's output at `/`.
     let size = Tool::new(k, "/bin/size", &["/"], c_syscalls).files(

@@ -17,7 +17,7 @@ use purebin_timeline::Timeline;
 
 purebin_machine::entry!(setup);
 
-const COPY: &[u8] = purebin_machine::include_aligned!("../bin/copy");
+const COPY: &[u8] = purebin_machine::include_aligned!("../../cache-hits/bin/copy");
 
 fn setup(k: &mut Kernel) {
     let v0 = Tree::empty()

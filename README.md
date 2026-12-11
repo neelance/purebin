@@ -320,8 +320,8 @@ Prefer the smallest behavior that keeps *this* program correct:
 - Binaries aren't committed: xtask builds `bin/` from `user/` whenever
   the source changed. They're embedded with
   `purebin_machine::include_aligned!("../bin/x")`; large is fine, since
-  pages are mapped in place and copied on write. A link in `bin/` to
-  another program's binary is committed (`git add -f`: `bin/` is ignored).
+  pages are mapped in place and copied on write. Another program's
+  binary is embedded by its path (`"../../codegen/bin/gen"`).
 - Every directory under `programs/` must be a crate (`programs/.cargo` is
   excluded): a stray folder there, even one staged before `xtask new`,
   breaks all cargo commands.

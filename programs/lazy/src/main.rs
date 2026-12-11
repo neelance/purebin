@@ -46,7 +46,10 @@ fn setup(k: &mut Kernel) {
     })
     .files(
         "/bin",
-        Tree::empty().file("/gen", purebin_machine::include_aligned!("../bin/gen")),
+        Tree::empty().file(
+            "/gen",
+            purebin_machine::include_aligned!("../../codegen/bin/gen"),
+        ),
     );
     let _step = Map::new("gen", input, move |tree, g| {
         for path in purebin_map::files(tree)

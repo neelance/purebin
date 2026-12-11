@@ -15,9 +15,9 @@
 //! ones build side by side. So everything a binary is built from is under
 //! `user/`, a page it embeds too: a file elsewhere wouldn't rebuild it.
 //!
-//! Links in `bin/` to another program's binary (`programs/lazy/bin/gen` to
-//! codegen's) are in the repository. Every out-of-date `user/` is built
-//! before any kernel, so what they point at is there.
+//! A harness may embed another program's binary by its path
+//! (`include_aligned!("../../codegen/bin/gen")`): every out-of-date
+//! `user/` is built before any kernel, so it is there.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

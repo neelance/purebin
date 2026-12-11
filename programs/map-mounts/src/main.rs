@@ -60,7 +60,10 @@ fn setup(k: &mut Kernel) {
     })
     .files(
         "/bin",
-        Tree::empty().file("/gen", purebin_machine::include_aligned!("../bin/gen")),
+        Tree::empty().file(
+            "/gen",
+            purebin_machine::include_aligned!("../../codegen/bin/gen"),
+        ),
     );
     // The config is an input of every run besides the map's own, at
     // /config.

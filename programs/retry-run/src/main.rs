@@ -52,7 +52,7 @@ fn setup(k: &mut Kernel) {
         "/bin",
         Tree::empty().file(
             "/writer",
-            purebin_machine::include_aligned!("../bin/writer"),
+            purebin_machine::include_aligned!("../../aborted-child/bin/writer"),
         ),
     );
     tool.root(Tree::empty().dir("/tmp"))
