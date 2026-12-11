@@ -11,6 +11,9 @@
 //!                                             (up to 8 boots at once)
 //! ```
 //!
+//! Each takes `--arch=aarch64|x86_64`, the architecture to build and boot
+//! for; the default is the host's (`arch.rs`).
+//!
 //! QEMU runs the kernel with the host's hypervisor where there is one
 //! (HVF on macOS on Apple Silicon, KVM on arm64 Linux), else it emulates
 //! the CPU. `--emulate`
@@ -42,7 +45,8 @@
 //! kernel's.
 //!
 //! `test` compares the UART output with `expected.txt`, the exit code with
-//! `expected_exit` (default 0), and each file under `expected_files/` with
+//! `expected_exit` (default 0; `expected.<arch>.txt` and
+//! `expected_exit.<arch>` instead where they are), and each file under `expected_files/` with
 //! the file the kernel exported at that path (`files.export`). `run`,
 //! `trace` and `test` save exported files under
 //! `target/purebin-files/<name>/`. It also checks every kernel's code for
@@ -70,6 +74,7 @@
 //! - `kernel_arg!`: the names `name=value` arguments may use, given in
 //!   fw_cfg ([`kernel_arg_names`]).
 
+mod arch;
 mod host_tree;
 mod kernel_stream;
 mod qmp;
@@ -91,9 +96,9 @@ use std::sync::{Mutex, mpsc};
 use std::time::{Duration, Instant, SystemTime};
 use std::{env, fs, io, process, str, thread, time};
 
+use arch::{Arch, arch};
 use kernel_stream::Event;
 
-const TARGET: &str = "aarch64-unknown-none-softfloat";
 const TEST_TIMEOUT: Duration = Duration::from_secs(60);
 /// For kernels that may reach the internet (`purebin_net::outbound!`),
 /// since a download on the first run (e.g. Node, 60 MB) takes a while.
@@ -104,13 +109,26 @@ fn main() -> ExitCode {
     // An unknown flag (a typo like `--acel`) would otherwise be ignored.
     if let Some(bad) = args
         .iter()
-        .find(|a| a.starts_with("--") && !FLAGS.contains(&a.as_str()) && !a.starts_with("--only="))
+        .find(|a| {
+            a.starts_with("--")
+                && !FLAGS.contains(&a.as_str())
+                && !a.starts_with("--only=")
+                && !a.starts_with("--arch=")
+        })
     {
         eprintln!(
-            "unknown option `{bad}` (known: {}, --only=... for trace)",
+            "unknown option `{bad}` (known: {}, --arch=..., --only=... for trace)",
             FLAGS.join(", ")
         );
         return ExitCode::from(2);
+    }
+    if let Some(name) = args.iter().find_map(|a| a.strip_prefix("--arch=")) {
+        let Some(a) = Arch::parse(name) else {
+            let known: Vec<&str> = Arch::ALL.iter().map(|a| a.name()).collect();
+            eprintln!("--arch={name}: no such architecture (known: {})", known.join(", "));
+            return ExitCode::from(2);
+        };
+        arch::choose(a);
     }
     let has = |flag: &str| args.iter().any(|a| a == flag);
     if has("--accel") && has("--emulate") {
@@ -136,7 +154,10 @@ fn main() -> ExitCode {
     stop::install();
     let accel = if has("--emulate") { None } else { hypervisor() };
     if has("--accel") && accel.is_none() {
-        eprintln!("--accel: this host has no hypervisor QEMU can use (HVF, KVM)");
+        eprintln!(
+            "--accel: this host has no hypervisor QEMU can use (HVF, KVM) for {} kernels",
+            arch().name()
+        );
         return ExitCode::from(2);
     }
     let opts = Options {
@@ -155,7 +176,7 @@ fn main() -> ExitCode {
         ["trace", name] => run(name, true, &opts),
         ["test", names @ ..] => test(names, &opts),
         _ => {
-            let flags = "[--release] [--accel|--emulate] [--fp-save-always]";
+            let flags = "[--arch=aarch64|x86_64] [--release] [--accel|--emulate] [--fp-save-always]";
             eprintln!(
                 "usage: cargo xtask new <program> <source.rs>\n       \
                  cargo xtask run <program|path> [name=value...] {flags}\n       \
@@ -170,7 +191,8 @@ fn main() -> ExitCode {
 }
 
 /// The flags that choose how to build and run a kernel, never what it does
-/// (the `purebin-machine` crate docs, "Code, not configuration"). `trace` also takes `--only=`.
+/// (the `purebin-machine` crate docs, "Code, not configuration"). All take
+/// `--arch=` too (`arch.rs`); `trace` also takes `--only=`.
 const FLAGS: [&str; 4] = ["--release", "--accel", "--emulate", "--fp-save-always"];
 
 /// The command line's choices: [`FLAGS`] and kernel arguments.
@@ -261,12 +283,13 @@ impl Program {
 /// Builds a program kernel and returns the path to its ELF.
 fn build(program: &Program, trace: bool, opts: &Options) -> Result<PathBuf, String> {
     let name = &program.name;
+    user_bins::check_embedded(&program.dir.join("src"))?;
     let mut cmd = Command::new(env::var("CARGO").unwrap_or("cargo".into()));
     // From purebin's root, whatever the workspace, for its
     // `.cargo/config.toml` (the software SHA-256) and
     // toolchain.
     cmd.current_dir(root())
-        .args(["build", "--quiet", "--package", name, "--target", TARGET]);
+        .args(["build", "--quiet", "--package", name, "--target", arch().kernel_target()]);
     if let Some(manifest) = &program.manifest {
         cmd.arg("--manifest-path")
             .arg(manifest)
@@ -298,7 +321,7 @@ fn kernel_path(program: &Program, opts: &Options) -> PathBuf {
     let profile = if opts.release { "release" } else { "debug" };
     root()
         .join("target")
-        .join(TARGET)
+        .join(arch().kernel_target())
         .join(profile)
         .join(&program.name)
 }
@@ -308,17 +331,20 @@ fn host_cores() -> usize {
     thread::available_parallelism().map_or(1, |n| n.get())
 }
 
-/// The host's hypervisor, as QEMU's `-accel` names it: HVF on macOS on
-/// Apple Silicon with the Hypervisor framework available (`sysctl
-/// kern.hv_support`), KVM on arm64 Linux where `/dev/kvm` opens.
+/// The host's hypervisor, as QEMU's `-accel` names it, for kernels of the
+/// host's architecture: HVF on macOS on Apple Silicon with the Hypervisor
+/// framework available (`sysctl kern.hv_support`), KVM on Linux where
+/// `/dev/kvm` opens.
 fn hypervisor() -> Option<&'static str> {
-    if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+    if arch() != Arch::host() {
+        None
+    } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
         Command::new("sysctl")
             .args(["-n", "kern.hv_support"])
             .output()
             .is_ok_and(|o| o.stdout.trim_ascii() == b"1")
             .then_some("hvf")
-    } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+    } else if cfg!(target_os = "linux") {
         OpenOptions::new()
             .read(true)
             .write(true)
@@ -872,9 +898,7 @@ fn run(arg: &str, trace: bool, opts: &Options) -> ExitCode {
     {
         host_tree::begin(shares, &root().join("target").join("purebin-cache"));
     }
-    if let Err(e) = user_bins::build_all() {
-        return fail(&e);
-    }
+    user_bins::build_all();
     let kernel =
         match build(&program, trace, opts).and_then(|k| Records::read(&k, program.source_root())) {
             Ok(k) => k,
@@ -1364,7 +1388,7 @@ fn test(names: &[&str], opts: &Options) -> ExitCode {
         let mut all: Vec<String> = fs::read_dir(root().join("programs"))
             .unwrap()
             .filter_map(|e| e.ok())
-            .filter(|e| e.path().join("expected.txt").exists())
+            .filter(|e| expectation(&e.path(), "expected.txt").exists())
             .map(|e| e.file_name().to_string_lossy().into_owned())
             .collect();
         all.sort();
@@ -1374,10 +1398,7 @@ fn test(names: &[&str], opts: &Options) -> ExitCode {
     };
 
     // The programs' binaries (not in the repository) from their source.
-    if let Err(e) = user_bins::build_all() {
-        println!("FAIL {e}");
-        return ExitCode::FAILURE;
-    }
+    user_bins::build_all();
 
     // The ready-made handler list (`purebin_machine::ready`) names real handlers.
     let checked = Command::new(env::var("CARGO").unwrap_or("cargo".into()))
@@ -1388,7 +1409,7 @@ fn test(names: &[&str], opts: &Options) -> ExitCode {
             "--package",
             "purebin-all",
             "--target",
-            TARGET,
+            arch().kernel_target(),
         ])
         .status()
         .is_ok_and(|s| s.success());
@@ -1481,17 +1502,34 @@ fn test(names: &[&str], opts: &Options) -> ExitCode {
     }
 }
 
+/// A program's expectation file `name` (`expected.txt`, `expected_exit`)
+/// for the chosen architecture: `expected.<arch>.txt` or
+/// `expected_exit.<arch>` if there is one (output that differs by
+/// architecture), else `name`.
+fn expectation(dir: &Path, name: &str) -> PathBuf {
+    let arch = arch().name();
+    let own = match name.split_once('.') {
+        Some((stem, ext)) => format!("{stem}.{arch}.{ext}"),
+        None => format!("{name}.{arch}"),
+    };
+    let own = dir.join(own);
+    if own.exists() { own } else { dir.join(name) }
+}
+
 /// The most tests that boot at once, and no more than the host's CPUs.
 const TEST_JOBS: usize = 8;
 
 fn test_one(name: &str, kernel: &Path, opts: &Options) -> Result<(), String> {
     let dir = root().join("programs").join(name);
-    let expected = fs::read(dir.join("expected.txt")).map_err(|e| format!("expected.txt: {e}"))?;
-    let expected_exit: i32 = match fs::read_to_string(dir.join("expected_exit")) {
+    let expected_txt = expectation(&dir, "expected.txt");
+    let expected =
+        fs::read(&expected_txt).map_err(|e| format!("{}: {e}", relative(&expected_txt)))?;
+    let expected_exit_file = expectation(&dir, "expected_exit");
+    let expected_exit: i32 = match fs::read_to_string(&expected_exit_file) {
         Ok(s) => s
             .trim()
             .parse()
-            .map_err(|e| format!("expected_exit: {e}"))?,
+            .map_err(|e| format!("{}: {e}", relative(&expected_exit_file)))?,
         Err(_) => 0,
     };
 
@@ -1683,10 +1721,8 @@ fn new(name: &str, source: &Path) -> ExitCode {
     if let Err(e) = made {
         return fail(&e.to_string());
     }
-    if let Err(e) = user_bins::build_all() {
-        return fail(&e);
-    }
-    let binary = dir.join("bin").join(&bin_name);
+    user_bins::build_all();
+    let binary = dir.join("bin").join(format!("{bin_name}.{}", arch().name()));
     if !binary.exists() {
         return fail(&format!("{}: not built", binary.display()));
     }

@@ -231,8 +231,8 @@ pub struct Downloads {
 
 /// The fetcher: nixpkgs' curl 8.23.0 for aarch64-linux (Hydra build
 /// 352361178), and the CA bundle it uses (nixpkgs' cacert 3.131.1).
-pub const CURL: &str = "/nix/store/ff0l1whvka07jcyc7sdgjlcp9q0nza10-curl-8.23.0-bin";
-pub const CACERT: &str = "/nix/store/j21c6l74ch4fdzpl25lsywm0wy95s9gr-nss-cacert-3.131.1";
+pub const CURL: &str = crate::pin!(aarch64: "/nix/store/ff0l1whvka07jcyc7sdgjlcp9q0nza10-curl-8.23.0-bin");
+pub const CACERT: &str = crate::pin!(aarch64: "/nix/store/j21c6l74ch4fdzpl25lsywm0wy95s9gr-nss-cacert-3.131.1");
 
 impl Downloads {
     /// Downloads with files in `cache`, fetched over `net` by a program

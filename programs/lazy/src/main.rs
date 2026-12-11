@@ -18,7 +18,7 @@ use purebin_run::{Tool, graph};
 
 purebin_machine::entry!(setup);
 
-const HELLO: &str = "/nix/store/hwrycgha80xa6n743pfqa3s1wn4bakx7-hello-2.12.3";
+const HELLO: &str = purebin_fetch::pin!(aarch64: "/nix/store/hwrycgha80xa6n743pfqa3s1wn4bakx7-hello-2.12.3");
 
 fn setup(k: &mut Kernel) {
     // The goal: two runs of the tool "say" whose exit codes make the

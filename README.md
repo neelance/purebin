@@ -120,6 +120,9 @@ resolve"). Check, in order:
 cargo xtask test <name>          # or every program: cargo xtask test
 ```
 
+Output that differs by architecture goes in `expected.<arch>.txt`
+(`expected_exit.<arch>`), which overrides `expected.txt` there.
+
 `expected_files/` holds files the program must write (exported with
 `files.export`), `expected_absent` symbol prefixes the kernel must not
 contain (a kernel doesn't carry subsystems it doesn't create:
@@ -158,7 +161,7 @@ stopped behind a failure, 128 + signal for a crash) are explained on
 A crash prints the decoded fault ("data abort (write), translation fault at
 level 2"), the fault address, pc (with function name), sp and all
 registers. To see the instructions: `llvm-objdump -d --start-address=<pc>
-bin/<file>` (in `$(rustc --print sysroot)/lib/rustlib/<host>/bin/`).
+bin/<file>.<arch>` (in `$(rustc --print sysroot)/lib/rustlib/<host>/bin/`).
 
 ## Commands
 
@@ -182,6 +185,10 @@ bin/<file>` (in `$(rustc --print sysroot)/lib/rustlib/<host>/bin/`).
   a second check), `--accel` insists on the hypervisor;
   `--release` builds with the release profile (the default is debug);
   `--fp-save-always` is a diagnostic build (the `simd` module docs).
+- `--arch=aarch64|x86_64` builds the kernel and its programs' binaries
+  for that architecture; the default is the host's, and `test` without
+  it covers only that one. `purebin-machine` has only AArch64's `arch`
+  module so far: an x86_64 kernel stops at that compile error.
 
 ## The setup function
 
@@ -322,14 +329,18 @@ Prefer the smallest behavior that keeps *this* program correct:
   but the source).
 - Existing programs: from the Nix store, a pinned store path and its
   closure (`purebin_fetch::nix`: `programs/nix-hello`, `programs/sqlite3`,
-  `programs/esbuild`). A dynamically linked one runs as on Linux: the
+  `programs/esbuild`), one per system the kernel is built for
+  (`purebin_fetch::pin!(aarch64: "...", x86_64: "...")`). A dynamically linked one runs as on Linux: the
   kernel loads it and the loader it names, which maps the libraries, all
   files (`purebin_posix::fs::glibc`).
 - Binaries aren't committed: xtask builds `bin/` from `user/` whenever
-  the source changed. They're embedded with
-  `purebin_machine::include_aligned!("../bin/x")`; large is fine, since
-  pages are mapped in place and copied on write. Another program's
-  binary is embedded by its path (`"../../codegen/bin/gen"`).
+  the source changed, one binary per architecture (`bin/x.aarch64`).
+  They're embedded with `purebin_machine::include_aligned!("../bin/x")`,
+  which takes the kernel's architecture's; large is fine, since pages
+  are mapped in place and copied on write. Another program's binary is
+  embedded by its path (`"../../codegen/bin/gen"`). A kernel whose
+  program has no binary for the architecture (source for one
+  architecture only) fails with the build's error.
 - Every directory under `programs/` must be a crate (`programs/.cargo` is
   excluded): a stray folder there, even one staged before `xtask new`,
   breaks all cargo commands.

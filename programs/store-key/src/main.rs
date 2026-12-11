@@ -21,8 +21,8 @@ use purebin_run::{Tool, graph};
 purebin_machine::entry!(setup);
 
 /// npm of Node 26 and of Node 24 (`purebin_node`'s pins).
-const NPM_26: &str = "/nix/store/qpn3y9jwcdjz6mvvha52nz7z0927q6gi-nodejs-slim-26.13.1-npm";
-const NPM_24: &str = "/nix/store/mzmsjj454wk6pgc9slwdz9hqxjmavbcq-nodejs-slim-24.22.2-npm";
+const NPM_26: &str = purebin_fetch::pin!(aarch64: "/nix/store/qpn3y9jwcdjz6mvvha52nz7z0927q6gi-nodejs-slim-26.13.1-npm");
+const NPM_24: &str = purebin_fetch::pin!(aarch64: "/nix/store/mzmsjj454wk6pgc9slwdz9hqxjmavbcq-nodejs-slim-24.22.2-npm");
 
 fn setup(k: &mut Kernel) {
     let net = Net::new();

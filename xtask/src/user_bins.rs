@@ -1,19 +1,28 @@
 //! The binaries programs run, built from their source, since they aren't
-//! in the repository. Each program (`programs/<name>/`) or crate
-//! (`crates/<name>/`) with a build script, `user/build.sh`, gets its `bin/`
-//! from it. Without one, xtask builds a Rust project (`user/Cargo.toml`,
-//! `build_rust`), or else makes each Rust file `user/<name>.rs` into
-//! `bin/<name>` (`build_files`): a static AArch64 Linux binary (musl),
-//! with `rustc --target aarch64-unknown-linux-musl -C opt-level=2`, debug
-//! info stripped (symbols kept, for reports). Such a file is a program of
-//! its own, `no_std`, calling musl's libc: see `build_files` for how
-//! they're written.
+//! in the repository, for the chosen architecture (`arch.rs`): a binary
+//! `<name>` is `bin/<name>.<arch>`, which `include_aligned!("../bin/<name>")`
+//! embeds. Each program (`programs/<name>/`) or crate (`crates/<name>/`)
+//! with a build script, `user/build.sh`, gets its `bin/` from it (with
+//! `PUREBIN_ARCH` and `PUREBIN_TARGET`, the musl target, in its
+//! environment). Without one, xtask builds a Rust project
+//! (`user/Cargo.toml`, `build_rust`), or else makes each Rust file
+//! `user/<name>.rs` into `bin/<name>.<arch>` (`build_files`): a static
+//! Linux binary (musl), with `rustc --target <arch>-unknown-linux-musl -C
+//! opt-level=2`, debug info stripped (symbols kept, for reports). Such a
+//! file is a program of its own, `no_std`, calling musl's libc: see
+//! `build_files` for how they're written.
 //!
-//! A stamp, `bin/.built`, holds a hash of the files under `user/` (but
-//! `target/`) the last build was made from. A build runs again when they
-//! changed, or when the stamp is missing (a fresh checkout). Out-of-date
-//! ones build side by side. So everything a binary is built from is under
-//! `user/`, a page it embeds too: a file elsewhere wouldn't rebuild it.
+//! A stamp per architecture, `bin/.built.<arch>`, holds a hash of the
+//! files under `user/` (but `target/`) the last build was made from. A
+//! build runs again when they changed, or when the stamp is missing (a
+//! fresh checkout). Out-of-date ones build side by side. So everything a
+//! binary is built from is under `user/`, a page it embeds too: a file
+//! elsewhere wouldn't rebuild it. A build that failed (source that's for
+//! one architecture only, a Rust target not installed) stamps
+//! `bin/.failed.<arch>` with the hash, the toolchain's targets and its
+//! error instead: it isn't tried again until one of those changes, and a
+//! kernel that embeds one of its binaries fails with that error
+//! ([`check_embedded`]).
 //!
 //! A harness may embed another program's binary by its path
 //! (`include_aligned!("../../codegen/bin/gen")`): every out-of-date
@@ -24,14 +33,25 @@ use std::process::Command;
 use std::sync::Mutex;
 use std::{env, fs, thread};
 
-use crate::{hex, relative, root};
+use crate::{arch, hex, relative, root};
 
-/// The stamp: a hash of the sources the binaries in `bin/` were built from.
-const STAMP: &str = ".built";
+/// The stamp: a hash of the sources the binaries in `bin/` were built
+/// from, for the chosen architecture.
+fn stamp() -> String {
+    format!(".built.{}", arch().name())
+}
 
-/// Builds every `bin/` whose sources changed since it was built.
-pub(crate) fn build_all() -> Result<(), String> {
+/// The stamp of a failed build: the hash, a newline, the error.
+fn failed_stamp() -> String {
+    format!(".failed.{}", arch().name())
+}
+
+/// Builds every `bin/` whose sources changed since it was built, for the
+/// chosen architecture. A failure is recorded, not returned: it matters
+/// only to a kernel embedding one of its binaries ([`check_embedded`]).
+pub(crate) fn build_all() {
     let root = root();
+    let toolchain = toolchain();
     let mut stale = Vec::new();
     for parent in ["programs", "crates"] {
         let Ok(entries) = fs::read_dir(root.join(parent)) else {
@@ -47,29 +67,32 @@ pub(crate) fn build_all() -> Result<(), String> {
                 continue;
             }
             let hash = sources_hash(&dir.join("user"));
-            if fs::read_to_string(dir.join("bin").join(STAMP))
-                .ok()
-                .as_deref()
-                != Some(hash.as_str())
+            let bin = dir.join("bin");
+            let built = fs::read_to_string(bin.join(stamp())).ok();
+            let failed = fs::read_to_string(bin.join(failed_stamp())).ok();
+            let failed_with = format!("{hash} {toolchain}");
+            if built.as_deref() != Some(hash.as_str())
+                && failed.as_deref().and_then(|f| f.lines().next()) != Some(failed_with.as_str())
             {
                 stale.push((dir, hash));
             }
         }
     }
     if stale.is_empty() {
-        return Ok(());
+        return;
     }
     stale.sort();
     let names: Vec<String> = stale.iter().map(|(d, _)| relative(d)).collect();
     eprintln!(
-        "[xtask] building {} program binar{} from source: {}",
+        "[xtask] building {} program binar{} from source for {}: {}",
         stale.len(),
         if stale.len() == 1 { "y" } else { "ies" },
+        arch().name(),
         names.join(", ")
     );
     let threads = thread::available_parallelism().map_or(4, |n| n.get());
     let queue = Mutex::new(stale.into_iter());
-    let failures = Mutex::new(Vec::new());
+    let failed = Mutex::new(Vec::new());
     thread::scope(|s| {
         for _ in 0..threads {
             s.spawn(|| {
@@ -77,25 +100,83 @@ pub(crate) fn build_all() -> Result<(), String> {
                     let Some((dir, hash)) = queue.lock().unwrap().next() else {
                         return;
                     };
+                    let bin = dir.join("bin");
+                    let _ = fs::remove_file(bin.join(failed_stamp()));
+                    let _ = fs::remove_file(bin.join(stamp()));
                     if let Err(e) = build_one(&dir, &hash) {
-                        failures
-                            .lock()
-                            .unwrap()
-                            .push(format!("{}: {e}", relative(&dir)));
+                        let _ = fs::write(
+                            bin.join(failed_stamp()),
+                            format!("{hash} {toolchain}\n{e}"),
+                        );
+                        failed.lock().unwrap().push(relative(&dir));
                     }
                 }
             });
         }
     });
-    let failures = failures.into_inner().unwrap();
-    if failures.is_empty() {
-        Ok(())
-    } else {
-        Err(format!(
-            "building program binaries failed:\n{}",
-            failures.join("\n")
-        ))
+    let mut failed = failed.into_inner().unwrap();
+    if !failed.is_empty() {
+        failed.sort();
+        eprintln!(
+            "[xtask] {} of them failed for {} (a kernel embedding one of their binaries says why): {}",
+            failed.len(),
+            arch().name(),
+            failed.join(", ")
+        );
     }
+}
+
+/// Checks that each binary the harness at `src` (its `src/` directory)
+/// embeds (`include_aligned!("path")`, a literal) is there for the chosen
+/// architecture, `path.<arch>`. If not: an error naming it, with its
+/// `user/`'s build error if it failed.
+pub(crate) fn check_embedded(src: &Path) -> Result<(), String> {
+    const MACRO: &str = "include_aligned!(\"";
+    for rs in sources(src, "rs") {
+        let text = fs::read_to_string(&rs).unwrap_or_default();
+        for part in text.split(MACRO).skip(1) {
+            let Some(path) = part.split('"').next() else {
+                continue;
+            };
+            let file = normalize(&src.join(format!("{path}.{}", arch().name())));
+            if file.is_file() {
+                continue;
+            }
+            // `<dir>/bin/<name>`: `<dir>/user/` builds it.
+            let dir = file.parent().and_then(Path::parent);
+            let failure = dir
+                .and_then(|d| fs::read_to_string(d.join("bin").join(failed_stamp())).ok())
+                .map(|f| f.split_once('\n').map_or(f.clone(), |(_, e)| e.to_string()));
+            let why = match failure {
+                Some(e) => format!(": building its user/ for {} failed:\n  {e}", arch().name()),
+                None => String::new(),
+            };
+            return Err(format!(
+                "{}: no binary `{path}` for {} (no file {}){why}",
+                relative(&rs),
+                arch().name(),
+                relative(&file),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// `path` without `.` and `..` components (a path from a harness's
+/// `include_aligned!`, relative to its `src/`).
+fn normalize(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for c in path.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// Runs `dir/user/build.sh`, or builds its Rust project or files, then
@@ -104,8 +185,13 @@ fn build_one(dir: &Path, hash: &str) -> Result<(), String> {
     let (bin, user) = (dir.join("bin"), dir.join("user"));
     fs::create_dir_all(&bin).map_err(|e| e.to_string())?;
     if user.join("build.sh").is_file() {
-        let out = own_cargo(Command::new("sh").arg(user.join("build.sh")))
-            .output()
+        let out = own_cargo(
+            Command::new("sh")
+                .arg(user.join("build.sh"))
+                .env("PUREBIN_ARCH", arch().name())
+                .env("PUREBIN_TARGET", arch().musl_target()),
+        )
+        .output()
             .map_err(|e| format!("could not run user/build.sh: {e}"))?;
         if !out.status.success() {
             return Err(format!(
@@ -119,7 +205,7 @@ fn build_one(dir: &Path, hash: &str) -> Result<(), String> {
     } else {
         build_files(dir)?;
     }
-    fs::write(bin.join(STAMP), hash).map_err(|e| e.to_string())
+    fs::write(bin.join(stamp()), hash).map_err(|e| e.to_string())
 }
 
 /// `cmd` with cargo working on its own project (`user/`, its own workspace
@@ -140,9 +226,9 @@ fn tail(output: &[u8]) -> String {
     lines[lines.len().saturating_sub(20)..].join("\n  ")
 }
 
-/// Builds a Rust `dir/user/`, its own workspace whose `.cargo/config.toml`
-/// picks the musl target, with `cargo build --release`. Each binary goes
-/// into `dir/bin/`, stripped with Rust's `llvm-objcopy`. A program's loses
+/// Builds a Rust `dir/user/`, its own workspace, with `cargo build
+/// --release` for the musl target, linked by Rust's lld. Each binary goes
+/// into `dir/bin/` (`<name>.<arch>`), stripped with Rust's `llvm-objcopy`. A program's loses
 /// its debug info, keeping symbols for reports. A crate's loses
 /// everything, since it's embedded in every kernel using the crate.
 fn build_rust(dir: &Path) -> Result<(), String> {
@@ -153,7 +239,16 @@ fn build_rust(dir: &Path) -> Result<(), String> {
                 "--release",
                 "--quiet",
                 "--message-format=json-render-diagnostics",
+                "--target",
+                arch().musl_target(),
             ])
+            .env(
+                format!(
+                    "CARGO_TARGET_{}_LINKER",
+                    arch().musl_target().to_uppercase().replace('-', "_")
+                ),
+                "rust-lld",
+            )
             .current_dir(dir.join("user")),
     )
     .output()
@@ -178,7 +273,11 @@ fn build_rust(dir: &Path) -> Result<(), String> {
         run(Command::new(&objcopy)
             .arg(strip)
             .arg(exe)
-            .arg(dir.join("bin").join(exe.file_name().unwrap_or_default())))?;
+            .arg(dir.join("bin").join(format!(
+                "{}.{}",
+                exe.file_name().unwrap_or_default().to_string_lossy(),
+                arch().name()
+            ))))?;
     }
     Ok(())
 }
@@ -198,8 +297,8 @@ fn sources(user: &Path, ext: &str) -> Vec<PathBuf> {
     files
 }
 
-/// Builds each `dir/user/<name>.rs` into `dir/bin/<name>`, a static
-/// musl binary, debug info stripped with Rust's `llvm-objcopy`.
+/// Builds each `dir/user/<name>.rs` into `dir/bin/<name>.<arch>`, a
+/// static musl binary, debug info stripped with Rust's `llvm-objcopy`.
 ///
 /// They're test programs, whose syscalls the kernels' tables and
 /// expectations are made for, so they call musl's functions as a C
@@ -213,12 +312,15 @@ fn sources(user: &Path, ext: &str) -> Vec<PathBuf> {
 fn build_files(dir: &Path) -> Result<(), String> {
     let objcopy = rust_tool("llvm-objcopy")?;
     for rs in sources(&dir.join("user"), "rs") {
-        let out = dir.join("bin").join(rs.file_stem().unwrap());
+        let out = dir.join("bin").join(format!(
+            "{}.{}",
+            rs.file_stem().unwrap().to_string_lossy(),
+            arch().name()
+        ));
         let name = rs.file_stem().unwrap().to_string_lossy().replace('-', "_");
         run(own_cargo(&mut Command::new("rustc"))
             .args([
                 "--edition=2024",
-                "--target=aarch64-unknown-linux-musl",
                 "-Clinker=rust-lld",
                 "-Copt-level=2",
                 "-Cpanic=abort",
@@ -229,12 +331,34 @@ fn build_files(dir: &Path) -> Result<(), String> {
                 "--crate-name",
             ])
             .arg(name)
+            .arg(format!("--target={}", arch().musl_target()))
             .arg("-o")
             .arg(&out)
             .arg(&rs))?;
         run(Command::new(&objcopy).arg("--strip-debug").arg(&out))?;
     }
     Ok(())
+}
+
+/// The Rust toolchain's installed targets (its sysroot's `lib/rustlib/`),
+/// part of a failed build's stamp: a target added since may make it
+/// build.
+fn toolchain() -> String {
+    let sysroot = Command::new("rustc")
+        .args(["--print", "sysroot"])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default();
+    let mut targets: Vec<String> = fs::read_dir(Path::new(&sysroot).join("lib/rustlib"))
+        .map(|d| {
+            d.flatten()
+                .filter(|e| e.path().is_dir())
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    targets.sort();
+    targets.join(",")
 }
 
 /// Rust's copy of an LLVM tool (`llvm-objcopy`), in its sysroot.

@@ -20,7 +20,7 @@ use purebin_run::Tool;
 purebin_machine::entry!(setup);
 
 /// From Hydra's `nixpkgs:unstable:hello.aarch64-linux` (build 352400439).
-const HELLO: &str = "/nix/store/hwrycgha80xa6n743pfqa3s1wn4bakx7-hello-2.12.3";
+const HELLO: &str = purebin_fetch::pin!(aarch64: "/nix/store/hwrycgha80xa6n743pfqa3s1wn4bakx7-hello-2.12.3");
 
 fn setup(k: &mut Kernel) {
     let net = Net::new();

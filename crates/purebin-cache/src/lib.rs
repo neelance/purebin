@@ -473,10 +473,18 @@ impl Cache {
             id.extend_from_slice(arg.as_bytes());
             id.push(0);
         }
-        // A labelled tool's records stand for any kernel: they're keyed by
-        // its label instead of the kernel image, and kept across tests.
+        // A labelled tool's records stand for any kernel of the same
+        // architecture: they're keyed by its label and the architecture
+        // (its programs' binaries) instead of the kernel image, and kept
+        // across tests.
         let identity = match run.identity {
-            Some(label) => [b"label\0", label.as_bytes()].concat(),
+            Some(label) => [
+                b"label\0",
+                purebin_machine::arch::PLATFORM.as_bytes(),
+                b"\0",
+                label.as_bytes(),
+            ]
+            .concat(),
             None => self.identity.clone(),
         };
         let l1 = hex(&sha256(&[&b"shapes\0"[..], &identity, b"\0", &id].concat())).into_bytes();

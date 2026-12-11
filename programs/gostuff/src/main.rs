@@ -29,14 +29,19 @@ purebin_machine::entry!(setup);
 
 /// nixpkgs' Go, from Hydra's `nixpkgs:unstable:go.aarch64-linux` (build
 /// 354496167).
-const GO: &str = "/nix/store/aaa80c8sj82cqbjr0k185w3d793fk97z-go-1.27.4";
+const GO: &str = purebin_fetch::pin!(aarch64: "/nix/store/aaa80c8sj82cqbjr0k185w3d793fk97z-go-1.27.4");
 
-/// Where the go command finds its tools, in Go's store path.
+/// Where the go command finds its tools, in Go's store path: Go's name
+/// for the architecture, which its builds target too (GOARCH's default).
+#[cfg(target_arch = "aarch64")]
 const TOOLS: &str = "share/go/pkg/tool/linux_arm64";
+#[cfg(target_arch = "x86_64")]
+const TOOLS: &str = "share/go/pkg/tool/linux_amd64";
 
 /// The go command's environment: no toolchain or module downloads, no cgo,
 /// and paths independent of where the source is. Its caches are in the
-/// scratch root, gone after the run.
+/// scratch root, gone after the run. The go binary is trimmed, so `GOROOT`
+/// is added: no GOROOT is built in.
 const ENV: &[&str] = &[
     "HOME=/tmp",
     "GOCACHE=/tmp/gocache",
@@ -47,8 +52,6 @@ const ENV: &[&str] = &[
     "CGO_ENABLED=0",
     "GOGC=25", // the compiler's heap within the VM's RAM
     "PATH=/usr/bin",
-    // The go binary is trimmed: no GOROOT is built in.
-    "GOROOT=/nix/store/aaa80c8sj82cqbjr0k185w3d793fk97z-go-1.27.4/share/go",
 ];
 
 fn setup(k: &mut Kernel) {
@@ -80,7 +83,9 @@ fn setup(k: &mut Kernel) {
     // Its records are keyed by this label, not by the kernel image, so a
     // build stands for later boots and other kernels. Its output is the
     // binary in /out; Go's build cache is in /tmp, which isn't output.
-    go_tool.env(ENV).root(scratch).identity("go build 3");
+    let goroot: &'static str = format!("GOROOT={GO}/share/go").leak();
+    let env: Vec<&'static str> = ENV.iter().copied().chain([goroot]).collect();
+    go_tool.env(env.leak()).root(scratch).identity("go build 3");
     procs.adopt(go_tool.program(), move |p, fds, files| {
         go_syscalls(p, fds, files, procs)
     }); // its vfork children, until they exec

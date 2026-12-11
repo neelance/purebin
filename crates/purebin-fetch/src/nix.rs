@@ -12,8 +12,9 @@
 //! ```
 //!
 //! **The pin** is the store path: its name holds a hash of how it was
-//! built. Which store path to use is found outside the kernel (`nix eval`,
-//! Hydra) and written in the harness.
+//! built, for one system. Which store path to use is found outside the
+//! kernel (`nix eval`, Hydra) and written in the harness, one per system
+//! the kernel is built for ([`pin!`](crate::pin)).
 //!
 //! **Fetching.** For each store path, its narinfo
 //! (`https://cache.nixos.org/<hash>.narinfo`) is checked by its signature
@@ -62,6 +63,36 @@ use purebin_machine::{Bytes, Subsystem, record, subsystem};
 use purebin_posix::fs::{Tree, TreeBuilder, Var};
 
 use crate::download::{Downloads, Fetch, Hash};
+
+/// A store path for the kernel's architecture, a `&'static str` usable in a
+/// `const`: `pin!(aarch64: "/nix/store/...-hello-2.12.3", x86_64:
+/// "/nix/store/...-hello-2.12.3")` is the first for `aarch64-linux`, the
+/// second for `x86_64-linux`. A kernel built for an architecture it names
+/// no path for doesn't compile, the error naming the system.
+#[macro_export]
+macro_rules! pin {
+    ($($arch:ident: $path:literal),+ $(,)?) => {{
+        #[cfg(target_arch = "aarch64")]
+        const PIN: &str = $crate::__pin_find!(aarch64; "aarch64-linux"; $($arch: $path),+);
+        #[cfg(target_arch = "x86_64")]
+        const PIN: &str = $crate::__pin_find!(x86_64; "x86_64-linux"; $($arch: $path),+);
+        PIN
+    }};
+}
+
+/// [`pin!`](crate::pin)'s search: the path for `$want`, else an error.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __pin_find {
+    ($want:ident; $system:literal;) => {
+        compile_error!(concat!("no store path for ", $system, " is pinned here (purebin_fetch::pin!)"))
+    };
+    (aarch64; $system:literal; aarch64: $path:literal $(, $($rest:tt)*)?) => { $path };
+    (x86_64; $system:literal; x86_64: $path:literal $(, $($rest:tt)*)?) => { $path };
+    ($want:ident; $system:literal; $other:ident: $path:literal $(, $($rest:tt)*)?) => {
+        $crate::__pin_find!($want; $system; $($($rest)*)?)
+    };
+}
 
 /// A store path a kernel needs in its cache before it boots (the
 /// fetcher's own closure, which it can't fetch): a record in

@@ -86,7 +86,7 @@ pub mod syscalls;
 
 /// The fetcher: nixpkgs' gitMinimal 2.56.0 for aarch64-linux (Hydra build
 /// 352370942).
-pub const GIT: &str = "/nix/store/lq3vw8dbnfxql6crlx2jfinppdpgz9j6-git-minimal-2.56.0";
+pub const GIT: &str = purebin_fetch::pin!(aarch64: "/nix/store/lq3vw8dbnfxql6crlx2jfinppdpgz9j6-git-minimal-2.56.0");
 use purebin_fetch::download::CACERT;
 
 /// A checkout's revision: a commit id, or a name resolved on the remote

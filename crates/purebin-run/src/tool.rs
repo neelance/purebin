@@ -312,7 +312,9 @@ impl Tool {
     /// a record stands for other kernels and later boots: the action cache
     /// keeps such records across `xtask test`s, and a build step happens
     /// once. The label stands for what read sets can't see: this tool's
-    /// syscall table and how the library's handlers behave for it. Change
+    /// syscall table and how the library's handlers behave for it. (The
+    /// architecture is in the key too: a kernel of another one has other
+    /// binaries and other syscall numbers.) Change
     /// it when those change in a way that matters. Inputs, the root and
     /// own files (the binary, if it's there) are in the read sets. At
     /// setup, before its runs.

@@ -18,7 +18,7 @@ use purebin_run::{Run, Tool};
 /// nixpkgs' sqlite (the shell's output), from Hydra's
 /// `nixpkgs:unstable:sqlite.aarch64-linux` (build 354663314). Its closure
 /// is glibc and zlib.
-const SQLITE: &str = "/nix/store/i6fk2nqxjy27jdsbz6k3z7h2wzmx4181-sqlite-3.54.0-bin";
+const SQLITE: &str = purebin_fetch::pin!(aarch64: "/nix/store/i6fk2nqxjy27jdsbz6k3z7h2wzmx4181-sqlite-3.54.0-bin");
 
 purebin_machine::entry!(setup);
 

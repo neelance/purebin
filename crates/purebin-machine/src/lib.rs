@@ -83,7 +83,7 @@
 //! purebin_machine::entry!(setup);
 //!
 //! fn setup(k: &mut Kernel) {
-//!     let p = k.process(include_bytes!("../bin/hello"), &["hello"]);
+//!     let p = k.process(purebin_machine::include_aligned!("../bin/hello"), &["hello"]);
 //!     purebin_machine::syscalls!(p, {
 //!         WRITE      => purebin_posix::console::write,
 //!         EXIT_GROUP => purebin_posix::process::exit,
@@ -201,8 +201,14 @@ pub fn exit(code: u32) -> ! {
     console::exit(code)
 }
 
-/// Like `include_bytes!`, but the bytes start on a page boundary (4 KiB).
-/// Use it for binaries and shared libraries: the ELF loader and `mmap` then
+/// A program's binary for the kernel's architecture: the file at `path`
+/// with the architecture's name appended (`../bin/hello.aarch64`,
+/// `../bin/hello.x86_64`), where xtask builds a program's `user/` for each
+/// (`bin/` isn't in the repository). A kernel built for an architecture
+/// its program has no binary for doesn't compile, and xtask says which
+/// file is missing before it tries.
+///
+/// The bytes start on a page boundary (4 KiB): the ELF loader and `mmap`
 /// map their pages in place (shared, copy-on-write) instead of copying
 /// them into RAM, so a big program isn't in memory twice.
 ///
@@ -211,10 +217,13 @@ pub fn exit(code: u32) -> ! {
 /// ```
 #[macro_export]
 macro_rules! include_aligned {
-    ($path:expr) => {{
+    ($path:literal) => {{
         #[repr(C, align(4096))]
         struct Aligned<T: ?Sized>(T);
-        static ALIGNED: &Aligned<[u8]> = &Aligned(*include_bytes!($path));
+        #[cfg(target_arch = "aarch64")]
+        static ALIGNED: &Aligned<[u8]> = &Aligned(*include_bytes!(concat!($path, ".aarch64")));
+        #[cfg(target_arch = "x86_64")]
+        static ALIGNED: &Aligned<[u8]> = &Aligned(*include_bytes!(concat!($path, ".x86_64")));
         &ALIGNED.0
     }};
 }

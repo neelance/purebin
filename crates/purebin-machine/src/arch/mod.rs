@@ -11,6 +11,9 @@
 //! The Linux ABI's differences (struct layouts, signal frames) are with
 //! what uses them: `signal`, and `purebin_posix`.
 
+#[cfg(not(target_arch = "aarch64"))]
+compile_error!("purebin's kernel isn't written for this architecture (arch/ has aarch64)");
+
 #[cfg(target_arch = "aarch64")]
 mod aarch64;
 #[cfg(target_arch = "aarch64")]

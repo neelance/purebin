@@ -34,7 +34,7 @@ pub(crate) struct Symbols {
 
 impl Symbols {
     /// Symbols of `kernel` (its ELF image) and of the binary in
-    /// `programs/<name>/bin/`, the first file there. Addresses the kernel
+    /// `programs/<name>/bin/`, the first there for the chosen architecture. Addresses the kernel
     /// reports as `(libc.so.6+0x1234)` are looked up in the file of that
     /// name anywhere under `programs/<name>/`.
     pub(crate) fn new(kernel: &[u8], program_dir: &Path) -> Symbols {
@@ -44,7 +44,11 @@ impl Symbols {
                 .ok()?
                 .filter_map(|e| e.ok())
                 .filter(|e| fs::metadata(e.path()).is_ok_and(|m| m.is_file())) // links too
-                .filter(|e| !e.file_name().to_string_lossy().starts_with('.')) // the build stamp
+                .filter(|e| {
+                    let name = e.file_name().to_string_lossy().into_owned();
+                    !name.starts_with('.') // the build stamps
+                        && name.ends_with(&format!(".{}", crate::arch().name()))
+                })
                 .collect();
             files.sort_by_key(|e| e.file_name());
             let elf = fs::read(files.first()?.path()).ok()?;
