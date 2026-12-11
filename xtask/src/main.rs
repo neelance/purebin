@@ -488,7 +488,7 @@ struct Gvproxy {
 
 impl Gvproxy {
     fn start(tmp: &Path) -> Result<Gvproxy, String> {
-        let bin = gvproxy().ok_or("the kernel connects out, which needs gvproxy: brew install podman (it comes with Podman; on Linux, a gvproxy or gvisor-tap-vsock package)")?;
+        let bin = gvproxy().ok_or("the kernel connects out, uses the action cache or has ports reachable from the host, which needs gvproxy: brew install podman (it comes with Podman); on Linux, Fedora's gvisor-tap-vsock or Debian's gvproxy")?;
         let socket = tmp.join("gvproxy.sock");
         let api = tmp.join("gvproxy-api.sock");
         if api.as_os_str().len() > 100 {

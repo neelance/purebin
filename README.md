@@ -32,12 +32,13 @@ date, there is no time zone file (local time is UTC unless `TZ` is set),
 and `AT_RANDOM` is fixed. What else a result depends on is an input the
 harness names.
 
-Needs (Homebrew): rustup, qemu, podman (for its gvproxy: kernels that
-connect out, use the action cache or have ports reachable from the
-Mac), bazel-remote (the action cache); on Linux, the same from its
-packages. rustup is
-keg-only: put `/opt/homebrew/opt/rustup/bin` on the `PATH` if `cargo` is
-missing. `cargo doc` in `crates/purebin-all` builds the docs of every
+Needs, on a Mac (Homebrew): rustup, qemu, podman (for its gvproxy:
+kernels that connect out, use the action cache or have ports reachable
+from the host), bazel-remote (the action cache). rustup is keg-only:
+put `/opt/homebrew/opt/rustup/bin` on the `PATH` if `cargo` is missing.
+On Linux (arm64 uses KVM, x86_64 emulates): rustup, QEMU
+(`qemu-system-aarch64`), gvproxy (Fedora: `gvisor-tap-vsock`; Debian:
+`gvproxy`), and bazel-remote's release binary on the `PATH`. `cargo doc` in `crates/purebin-all` builds the docs of every
 crate: what a harness uses is explained there, and this guide points to
 it. Deferred improvements: `docs/IDEAS.md`; how the Rust is written:
 `docs/CONVENTIONS.md`.

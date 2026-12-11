@@ -1,10 +1,11 @@
 //! The action cache of kernels that use one (`purebin_cache::host_cache!`):
-//! bazel-remote (Homebrew), started once per xtask invocation on free
+//! bazel-remote (Homebrew; on Linux, its release binary on the `PATH`),
+//! started once per xtask invocation on free
 //! ports on 127.0.0.1, its directory `target/purebin-cache/bazel-remote`.
 //! A kernel whose cache has a Google Cloud Storage bucket behind it
 //! (`host_cache!(gcs: "bucket")`) gets a bazel-remote of its own for that
 //! bucket, its directory `bazel-remote-gcs-<bucket>`: it looks up there
-//! what it doesn't have and uploads what it stores, with the Mac's
+//! what it doesn't have and uploads what it stores, with the host's
 //! Application Default Credentials. Its own directory, so what the
 //! other kernels store (tests' records) isn't uploaded.
 //!
@@ -21,7 +22,7 @@
 //! `bazel-remote-gcs-<bucket>.pid`: the next xtask waits for an earlier
 //! one's uploads and stops it before starting its own on the directory.
 //!
-//! The kernel reaches it through gvproxy at `10.0.2.100` (the Mac's
+//! The kernel reaches it through gvproxy at `10.0.2.100` (the host's
 //! 127.0.0.1) and the gRPC port, which xtask gives it in fw_cfg
 //! (`opt/purebin/remote-cache`). Stopped when xtask ends (one with a
 //! bucket behind it once its uploads are done, above).
@@ -69,7 +70,7 @@ const IDLE: &str = "15m";
 /// The longest xtask waits for a bazel-remote's uploads.
 const UPLOADS_MAX: Duration = Duration::from_secs(600);
 
-/// The remote cache with `bucket` behind it (none: the Mac's alone),
+/// The remote cache with `bucket` behind it (none: the host's alone),
 /// started on first use.
 pub(crate) fn get(cache_dir: &Path, bucket: Option<&str>) -> Result<&'static Remote, String> {
     let mut started = REMOTES.lock().unwrap();
@@ -126,8 +127,11 @@ fn start(cache_dir: &Path, bucket: Option<&str>) -> Result<Remote, String> {
             .arg("--gcs_proxy.use_default_credentials")
             .arg(format!("--idle_timeout={IDLE}"));
     }
-    let not_started =
-        |e: String| format!("could not start bazel-remote (brew install bazel-remote): {e}");
+    let not_started = |e: String| {
+        format!(
+            "could not start bazel-remote (brew install bazel-remote; on Linux, its release binary on the PATH: github.com/buchgr/bazel-remote/releases): {e}"
+        )
+    };
     let running = if bucket.is_some() {
         let out = cmd
             .stdin(Stdio::null())
@@ -218,8 +222,18 @@ fn stop_earlier(pid_file: &Path, dir: &Path) {
     terminate(pid);
 }
 
-/// True if process `pid` is a bazel-remote.
+/// True if process `pid` is a running bazel-remote: its name and state in
+/// `/proc/<pid>/stat` on Linux (an exited one nobody reaped yet is still
+/// there, in state Z), from `ps` elsewhere.
 fn running(pid: u32) -> bool {
+    if cfg!(target_os = "linux") {
+        // `<pid> (<name>) <state> ...`
+        return fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+            stat.split_once(" (")
+                .and_then(|(_, rest)| rest.rsplit_once(") "))
+                .is_some_and(|(name, rest)| name == "bazel-remote" && !rest.starts_with('Z'))
+        });
+    }
     Command::new("ps")
         .args(["-o", "comm=", "-p", &pid.to_string()])
         .output()
@@ -258,10 +272,19 @@ fn wait_for_uploads(pid: u32, dir: &Path) {
 }
 
 /// How many files under `dir` bazel-remote `pid` has open: its queued
-/// uploads (each holds its file until sent), and reads under way. None
-/// if lsof can't tell.
+/// uploads (each holds its file until sent), and reads under way. From
+/// `/proc/<pid>/fd` on Linux, lsof elsewhere; None if neither can tell.
 fn pending(pid: u32, dir: &Path) -> Option<usize> {
     let dir = fs::canonicalize(dir).ok()?;
+    if cfg!(target_os = "linux") {
+        let fds = fs::read_dir(format!("/proc/{pid}/fd")).ok()?;
+        return Some(
+            fds.flatten()
+                .filter_map(|fd| fs::read_link(fd.path()).ok())
+                .filter(|target| target.starts_with(&dir) && *target != dir)
+                .count(),
+        );
+    }
     let dir = format!("{}/", dir.display());
     let out = Command::new("lsof")
         .args(["-n", "-P", "-Fn", "-p", &pid.to_string()])
