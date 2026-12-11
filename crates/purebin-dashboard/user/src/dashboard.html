@@ -95,7 +95,9 @@ function tool(r, now) {
   const k = kind(r.status);
   const cancels = Number(r.note.match(/(\d+) cancelled/)?.[1] ?? 0);
   const facts = [];
-  if (r.executions) facts.push(`<span>${plural(r.executions, 'execution', 'executions')}</span>`);
+  // How often it executed, when more than once (in this kernel, as its
+  // inputs changed).
+  if (r.executions > 1) facts.push(`<span>${r.executions} executions</span>`);
   // How long the program ran, or that its result came from the cache.
   if (r.cached) facts.push('<span>from cache</span>');
   else if (r.duration_ms != null) facts.push(`<span>${k === 'run' ? `running for ${duration(r.duration_ms)}` : `took ${duration(r.duration_ms)}`}</span>`);
