@@ -121,7 +121,12 @@ function tool(r, now) {
     </li>`;
 }
 
-// A group: its counts in words and as a bar, then its runs executing or failed.
+// An entry: a run, or a group of runs and groups.
+const entry = (e, now) => (e.kind === 'group' ? group(e, now) : tool(e, now));
+const entryKind = (e) => (e.kind === 'group' ? groupKind(e) : kind(e.status));
+
+// A group: its counts in words and as a bar, then its nested groups and
+// its runs executing or failed.
 function group(g, now) {
   const done = g.runs - g.executing - g.waiting - g.failed - g.behind;
   const pct = (n) => (g.runs ? (100 * n) / g.runs : 0).toFixed(2);
@@ -137,7 +142,7 @@ function group(g, now) {
         <span style="width:${pct(g.failed)}%;background:var(--fail)"></span>
         <span style="width:${pct(g.executing)}%;background:var(--run)"></span>
       </div>
-      ${g.shown.length ? `<ul class="shown">${g.shown.map((r) => tool(r, now)).join('')}</ul>` : ''}
+      ${g.shown.length ? `<ul class="shown">${g.shown.map((e) => entry(e, now)).join('')}</ul>` : ''}
     </li>`;
 }
 
@@ -151,7 +156,7 @@ async function refreshState() {
 function draw(s) {
   const now = s.uptime_ms;
   document.getElementById('uptime').textContent = `up ${Math.round(now / 1000)} s`;
-  const kinds = [...s.runs.map((r) => kind(r.status)), ...s.groups.map(groupKind)];
+  const kinds = s.entries.map(entryKind);
   const count = (k) => kinds.filter((x) => x === k).length;
   document.getElementById('summary').textContent = [
     plural(kinds.length, 'tool', 'tools'),
@@ -169,7 +174,7 @@ function draw(s) {
   }
   // Only the tools that changed are drawn again: a click on one that
   // didn't isn't lost to a redraw.
-  const items = [...s.runs.map((r) => tool(r, now)), ...s.groups.map((g) => group(g, now))];
+  const items = s.entries.map((e) => entry(e, now));
   const list = document.getElementById('tools');
   if (list.children.length !== items.length) list.innerHTML = items.map(() => '<li></li>').join('');
   items.forEach((html, i) => {

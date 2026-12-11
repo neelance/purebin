@@ -33,8 +33,9 @@
 //! started it, its terminal output (unfolded while it runs or after it
 //! failed), and how many paths it read, linking to a page that lists them
 //! all (`user/src/reads.html`, `/api/reads?run=<id>`). Nothing else about
-//! it is asked for. A group shows its counts and a bar, and its runs
-//! executing or failed.
+//! it is asked for. A group shows its counts and a bar, its nested
+//! groups, and its runs executing or failed. Entries come in the goals'
+//! order, inputs first: a step where its parts would be.
 //!
 //! The server is hyper on one thread (`user/src/lib.rs`, shared with
 //! `purebin-dashboard-files`): connections kept open and answered side by
@@ -138,58 +139,18 @@ impl Dashboard {
     fn state(&'static self) -> Vec<u8> {
         let mut needed = Vec::new();
         purebin_run::graph::needed(&mut |n| needed.push(n));
-        let steps: Vec<(&'static str, Vec<&'static dyn Node>)> =
-            needed.iter().filter_map(|n| n.group()).collect();
-        // A step's runs are shown in it, not on their own.
-        let parts: BTreeSet<usize> = steps
-            .iter()
-            .flat_map(|(_, p)| p.iter().map(|&n| addr(n)))
-            .collect();
-        let runs = needed
+        // A step's parts are shown in it, not on their own, nested steps'
+        // too.
+        let mut parts = BTreeSet::new();
+        for n in &needed {
+            if let Some((_, p)) = n.group() {
+                within(&p, &mut parts);
+            }
+        }
+        let entries = needed
             .iter()
             .filter(|&&n| !parts.contains(&addr(n)))
-            .filter_map(|&n| as_run(n))
-            .map(|r| self.view(r))
-            .collect();
-        let groups = steps
-            .into_iter()
-            .map(|(name, parts)| {
-                let mut group = GroupView {
-                    name,
-                    runs: 0,
-                    executing: 0,
-                    waiting: 0,
-                    failed: 0,
-                    behind: 0,
-                    shown: Vec::new(),
-                };
-                for r in parts.into_iter().filter_map(as_run) {
-                    group.runs += 1;
-                    let show = match r.last_execution().state {
-                        ExecutionState::Running => {
-                            group.executing += 1;
-                            true
-                        }
-                        _ if r.failed() => {
-                            group.behind += 1;
-                            false
-                        }
-                        ExecutionState::Waiting => {
-                            group.waiting += 1;
-                            false
-                        }
-                        ExecutionState::Exited(0) => false,
-                        ExecutionState::Exited(_) | ExecutionState::Aborted(_) => {
-                            group.failed += 1;
-                            true
-                        }
-                    };
-                    if show {
-                        group.shown.push(self.view(r));
-                    }
-                }
-                group
-            })
+            .filter_map(|&n| self.entry(n))
             .collect();
         let links = self
             .links
@@ -199,10 +160,81 @@ impl Dashboard {
             .collect();
         json(&State {
             uptime_ms: clock::uptime_ns() / 1_000_000,
-            runs,
-            groups,
+            entries,
             links,
         })
+    }
+
+    /// `node` as an entry: a step as a group, a run as itself; else none.
+    fn entry(&'static self, node: &'static dyn Node) -> Option<Entry> {
+        if let Some((name, parts)) = node.group() {
+            Some(Entry::Group(self.group(name, &parts)))
+        } else {
+            as_run(node).map(|r| Entry::Run(self.view(r)))
+        }
+    }
+
+    /// The step `name` made of `parts`: its runs counted, nested steps'
+    /// too, and shown in full its nested steps and its runs executing or
+    /// failed, in order.
+    fn group(&'static self, name: &'static str, parts: &[&'static dyn Node]) -> GroupView {
+        let mut group = GroupView {
+            name,
+            runs: 0,
+            executing: 0,
+            waiting: 0,
+            failed: 0,
+            behind: 0,
+            shown: Vec::new(),
+        };
+        for &part in parts {
+            if let Some((name, parts)) = part.group() {
+                let inner = self.group(name, &parts);
+                group.runs += inner.runs;
+                group.executing += inner.executing;
+                group.waiting += inner.waiting;
+                group.failed += inner.failed;
+                group.behind += inner.behind;
+                group.shown.push(Entry::Group(inner));
+                continue;
+            }
+            let Some(r) = as_run(part) else { continue };
+            group.runs += 1;
+            let show = match r.last_execution().state {
+                ExecutionState::Running => {
+                    group.executing += 1;
+                    true
+                }
+                _ if r.failed() => {
+                    group.behind += 1;
+                    false
+                }
+                ExecutionState::Waiting => {
+                    group.waiting += 1;
+                    false
+                }
+                ExecutionState::Exited(0) => false,
+                ExecutionState::Exited(_) | ExecutionState::Aborted(_) => {
+                    group.failed += 1;
+                    true
+                }
+            };
+            if show {
+                group.shown.push(Entry::Run(self.view(r)));
+            }
+        }
+        group
+    }
+}
+
+/// Puts into `seen` each of `parts`, and the parts of those that are steps.
+fn within(parts: &[&'static dyn Node], seen: &mut BTreeSet<usize>) {
+    for &p in parts {
+        if seen.insert(addr(p))
+            && let Some((_, inner)) = p.group()
+        {
+            within(&inner, seen);
+        }
     }
 }
 
@@ -279,12 +311,20 @@ impl Dashboard {
 #[derive(Serialize)]
 struct State {
     uptime_ms: u64,
-    runs: Vec<RunView>,
-    groups: Vec<GroupView>,
+    /// What the goals need, in their order, inputs first.
+    entries: Vec<Entry>,
     links: Vec<Link>,
 }
 
-/// A step made of runs ([`Node::group`]).
+/// A run, or a step made of runs, as the page shows it: `kind` says which.
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+enum Entry {
+    Run(RunView),
+    Group(GroupView),
+}
+
+/// A step made of runs ([`Node::group`]), and of steps.
 #[derive(Serialize)]
 struct GroupView {
     name: &'static str,
@@ -295,8 +335,8 @@ struct GroupView {
     failed: usize,
     /// Behind a failure: an input failed.
     behind: usize,
-    /// The runs executing or failed.
-    shown: Vec<RunView>,
+    /// Its nested steps, and its runs executing or failed.
+    shown: Vec<Entry>,
 }
 
 /// A page in the same `Net`, at the page's host.
