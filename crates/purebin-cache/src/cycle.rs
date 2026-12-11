@@ -32,6 +32,11 @@ use crate::remote::{self, Call, NOT_FOUND, Remote, Reply, msg};
 /// takes messages of up to 4 MiB.
 const CHUNK: usize = 1 << 20;
 const BATCH: usize = 3 << 20;
+/// Blobs per `BatchReadBlobs` call. bazel-remote gets a batch's blobs one
+/// after another, and with a bucket behind it each it lacks is a request
+/// to the bucket (some 80 ms): a round's reads go in many small calls,
+/// which it serves at once.
+const BATCH_READS: usize = 8;
 /// Bytes of blobs per write round.
 const ROUND: usize = 64 << 20;
 /// Digests per `FindMissingBlobs` call.
@@ -665,7 +670,7 @@ fn read_blobs(targets: Vec<Target>, calls: &mut Vec<Call>, then: &mut Vec<Then>)
             then.push(Then::Stream(t));
             continue;
         }
-        if group_bytes + t.size as usize > BATCH {
+        if group_bytes + t.size as usize > BATCH || group.len() == BATCH_READS {
             flush(&mut group, calls, then);
             group_bytes = 0;
         }
