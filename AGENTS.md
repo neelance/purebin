@@ -8,6 +8,9 @@ History is the git log: each commit message says what changed and why,
 with its code size (lines) against the estimate. Docs describe what is,
 not how it came to be.
 
+Commit each finished change once its tests pass, without being asked,
+on the current branch. Never push or open a pull request unasked.
+
 Prefix commands with `export PATH=/opt/homebrew/opt/rustup/bin:$PATH`
 if `cargo` is missing (rustup is keg-only).
 

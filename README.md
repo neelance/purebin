@@ -13,6 +13,16 @@ one may make and how they are answered, which files exist, and how the
 programs are wired together. Like an LLM's harness, it decides what the
 program can see and do. Everything about a kernel is in its harness.
 
+The purpose: run tools (`npm install`, a compiler, a bundler) as
+hermetic actions, like a build system's. Each has explicit inputs and
+outputs, and is computed again only when its inputs changed. Being
+explicit is also the security story: a program's syscall table is its
+permission model, written as code and reviewable line by line, and
+agents extend it. Execution itself needn't be deterministic: an
+action's output is its deterministic part (an exported tree without
+mtimes, a summary without durations), and that projection is part of
+the action's definition.
+
 A program's output is the same every run: the clock starts at a fixed
 date, there is no time zone file (local time is UTC unless `TZ` is set),
 and `AT_RANDOM` is fixed. What else a result depends on is an input the
