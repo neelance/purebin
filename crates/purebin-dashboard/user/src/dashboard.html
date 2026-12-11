@@ -95,8 +95,9 @@ function tool(r, now) {
   const cancels = Number(r.note.match(/(\d+) cancelled/)?.[1] ?? 0);
   const facts = [];
   if (r.executions) facts.push(`<span>${plural(r.executions, 'execution', 'executions')}</span>`);
-  // How long the program ran (not for a result from the cache).
-  if (r.duration_ms != null) facts.push(`<span>${k === 'run' ? `running for ${duration(r.duration_ms)}` : `took ${duration(r.duration_ms)}`}</span>`);
+  // How long the program ran, or that its result came from the cache.
+  if (r.cached) facts.push('<span>from the cache</span>');
+  else if (r.duration_ms != null) facts.push(`<span>${k === 'run' ? `running for ${duration(r.duration_ms)}` : `took ${duration(r.duration_ms)}`}</span>`);
   if (cancels) facts.push(`<span>${cancels} cancelled</span>`);
   if (r.cause) {
     facts.push(`<span><span class="path">${esc(r.cause.path)}</span> changed ${Math.round((now - r.cause.at_ms) / 1000)} s ago</span>`);
