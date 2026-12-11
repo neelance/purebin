@@ -38,6 +38,7 @@
 extern crate alloc;
 
 use alloc::vec::Vec;
+use core::any::Any;
 use core::cell::{Cell, RefCell};
 use core::fmt;
 use core::ops::Deref;
@@ -45,8 +46,10 @@ use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 /// A node of the graph: a value such as an output, a tool's run, a map's
 /// tree, a checkout or a store path. Runs wait for the nodes they mount
-/// before they execute; goals pull what they need through them.
-pub trait Node {
+/// before they execute; goals pull what they need through them. `Any`, so
+/// what looks at the graph (a dashboard) can tell the kinds it shows
+/// apart.
+pub trait Node: Any {
     /// True if its value is there and up to date, so a node needing it may
     /// advance (a repository's checkout once it is done).
     fn ready(&self) -> bool;
@@ -75,6 +78,11 @@ pub trait Node {
     /// output after the run failed); nothing behind one, so a failure is
     /// named once. The kernel names these when it exits behind a failure.
     fn why_failed(&self, _report: &mut dyn FnMut(fmt::Arguments<'_>)) {}
+    /// A step made of other nodes, shown as one (a map's runs): its name
+    /// and its parts. `None` for most.
+    fn group(&self) -> Option<(&'static str, Vec<&'static dyn Node>)> {
+        None
+    }
 }
 
 /// The exit code of what's behind a failure ([`Node::failed`]) and has no
@@ -139,12 +147,22 @@ fn sources(codes: &[&'static dyn ExitCode], what: &str) -> [Option<&'static dyn 
 /// [`BEHIND_FAILURE`] ([`status_of`]).
 pub struct FirstFailure {
     codes: [Option<&'static dyn ExitCode>; MAX],
+    name: Option<&'static str>,
 }
 
 impl FirstFailure {
     pub fn new(codes: &[&'static dyn ExitCode]) -> FirstFailure {
         FirstFailure {
             codes: sources(codes, "graph::first_failure"),
+            name: None,
+        }
+    }
+
+    /// The same, a step named `name` made of `codes` ([`Node::group`]).
+    pub fn named(name: &'static str, codes: &[&'static dyn ExitCode]) -> FirstFailure {
+        FirstFailure {
+            name: Some(name),
+            ..FirstFailure::new(codes)
         }
     }
 }
@@ -157,6 +175,10 @@ impl Node for FirstFailure {
         for c in self.codes.iter().flatten() {
             each(*c);
         }
+    }
+    fn group(&self) -> Option<(&'static str, Vec<&'static dyn Node>)> {
+        let parts = self.codes.iter().flatten().map(|&c| c as &'static dyn Node);
+        self.name.map(|name| (name, parts.collect()))
     }
 }
 
@@ -650,6 +672,11 @@ impl Evaluator {
     /// for the outside ([`Step::WaitsOutside`]): the kernel stays up.
     pub fn waits_outside(&self) -> bool {
         self.waits_outside.get()
+    }
+
+    /// Tells `each` every node the goals need, inputs first ([`walk`]).
+    pub fn needed(&self, each: &mut dyn FnMut(&'static dyn Node)) {
+        self.with_needed(None, |needed| needed.iter().for_each(|&n| each(n)))
     }
 
     /// Tells `each` why each node the goals need failed ([`failures`]).

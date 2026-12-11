@@ -136,7 +136,7 @@ struct Steps<F> {
     done: Cell<Option<u32>>,
 }
 
-impl<F: Fn(usize, u32)> Node for Steps<F> {
+impl<F: Fn(usize, u32) + 'static> Node for Steps<F> {
     fn ready(&self) -> bool {
         self.done.get().is_some()
     }
@@ -160,7 +160,7 @@ impl<F: Fn(usize, u32)> Node for Steps<F> {
     }
 }
 
-impl<F: Fn(usize, u32)> ExitCode for Steps<F> {
+impl<F: Fn(usize, u32) + 'static> ExitCode for Steps<F> {
     fn status(&self) -> Option<u32> {
         self.done.get()
     }

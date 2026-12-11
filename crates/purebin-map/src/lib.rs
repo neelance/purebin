@@ -364,6 +364,17 @@ impl Node for Map {
         }
     }
 
+    /// Its name and its runs, as the mapping last asked for them.
+    fn group(&self) -> Option<(&'static str, Vec<&'static dyn Node>)> {
+        let runs = self
+            .runs
+            .borrow()
+            .values()
+            .map(|&r| r as &'static dyn Node)
+            .collect();
+        Some((self.name, runs))
+    }
+
     /// A new evaluation if the input changed, else the result (its runs,
     /// its inputs, are ready).
     fn advance(&self) -> Step {

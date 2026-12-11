@@ -97,8 +97,7 @@ pub fn setup(
     // A dashboard showing what each program read, why it restarted and what
     // its last run printed, linked to a program showing the app and the
     // published node_modules live.
-    let dashboard = purebin_dashboard::serve(k, net);
-    dashboard.run(npm).run(server);
+    let dashboard = purebin_dashboard::serve(k, net); // npm and the server: what the goal needs
     let files = purebin_dashboard_files::serve(k, net);
     files.show("/app", app).show("/node_modules", node_modules);
     dashboard.link("Files", purebin_dashboard_files::PORT);

@@ -4,9 +4,7 @@
 //! (`purebin_dashboard_files`).
 //!
 //! ```ignore
-//! let dash = purebin_dashboard::serve(k, net);        // a program, port 7000 in `net`
-//! dash.run(npm).run(server);
-//! dash.group("codegen", move || step.runs());         // a map's runs: counts, the executing and failed
+//! let dash = purebin_dashboard::serve(k, net);        // a program, port 7000 in `net`: what the goals need
 //! let tree = purebin_dashboard_files::serve(k, net);  // a program, port 7001
 //! tree.show("/node_modules", npm);          // browsable, read-only
 //! dash.link("Files", purebin_dashboard_files::PORT);
@@ -15,8 +13,12 @@
 //! ```
 //!
 //! It's a program (`bin/dashboard`, from `user/`: Rust std, static) with
-//! its own syscall table, like the file tree. It sees only what the harness
-//! hands it, as files the kernel makes each time they're opened
+//! its own syscall table, like the file tree. It shows what the kernel's
+//! goals need (`purebin_run::graph::needed`, walked at each refresh): each
+//! run, and each step made of runs ([`Node::group`]: a map's, a
+//! [`group`](purebin_run::graph::group)) as one entry, its runs not shown
+//! again on their own. The program sees that as files the kernel makes
+//! each time they're opened
 //! ([`purebin_posix::fs::Generated`]): `/state/state.json`, and
 //! `/state/reads-<id>` for each run shown so far. Its page
 //! (`user/src/dashboard.html`, with a little JavaScript, no external
@@ -45,9 +47,11 @@
 extern crate alloc;
 
 use alloc::boxed::Box;
+use alloc::collections::BTreeSet;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::any::Any;
 use core::cell::RefCell;
 use core::ptr;
 
@@ -64,8 +68,6 @@ use serde::Serialize;
 /// The dashboard.
 pub struct Dashboard {
     net: &'static Net,
-    runs: RefCell<Vec<&'static Run>>,
-    groups: RefCell<Vec<(&'static str, Box<dyn Fn() -> Vec<&'static Run>>)>>,
     links: RefCell<Vec<(&'static str, u16)>>,
     /// The directory the program sees at `/state`.
     files: &'static Generated,
@@ -77,8 +79,8 @@ pub struct Dashboard {
 /// The dashboard's port in its network namespace.
 pub const PORT: u16 = 7000;
 
-/// Starts the dashboard program on [`PORT`] in `net`, showing nothing
-/// until [`Dashboard::run`] and the rest. To open it in a browser, make it
+/// Starts the dashboard program on [`PORT`] in `net`, showing what the
+/// kernel's goals need. To open it in a browser, make it
 /// [`reachable_from_host`](Dashboard::reachable_from_host).
 pub fn serve(k: &mut Kernel, net: &'static Net) -> &'static Dashboard {
     const _: () = assert!(PORT == 7000); // the argument below
@@ -92,8 +94,6 @@ pub fn serve(k: &mut Kernel, net: &'static Net) -> &'static Dashboard {
     let state = Generated::new();
     let dash: &'static Dashboard = Box::leak(Box::new(Dashboard {
         net,
-        runs: RefCell::default(),
-        groups: RefCell::default(),
         links: RefCell::default(),
         files: state,
         shown: RefCell::default(),
@@ -126,28 +126,6 @@ impl Dashboard {
         self
     }
 
-    /// Shows `run` (a tool's run, such as npm's install or a server): its
-    /// executions, what made it run again, what its last
-    /// execution read so far, and its terminal output, also one the cache
-    /// had.
-    pub fn run(&self, run: &'static Run) -> &Self {
-        self.runs.borrow_mut().push(run);
-        self
-    }
-
-    /// Shows the runs `runs` gives (asked at each refresh: a map's, say,
-    /// `move || map.runs()`) as one entry named `name`: how many there are,
-    /// how many executing, waiting, failed and behind a failure, and in
-    /// full only those executing or failed, as a map has thousands.
-    pub fn group(
-        &self,
-        name: &'static str,
-        runs: impl Fn() -> Vec<&'static Run> + 'static,
-    ) -> &Self {
-        self.groups.borrow_mut().push((name, Box::new(runs)));
-        self
-    }
-
     /// Links to the page served on `port` in the same `Net`, labelled
     /// `label` (the file tree program at `purebin_dashboard_files::PORT`,
     /// say).
@@ -158,12 +136,24 @@ impl Dashboard {
 
     /// `/state/state.json`, the page's `/api/state`.
     fn state(&'static self) -> Vec<u8> {
-        let runs = self.runs.borrow().iter().map(|r| self.view(r)).collect();
-        let groups = self
-            .groups
-            .borrow()
+        let mut needed = Vec::new();
+        purebin_run::graph::needed(&mut |n| needed.push(n));
+        let steps: Vec<(&'static str, Vec<&'static dyn Node>)> =
+            needed.iter().filter_map(|n| n.group()).collect();
+        // A step's runs are shown in it, not on their own.
+        let parts: BTreeSet<usize> = steps
             .iter()
-            .map(|(name, runs)| {
+            .flat_map(|(_, p)| p.iter().map(|&n| addr(n)))
+            .collect();
+        let runs = needed
+            .iter()
+            .filter(|&&n| !parts.contains(&addr(n)))
+            .filter_map(|&n| as_run(n))
+            .map(|r| self.view(r))
+            .collect();
+        let groups = steps
+            .into_iter()
+            .map(|(name, parts)| {
                 let mut group = GroupView {
                     name,
                     runs: 0,
@@ -173,7 +163,7 @@ impl Dashboard {
                     behind: 0,
                     shown: Vec::new(),
                 };
-                for r in runs() {
+                for r in parts.into_iter().filter_map(as_run) {
                     group.runs += 1;
                     let show = match r.last_execution().state {
                         ExecutionState::Running => {
@@ -214,6 +204,16 @@ impl Dashboard {
             links,
         })
     }
+}
+
+/// `node` as a run, if it is one.
+fn as_run(node: &'static dyn Node) -> Option<&'static Run> {
+    (node as &'static dyn Any).downcast_ref::<Run>()
+}
+
+/// Where `node` is: which node it is.
+fn addr(node: &'static dyn Node) -> usize {
+    node as *const dyn Node as *const () as usize
 }
 
 impl Dashboard {
@@ -284,7 +284,7 @@ struct State {
     links: Vec<Link>,
 }
 
-/// A group of runs ([`Dashboard::group`]).
+/// A step made of runs ([`Node::group`]).
 #[derive(Serialize)]
 struct GroupView {
     name: &'static str,

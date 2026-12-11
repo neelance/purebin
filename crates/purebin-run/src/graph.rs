@@ -111,6 +111,14 @@ pub fn goal(node: &'static dyn Node) {
     graph().0.goal(node);
 }
 
+/// Tells `each` every node the kernel's goals need, inputs first: what a
+/// dashboard shows. Nothing before the first goal.
+pub fn needed(each: &mut dyn FnMut(&'static dyn Node)) {
+    if let Some(g) = GRAPH.0.get() {
+        g.0.needed(each);
+    }
+}
+
 /// A graph as a job ([`evaluate`]).
 pub struct Evaluated(&'static dyn ExitCode);
 
@@ -142,4 +150,10 @@ pub fn evaluate(code: &'static dyn ExitCode) -> &'static Evaluated {
 /// ([`purebin_graph::FirstFailure`]).
 pub fn first_failure(codes: &[&'static dyn ExitCode]) -> &'static dyn ExitCode {
     Box::leak(Box::new(FirstFailure::new(codes)))
+}
+
+/// [`first_failure`] of `codes`, a step named `name` made of them: a
+/// dashboard shows them as one group ([`Node::group`]), as a map's runs.
+pub fn group(name: &'static str, codes: &[&'static dyn ExitCode]) -> &'static dyn ExitCode {
+    Box::leak(Box::new(FirstFailure::named(name, codes)))
 }
