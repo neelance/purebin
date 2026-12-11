@@ -157,7 +157,7 @@ fn time(ns: u64) -> String {
 impl Stats {
     pub(super) fn report(&self, r: &Remote) {
         let (batches, out) = r.sent.get();
-        let line = |l: String| purebin_machine::klog!("  {l}");
+        let line = |l: String| purebin_machine::klog!("{l}");
         line(format!(
             "remote cache: {} sent, {} received in {batches} batches, {} under way (proxy connected at {} ms)",
             size(out),

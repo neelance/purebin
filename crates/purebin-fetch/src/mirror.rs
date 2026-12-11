@@ -225,7 +225,7 @@ impl Subsystem for Mirror {
 
     fn summary(&self) {
         purebin_machine::klog!(
-            "  mirror {}: {} from the cache, {} fetched, {} refused",
+            "mirror {}: {} from the cache, {} fetched, {} refused",
             self.upstream,
             self.hits.get(),
             self.fetched.get(),

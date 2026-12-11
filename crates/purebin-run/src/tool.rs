@@ -751,7 +751,7 @@ impl Subsystem for Tool {
 
     fn summary(&self) {
         purebin_machine::klog!(
-            "  tool {}: ran {} times (at most {} at once), {} cache hits",
+            "tool {}: ran {} times (at most {} at once), {} cache hits",
             self.summary_name(),
             self.runs(),
             self.most_at_once(),
@@ -761,10 +761,10 @@ impl Subsystem for Tool {
             let (taken, resumed) = self.snapshots();
             match &*self.refused.borrow() {
                 Some(why) => purebin_machine::klog!(
-                    "    snapshots: {taken} taken, {resumed} executions continued one; then none could be: {why}"
+                    "  snapshots: {taken} taken, {resumed} executions continued one; then none could be: {why}"
                 ),
                 None => purebin_machine::klog!(
-                    "    snapshots: {taken} taken, {resumed} executions continued one"
+                    "  snapshots: {taken} taken, {resumed} executions continued one"
                 ),
             }
         }

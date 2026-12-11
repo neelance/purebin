@@ -618,7 +618,7 @@ impl Subsystem for HostNet {
             None => String::new(),
         };
         purebin_machine::klog!(
-            "  host network: {} connections{to} (ports {:?}), {} made outbound",
+            "host network: {} connections{to} (ports {:?}), {} made outbound",
             inner.accepted,
             inner.ports,
             inner.outbound

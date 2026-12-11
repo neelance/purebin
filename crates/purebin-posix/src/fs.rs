@@ -1266,7 +1266,7 @@ impl Subsystem for Files {
             );
         }
         purebin_machine::klog!(
-            "  system files looked up but not provided (add them to a file system if needed):{}",
+            "system files looked up but not provided (add them to a file system if needed):{}",
             line.as_str()
         );
     }

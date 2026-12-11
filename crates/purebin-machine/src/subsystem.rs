@@ -38,7 +38,8 @@ pub trait Subsystem {
     fn file(&self, _path: &[u8]) -> Option<Bytes> {
         None
     }
-    /// Extra lines at the end of the syscall summary.
+    /// Its lines in the summary at exit, after the syscalls' (its own,
+    /// not indented under them).
     fn summary(&self) {}
     /// Called at exit, after the summary (e.g. to send files to the host).
     fn at_exit(&self) {}
