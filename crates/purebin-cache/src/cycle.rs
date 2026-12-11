@@ -112,6 +112,15 @@ pub(super) struct Stats {
     lookups: u64,
     waited_ns: u64,
     longest_ns: u64,
+    /// Action results (records and lists): read (found, not found,
+    /// bytes), written (count, bytes).
+    results_read: (u64, u64, u64),
+    results_written: (u64, u64),
+    /// Contents (blobs): read (found, not found, bytes); checked for
+    /// writes (count, lacked by the server); written (count, bytes).
+    blobs_read: (u64, u64, u64),
+    blobs_checked: (u64, u64),
+    blobs_written: (u64, u64),
 }
 
 /// A klog line per round, with times. The proxy prints its side.
@@ -121,33 +130,78 @@ fn ms(ns: u64) -> u64 {
     ns / 1_000_000
 }
 
+/// `n` bytes for people: B, KB, MB or GB (powers of 1024), one decimal
+/// below 10. In integers: the kernel has no floating point.
+fn size(n: u64) -> String {
+    let units = ["B", "KB", "MB", "GB"];
+    let (mut tenths, mut u) = (n * 10, 0);
+    while tenths >= 10_000 && u < units.len() - 1 {
+        tenths = tenths * 10 / 1024 / 10;
+        u += 1;
+    }
+    match (u, tenths) {
+        (0, _) => format!("{n} B"),
+        (_, 0..100) => format!("{}.{} {}", tenths / 10, tenths % 10, units[u]),
+        _ => format!("{} {}", (tenths + 5) / 10, units[u]),
+    }
+}
+
+/// `ns` for people: ms below 10 s, else s.
+fn time(ns: u64) -> String {
+    match ns {
+        0..10_000_000_000 => format!("{} ms", ms(ns)),
+        _ => format!("{} s", ns / 1_000_000_000),
+    }
+}
+
 impl Stats {
     pub(super) fn report(&self, r: &Remote) {
         let (batches, out) = r.sent.get();
-        purebin_machine::klog!(
-            "  remote cache: {} cycles under way {} ms (proxy connected at {} ms); {batches} batches, {} KiB out, {} KiB in",
-            self.cycles,
-            ms(self.cycling_ns),
+        let line = |l: String| purebin_machine::klog!("  {l}");
+        line(format!(
+            "remote cache: {} sent, {} received in {batches} batches, {} under way (proxy connected at {} ms)",
+            size(out),
+            size(r.received.get()),
+            time(self.cycling_ns),
             ms(r.connected.get()),
-            out >> 10,
-            r.received.get() >> 10
-        );
-        let names = ["check", "write", "read", "follow"];
-        let mut line = String::new();
-        for (name, (n, calls, ns)) in names.iter().zip(self.rounds) {
-            line += &format!(" {name} {n} ({calls} calls, {} ms);", ms(ns));
-        }
-        purebin_machine::klog!(
-            "  remote cache rounds:{line} kernel: {} ms preparing, {} ms taking answers",
-            ms(self.preparing_ns),
-            ms(self.answering_ns)
-        );
-        purebin_machine::klog!(
-            "  remote cache lookups: {} done, {} ms waited in all, longest {} ms",
+        ));
+        let (found, absent, bytes) = self.results_read;
+        let (written, written_bytes) = self.results_written;
+        line(format!(
+            "  action results: {} read, {found} found ({}), {absent} not found; {written} written ({})",
+            found + absent,
+            size(bytes),
+            size(written_bytes),
+        ));
+        let (found, absent, bytes) = self.blobs_read;
+        let (checked, lacked) = self.blobs_checked;
+        let (written, written_bytes) = self.blobs_written;
+        line(format!(
+            "  contents: {} read, {found} found ({}), {absent} not found; {checked} to write, {lacked} not there yet, {written} written ({})",
+            found + absent,
+            size(bytes),
+            size(written_bytes),
+        ));
+        let waited = self.waited_ns.checked_div(self.lookups).unwrap_or(0);
+        line(format!(
+            "  lookups: {} answered, after {} on average, the longest {}",
             self.lookups,
-            ms(self.waited_ns),
-            ms(self.longest_ns)
-        );
+            time(waited),
+            time(self.longest_ns),
+        ));
+        let names = ["check", "write", "read", "follow"];
+        let mut rounds = String::new();
+        for (name, (n, calls, ns)) in names.iter().zip(self.rounds) {
+            if n > 0 {
+                rounds += &format!("{name} {n} ({calls} calls, {}), ", time(ns));
+            }
+        }
+        line(format!(
+            "  {} cycles, rounds: {rounds}kernel: {} preparing, {} taking answers",
+            self.cycles,
+            time(self.preparing_ns),
+            time(self.answering_ns),
+        ));
     }
 }
 
@@ -332,6 +386,7 @@ impl Cache {
                 }
             }
         }
+        self.stats.borrow_mut().blobs_checked.0 += digests.len() as u64;
         for chunk in digests.chunks(FIND) {
             calls.push(call(
                 remote::FIND_MISSING,
@@ -422,6 +477,11 @@ impl Cache {
                 ));
                 group.clear();
             };
+        {
+            let mut st = self.stats.borrow_mut();
+            st.blobs_written.0 += blobs.len() as u64;
+            st.blobs_written.1 += blobs.iter().map(|(_, d)| d.len() as u64).sum::<u64>();
+        }
         for (hash, data) in blobs {
             if data.len() > CHUNK {
                 let mut body = Vec::new();
@@ -466,6 +526,10 @@ impl Cache {
         flush(&mut group, calls, &mut c.then);
         // Records, and lists with their new lines.
         let mut put = |path: &[u8], data: Vec<u8>, calls: &mut Vec<Call>| {
+            let mut st = self.stats.borrow_mut();
+            st.results_written.0 += 1;
+            st.results_written.1 += data.len() as u64;
+            drop(st);
             let key = path.strip_prefix(b"ac/").unwrap_or(path);
             let req = msg::UpdateActionResultRequest {
                 action_digest: Some(remote::record_digest(key)),
@@ -501,6 +565,24 @@ impl Cache {
         }
     }
 
+    /// An action result read: its bytes, or `None` if not found.
+    fn count_result(&self, found: Option<usize>) {
+        let r = &mut self.stats.borrow_mut().results_read;
+        match found {
+            Some(n) => (r.0, r.2) = (r.0 + 1, r.2 + n as u64),
+            None => r.1 += 1,
+        }
+    }
+
+    /// A blob read: its bytes, or `None` if not found.
+    fn count_blob(&self, found: Option<usize>) {
+        let r = &mut self.stats.borrow_mut().blobs_read;
+        match found {
+            Some(n) => (r.0, r.2) = (r.0 + 1, r.2 + n as u64),
+            None => r.1 += 1,
+        }
+    }
+
     /// Call `i` of the round in flight was answered.
     fn answered(&self, i: usize, reply: Reply) {
         let mut cycle = self.cycle.borrow_mut();
@@ -509,6 +591,7 @@ impl Cache {
         match then {
             Then::Missing => match reply.decode::<msg::FindMissingBlobsResponse>() {
                 Some(r) => {
+                    self.stats.borrow_mut().blobs_checked.1 += r.missing_blob_digests.len() as u64;
                     if let Some(m) = c.missing.as_mut() {
                         m.extend(
                             r.missing_blob_digests
@@ -531,6 +614,11 @@ impl Cache {
                     (_, Some(r)) => Some(r.stdout_raw),
                     _ => None,
                 };
+                self.count_result(
+                    list.as_ref()
+                        .filter(|_| reply.status != NOT_FOUND)
+                        .map(Vec::len),
+                );
                 c.lists.insert(path, list);
             }
             Then::Wrote(paths) => {
@@ -567,6 +655,7 @@ impl Cache {
                 (_, Some(r)) => match r.stdout_digest {
                     Some(d) if r.stdout_raw.is_empty() && d.size_bytes > 0 => {
                         let size = d.size_bytes as u64;
+                        self.count_result(Some(0)); // its bytes come as contents
                         c.follow.push(Target {
                             lookup: l,
                             path,
@@ -574,9 +663,13 @@ impl Cache {
                             size,
                         });
                     }
-                    _ => got(&l, path, Some(r.stdout_raw)),
+                    _ => {
+                        self.count_result(Some(r.stdout_raw.len()));
+                        got(&l, path, Some(r.stdout_raw))
+                    }
                 },
                 (status, None) => {
+                    self.count_result(None);
                     if status != NOT_FOUND {
                         purebin_machine::klog!(
                             "cache: reading {} failed (gRPC status {status})",
@@ -605,6 +698,7 @@ impl Cache {
                     });
                     // Not taken: another lookup's target may be the same blob.
                     let data = at.map(|at| responses[at].data.clone());
+                    self.count_blob(data.as_ref().map(Vec::len));
                     done(t, data);
                 }
             }
@@ -629,6 +723,7 @@ impl Cache {
                         None
                     }
                 };
+                self.count_blob(data.as_ref().map(Vec::len));
                 done(t, data);
             }
         }

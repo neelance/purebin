@@ -471,13 +471,22 @@ pub(crate) fn display_name(name: &str) -> Line {
     line
 }
 
+/// Whether the summary has the programs' syscalls
+/// ([`Kernel::no_syscall_summary`](crate::Kernel::no_syscall_summary)).
+pub(crate) static SYSCALL_SUMMARY: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(true);
+
 /// Prints which syscalls the program made, how often, and which handler (and
-/// so which shortcut) answered them. Called once when the kernel exits.
+/// so which shortcut) answered them, then the subsystems' lines. Called
+/// once when the kernel exits.
 pub(crate) fn print_summary() {
-    for program in process::programs() {
-        print_program_summary(program);
+    let syscalls = SYSCALL_SUMMARY.load(Relaxed);
+    if syscalls {
+        for program in process::programs() {
+            print_program_summary(program);
+        }
     }
-    if process::processes().next().is_some() {
+    if syscalls && process::processes().next().is_some() {
         use core::sync::atomic::Ordering::Relaxed;
         let used = (mmu::RAM_SIZE - mmu::free_memory()) >> 20;
         let (shared, copied, taken) = (

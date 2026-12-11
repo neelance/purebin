@@ -179,6 +179,16 @@ impl Kernel {
         get().result.push(job, "exit codes");
     }
 
+    /// Leaves out of the summary at exit the programs' syscalls, the
+    /// memory and the kernel stack, keeping the subsystems' lines (the
+    /// runs, the cache): for a kernel whose programs are tools run many
+    /// times over, where their syscalls are a matter for its developer.
+    /// A stop report (an unimplemented syscall, a fault) still names
+    /// them.
+    pub fn no_syscall_summary(&mut self) {
+        crate::syscall::SYSCALL_SUMMARY.store(false, Relaxed);
+    }
+
     /// Runs `job` as a server, for what it does: a process (started at
     /// boot), or a graph (`purebin_run::evaluate` of a tool's run whose
     /// execution doesn't end). Its status isn't the kernel's exit code.
