@@ -1,8 +1,8 @@
 //! The binaries programs run, built from their source, since they aren't
 //! in the repository, for the chosen architecture (`arch.rs`): a binary
 //! `<name>` is `bin/<name>.<arch>`, which `include_aligned!("../bin/<name>")`
-//! embeds. Each program (`programs/<name>/`) or crate (`crates/<name>/`)
-//! with a build script, `user/build.sh`, gets its `bin/` from it (with
+//! embeds. Each program (`programs/<name>/`) or crate (`crates/<name>/`),
+//! and a kernel's crate elsewhere that `run` boots, with a build script, `user/build.sh`, gets its `bin/` from it (with
 //! `PUREBIN_ARCH` and `PUREBIN_TARGET`, the musl target, in its
 //! environment). Without one, xtask builds a Rust project
 //! (`user/Cargo.toml`, `build_rust`), or else makes each Rust file
@@ -47,35 +47,41 @@ fn failed_stamp() -> String {
 }
 
 /// Builds every `bin/` whose sources changed since it was built, for the
-/// chosen architecture. A failure is recorded, not returned: it matters
-/// only to a kernel embedding one of its binaries ([`check_embedded`]).
-pub(crate) fn build_all() {
+/// chosen architecture: purebin's programs' and crates', and `also`'s, a
+/// kernel's crate elsewhere that `run` boots. A failure is recorded, not
+/// returned: it matters only to a kernel embedding one of its binaries
+/// ([`check_embedded`]).
+pub(crate) fn build_all(also: Option<&Path>) {
     let root = root();
     let toolchain = toolchain();
+    let mut dirs: Vec<PathBuf> = ["programs", "crates"]
+        .iter()
+        .filter_map(|parent| fs::read_dir(root.join(parent)).ok())
+        .flat_map(|entries| entries.flatten().map(|e| e.path()))
+        .collect();
+    if let Some(dir) = also
+        && !dirs.iter().any(|d| same_dir(d, dir))
+    {
+        dirs.push(dir.to_path_buf());
+    }
     let mut stale = Vec::new();
-    for parent in ["programs", "crates"] {
-        let Ok(entries) = fs::read_dir(root.join(parent)) else {
+    for dir in dirs {
+        let user = dir.join("user");
+        if !user.join("build.sh").is_file()
+            && !user.join("Cargo.toml").is_file()
+            && sources(&user, "rs").is_empty()
+        {
             continue;
-        };
-        for e in entries.flatten() {
-            let dir = e.path();
-            let user = dir.join("user");
-            if !user.join("build.sh").is_file()
-                && !user.join("Cargo.toml").is_file()
-                && sources(&user, "rs").is_empty()
-            {
-                continue;
-            }
-            let hash = sources_hash(&dir.join("user"));
-            let bin = dir.join("bin");
-            let built = fs::read_to_string(bin.join(stamp())).ok();
-            let failed = fs::read_to_string(bin.join(failed_stamp())).ok();
-            let failed_with = format!("{hash} {toolchain}");
-            if built.as_deref() != Some(hash.as_str())
-                && failed.as_deref().and_then(|f| f.lines().next()) != Some(failed_with.as_str())
-            {
-                stale.push((dir, hash));
-            }
+        }
+        let hash = sources_hash(&dir.join("user"));
+        let bin = dir.join("bin");
+        let built = fs::read_to_string(bin.join(stamp())).ok();
+        let failed = fs::read_to_string(bin.join(failed_stamp())).ok();
+        let failed_with = format!("{hash} {toolchain}");
+        if built.as_deref() != Some(hash.as_str())
+            && failed.as_deref().and_then(|f| f.lines().next()) != Some(failed_with.as_str())
+        {
+            stale.push((dir, hash));
         }
     }
     if stale.is_empty() {
@@ -438,5 +444,13 @@ fn collect(base: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) {
                 path,
             ));
         }
+    }
+}
+
+/// True if `a` and `b` are the same directory.
+fn same_dir(a: &Path, b: &Path) -> bool {
+    match (a.canonicalize(), b.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a == b,
     }
 }

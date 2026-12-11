@@ -940,7 +940,7 @@ fn run(arg: &str, trace: bool, opts: &Options) -> ExitCode {
     {
         host_tree::begin(shares, &root().join("target").join("purebin-cache"));
     }
-    user_bins::build_all();
+    user_bins::build_all(Some(&program.dir));
     let kernel =
         match build(&program, trace, opts).and_then(|k| Records::read(&k, program.source_root())) {
             Ok(k) => k,
@@ -1440,7 +1440,7 @@ fn test(names: &[&str], opts: &Options) -> ExitCode {
     };
 
     // The programs' binaries (not in the repository) from their source.
-    user_bins::build_all();
+    user_bins::build_all(None);
 
     // The ready-made handler list (`purebin_machine::ready`) names real handlers.
     let checked = Command::new(env::var("CARGO").unwrap_or("cargo".into()))
@@ -1825,7 +1825,7 @@ fn new(name: &str, source: &Path) -> ExitCode {
     if let Err(e) = made {
         return fail(&e.to_string());
     }
-    user_bins::build_all();
+    user_bins::build_all(None);
     let binary = dir.join("bin").join(format!("{bin_name}.{}", arch().name()));
     if !binary.exists() {
         return fail(&format!("{}: not built", binary.display()));
