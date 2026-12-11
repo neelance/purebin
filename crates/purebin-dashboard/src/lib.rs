@@ -4,8 +4,8 @@
 //! (`purebin_dashboard_files`).
 //!
 //! ```ignore
-//! let dash = purebin_dashboard::serve(k, net);        // a program, port 7000 in `net`: what the goals need
-//! let tree = purebin_dashboard_files::serve(k, net);  // a program, port 7001
+//! let dash = purebin_dashboard::serve(k, net);        // a program, port 7400 in `net`: what the goals need
+//! let tree = purebin_dashboard_files::serve(k, net);  // a program, port 7401
 //! tree.show("/node_modules", npm);          // browsable, read-only
 //! dash.link("Files", purebin_dashboard_files::PORT);
 //! dash.reachable_from_host();                           // reachable from the Mac (xtask prints where)
@@ -84,16 +84,16 @@ pub struct Dashboard {
 }
 
 /// The dashboard's port in its network namespace.
-pub const PORT: u16 = 7000;
+pub const PORT: u16 = 7400;
 
 /// Starts the dashboard program on [`PORT`] in `net`, showing what the
 /// kernel's goals need. To open it in a browser, make it
 /// [`reachable_from_host`](Dashboard::reachable_from_host).
 pub fn serve(k: &mut Kernel, net: &'static Net) -> &'static Dashboard {
-    const _: () = assert!(PORT == 7000); // the argument below
+    const _: () = assert!(PORT == 7400); // the argument below
     let p = k.process(
         purebin_machine::include_aligned!("../bin/dashboard"),
-        &["dashboard", "7000"],
+        &["dashboard", "7400"],
     );
     p.named("dashboard");
     k.serve(p); // runs for as long as the kernel does
@@ -126,13 +126,13 @@ pub fn serve(k: &mut Kernel, net: &'static Net) -> &'static Dashboard {
 }
 
 impl Dashboard {
-    /// Makes it reachable from the host at port 7000, which xtask prints
-    /// (`[xtask] dashboard (port 7000) → http://127.0.0.1:7000/`).
+    /// Makes it reachable from the host at port 7400, which xtask prints
+    /// (`[xtask] dashboard (port 7400) → http://127.0.0.1:7400/`).
     pub fn reachable_from_host(&self) -> &Self {
         // The record needs a literal, the same number as PORT.
-        const _: () = assert!(PORT == 7000);
+        const _: () = assert!(PORT == 7400);
         self.net
-            .reachable_from_host(purebin_net::host_port!(7000, "dashboard"));
+            .reachable_from_host(purebin_net::host_port!(7400, "dashboard"));
         self
     }
 

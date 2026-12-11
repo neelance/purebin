@@ -6,8 +6,8 @@
 //! stays inside the VM.
 //!
 //! xtask prints the URLs, on the Mac's 127.0.0.1. The server answers on port 8080, the dashboard (what each program read
-//! and why it restarted) on 7000, the file tree (the app and
-//! `node_modules`, live) on 7001. It runs until QEMU is stopped (Ctrl-C).
+//! and why it restarted) on 7400, the file tree (the app and
+//! `node_modules`, live) on 7401. It runs until QEMU is stopped (Ctrl-C).
 //!
 //! Node and npm aren't embedded. They come from the Nix binary cache
 //! (`purebin_node`) through a restricted fetcher program the first time,

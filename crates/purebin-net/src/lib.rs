@@ -176,7 +176,7 @@ impl HostPort {
 /// Declares a port reachable from the host for
 /// [`Net::reachable_from_host`](crate::Net::reachable_from_host):
 /// `host_port!(8080)`, or with a name for xtask's line,
-/// `host_port!(7000, "dashboard")`. xtask has gvproxy forward the same
+/// `host_port!(7400, "dashboard")`. xtask has gvproxy forward the same
 /// port on the host's 127.0.0.1 and prints `http://127.0.0.1:<port>/` for
 /// each. The run fails if another process has the port on the host (a
 /// second kernel with the same ports, too).

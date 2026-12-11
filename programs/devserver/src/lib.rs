@@ -47,10 +47,10 @@ pub struct Scenario {
     pub server: &'static Run,
     /// The server's network namespace.
     pub net: &'static Net,
-    /// The dashboard, on port 7000 in `net` (`purebin_dashboard::PORT`).
+    /// The dashboard, on port 7400 in `net` (`purebin_dashboard::PORT`).
     pub dashboard: &'static Dashboard,
     /// The file tree program (`app` and the published `node_modules`), on
-    /// port 7001 (`purebin_dashboard_files::PORT`).
+    /// port 7401 (`purebin_dashboard_files::PORT`).
     pub files: &'static FileTree,
 }
 

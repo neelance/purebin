@@ -49,7 +49,7 @@ runs), the observation does. The harness prints the client's response
 (from its output), the run counts (`fetch ran Nx`: how often the client
 executed), and moves the timeline to the next version (`app.next(step)`).
 The last version is observed by a second run of the client, against the
-file tree program (`net.serving(7001, files)`), after the others
+file tree program (`net.serving(7401, files)`), after the others
 (`purebin_machine::exit_code::phases`). The edits, version by version:
 
 1. `lib/greet.js` (read by the server): the server restarts.
@@ -76,7 +76,7 @@ and a second boot of the same kernel finds every execution there.
 
 For the last version (the app unchanged), the same client fetches the
 file tree program's view of
-`/node_modules/is-odd` (`purebin_dashboard_files`, port 7001 in the same
+`/node_modules/is-odd` (`purebin_dashboard_files`, port 7401 in the same
 `Net`), a listing of the published tree. Each server run prints `server:
 listening on port 8080`, so restarts show on stdout too. `expected.txt` is this kernel's own output; ~10 s emulated
 (npm three times, the server four, `fetch` six), ~2 s with `--accel`.

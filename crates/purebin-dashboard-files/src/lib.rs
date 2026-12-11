@@ -31,7 +31,7 @@ use purebin_posix::fs::{FileSystem, Files, Mounted, Tree};
 use purebin_posix::process;
 
 /// The file tree's port in its network namespace.
-pub const PORT: u16 = 7001;
+pub const PORT: u16 = 7401;
 
 /// The file tree program.
 pub struct FileTree {
@@ -44,10 +44,10 @@ pub struct FileTree {
 /// Starts the file tree program on [`PORT`] in `net`, showing nothing
 /// until [`FileTree::show`].
 pub fn serve(k: &mut Kernel, net: &'static Net) -> &'static FileTree {
-    const _: () = assert!(PORT == 7001); // the argument below
+    const _: () = assert!(PORT == 7401); // the argument below
     let p = k.process(
         purebin_machine::include_aligned!("../bin/files"),
-        &["files", "7001"],
+        &["files", "7401"],
     );
     p.named("files");
     k.serve(p); // runs for as long as the kernel does
@@ -92,9 +92,9 @@ impl FileTree {
 
     /// Makes it reachable from the host (xtask prints where).
     pub fn reachable_from_host(&self) -> &Self {
-        const _: () = assert!(PORT == 7001); // the record needs a literal
+        const _: () = assert!(PORT == 7401); // the record needs a literal
         self.net
-            .reachable_from_host(purebin_net::host_port!(7001, "files"));
+            .reachable_from_host(purebin_net::host_port!(7401, "files"));
         self
     }
 }

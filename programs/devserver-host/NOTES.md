@@ -8,11 +8,11 @@ host directory: `programs/devserver/app`, served read-only by xtask
 cargo xtask run devserver-host
 ```
 
-The server answers on port 8080, the dashboard on 7000 and the file
-tree program on 7001 (`s.net.reachable_from_host(purebin_net::host_port!(8080))`,
+The server answers on port 8080, the dashboard on 7400 and the file
+tree program on 7401 (`s.net.reachable_from_host(purebin_net::host_port!(8080))`,
 `s.dashboard.reachable_from_host()`, `s.files.reachable_from_host()`);
 xtask prints the URLs: gvproxy forwards the same ports on the Mac's
-127.0.0.1 (`http://127.0.0.1:8080/`, `:7000/`, `:7001/`), so one
+127.0.0.1 (`http://127.0.0.1:8080/`, `:7400/`, `:7401/`), so one
 instance runs at a time. The dashboard shows what npm and the server read (and missed), why and when
 each restarted, and when npm last published; the file tree `app` and the
 published `node_modules`, live. Node and npm come from the Nix binary cache (nixpkgs'

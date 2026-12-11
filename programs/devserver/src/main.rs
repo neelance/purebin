@@ -118,7 +118,7 @@ fn setup(k: &mut Kernel) {
     let serving = s.net.serving(8080, s.server);
     let get = fetch.run(&[], &[serving.into()]);
     let tree = fetch.run(
-        &["7001", "/api/files?path=/node_modules/is-odd"],
+        &["7401", "/api/files?path=/node_modules/is-odd"],
         &[s.net.serving(purebin_dashboard_files::PORT, s.files).into()],
     );
     // Each version is observed once the client has its answer, the server
