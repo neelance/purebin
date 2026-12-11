@@ -1,7 +1,7 @@
 # child-reads
 
-`bin/parent` (C, musl, `user/parent.c`) changes to `/src` and starts
-`bin/reader` (`user/reader.c`) with `posix_spawn`, then waits for it. The
+`bin/parent` (musl, `user/parent.rs`) changes to `/src` and starts
+`bin/reader` (`user/reader.rs`) with `posix_spawn`, then waits for it. The
 reader opens `in.txt` relative to the directory it inherited and prints it.
 The parent reads nothing of `/src` itself.
 
@@ -13,4 +13,4 @@ the reader opened. A rule or a cache key over the parent holds the
 child's read, so an edit of `in.txt` would run it again (a child's
 reads lost would give a stale cache hit).
 
-The binaries are built by xtask from `user/*.c` (zig) when they change.
+The binaries are built by xtask from `user/*.rs` (rustc) when they change.

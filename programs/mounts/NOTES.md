@@ -1,6 +1,6 @@
 # mounts
 
-Kernel for `bin/mounts`: a static C program (musl, `zig cc`) that checks
+Kernel for `bin/mounts`: a static musl program (`user/mounts.rs`) that checks
 path behavior across a mount point. The kernel mounts a tree at `/mnt`
 (written in the program's layer, like the root) and one at `/ro`
 (`files.mount_read_only`). It tests the library's
@@ -33,4 +33,4 @@ for writing, creating, `mkdir`, `unlink`, `rmdir`, `rename` within it
 
 ## Where the binary comes from
 
-`user/mounts.c`, built by xtask (zig, static musl).
+`user/mounts.rs`, built by xtask (rustc, static musl).

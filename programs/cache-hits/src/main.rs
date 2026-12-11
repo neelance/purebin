@@ -97,7 +97,7 @@ fn hits(k: &mut Kernel) -> &'static dyn ExitCode {
     })
 }
 
-/// The tool `show` (`user/show.c`), which shows what `/b/copy.txt` says.
+/// The tool `show` (`user/show.rs`), which shows what `/b/copy.txt` says.
 fn show(k: &mut Kernel) -> &'static Tool {
     Tool::new(k, "/bin/show", &["/src", "/b"], c_syscalls).files(
         "/bin",
@@ -105,7 +105,7 @@ fn show(k: &mut Kernel) -> &'static Tool {
     )
 }
 
-/// The tool "copy" (`user/copy.c`) copies `/src/in.txt` to `/copy.txt`
+/// The tool "copy" (`user/copy.rs`) copies `/src/in.txt` to `/copy.txt`
 /// after a 50 ms sleep, so the scheduler takes steps while an execution
 /// of it is in flight.
 fn copy(k: &mut Kernel) -> &'static Tool {
@@ -115,7 +115,7 @@ fn copy(k: &mut Kernel) -> &'static Tool {
     )
 }
 
-/// Part 2: runs of the tool "echo" (`user/echo.c`, which writes its
+/// Part 2: runs of the tool "echo" (`user/echo.rs`, which writes its
 /// argument into `/said.txt`) with argv `one` and `two`, and their report.
 fn argv(k: &mut Kernel) -> (&'static dyn ExitCode, impl Fn() + 'static) {
     let echo = Tool::new(k, "/bin/echo", &[], c_syscalls).files(
@@ -179,7 +179,7 @@ fn conf(k: &mut Kernel, elf: &'static [u8], conf: &'static [u8]) -> &'static Run
     tool.run(&[], &[])
 }
 
-/// What the C programs here (musl, stdio) call.
+/// What the programs here (musl, stdio) call.
 fn c_syscalls(p: &'static Process, fds: &'static Fds, files: &'static Files) {
     process::startup(p);
     mem::heap(p);

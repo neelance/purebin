@@ -1,6 +1,6 @@
 # leaks-outputs
 
-`bin/writer` (from `user/writer.c`, built by xtask with zig), a tool's
+`bin/writer` (from `user/writer.rs`, built by xtask with rustc), a tool's
 run, copies `/in/n` to `/n`, writes 20 KiB to `/data` and exits;
 its output is a tree. The harness changes `/in/n` 100 times
 (`purebin_timeline::steps`), and each time the run is executed again. The

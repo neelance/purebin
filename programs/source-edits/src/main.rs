@@ -70,7 +70,7 @@ fn setup(k: &mut Kernel) {
     )));
 }
 
-/// What the C program here (musl, stdio) calls.
+/// What the program here (musl, stdio) calls.
 fn c_syscalls(p: &'static Process, fds: &'static Fds, files: &'static Files) {
     process::startup(p);
     mem::heap(p);

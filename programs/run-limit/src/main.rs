@@ -1,5 +1,5 @@
 //! Kernel for a tool's limit on executions at once
-//! (`Tool::max_executions`). `nap` (`user/nap.c`) sleeps, then writes a
+//! (`Tool::max_executions`). `nap` (`user/nap.rs`) sleeps, then writes a
 //! file; while it sleeps the kernel starts the next run that must execute.
 //! There are two tools of it, one limited to two at once and one with room
 //! for all, each with four runs that all execute (no cache). Their setup

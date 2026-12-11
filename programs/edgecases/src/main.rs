@@ -25,7 +25,7 @@ fn setup(k: &mut Kernel) {
     let files = Files::new(fds, root);
     let poll = Poll::new(fds);
 
-    // Static musl C.
+    // Static, calling musl.
     process::startup(p);
     mem::heap(p);
     fd::io(p, fds);

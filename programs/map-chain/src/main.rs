@@ -1,5 +1,5 @@
 //! Kernel for a map whose runs are a chain per item: `gen` (codegen's
-//! tool) turns each `.def` into a `.h`, then a C step (`size`) reads that
+//! tool) turns each `.def` into a `.h`, then a second step (`size`) reads that
 //! `.h` from gen's output and writes `<name>.size`. Only the sizes are
 //! merged into the result. The input is a timeline of edits; which runs go
 //! again is the test. See NOTES.md.
@@ -67,7 +67,7 @@ fn setup(k: &mut Kernel) {
         "/bin",
         Tree::empty().file("/gen", purebin_machine::include_aligned!("../bin/gen")),
     );
-    // "size" (`user/size.c`), with gen's output at `/`.
+    // "size" (`user/size.rs`), with gen's output at `/`.
     let size = Tool::new(k, "/bin/size", &["/"], c_syscalls).files(
         "/bin",
         Tree::empty().file("/size", purebin_machine::include_aligned!("../bin/size")),
@@ -111,7 +111,7 @@ fn setup(k: &mut Kernel) {
     )));
 }
 
-/// What the C program here (musl, stdio) calls.
+/// What the program here (musl, stdio) calls.
 fn c_syscalls(p: &Process, fds: &'static Fds, files: &'static Files) {
     process::startup(p);
     mem::heap(p);

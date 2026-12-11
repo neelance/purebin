@@ -1,9 +1,9 @@
 # edgecases
 
-Kernel for `bin/edgecases`: a static C program (musl, pthreads, `zig cc`)
-that checks Linux behaviors purebin used to get wrong. They were found by
-comparing purebin's handlers with Fuchsia Starnix and gVisor. It tests the
-library, not a real application.
+Kernel for `bin/edgecases`: a static program (`user/edgecases.rs`: musl,
+pthreads) that checks Linux behaviors purebin used to get wrong. They
+were found by comparing purebin's handlers with Fuchsia Starnix and
+gVisor. It tests the library, not a real application.
 
 Each line prints what the kernel did (an errno name, a count, file
 contents), not a pass/fail judgment, so `expected.txt` is simply the

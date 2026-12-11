@@ -1,5 +1,5 @@
 //! Kernel for a crash in a graph: runs of the tool `crash`
-//! (`user/crash.c`), one told to crash (a null write, killed by SIGSEGV)
+//! (`user/crash.rs`), one told to crash (a null write, killed by SIGSEGV)
 //! and two not. One of those runs beside the crash, the other after it,
 //! as phases: the crash fails its run (status 139) and nothing else, and
 //! the kernel's exit code is the last run's, 0. A fault ends its process,

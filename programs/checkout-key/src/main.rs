@@ -39,7 +39,7 @@ fn setup(k: &mut Kernel) {
     // default the boot time, so at every boot). The run must decide once
     // the tree is there, not before; then it's a's cache hit.
     let branch = git.checkout(URL, git.resolve(URL, "master", purebin_run::world()));
-    // "show" (`user/show.c`) prints the files of the tree at `/src`. It
+    // "show" (`user/show.rs`) prints the files of the tree at `/src`. It
     // starts once the checkout is there.
     let show = Tool::new(k, "/bin/show", &["/src"], c_syscalls).files(
         "/bin",
@@ -66,7 +66,7 @@ fn setup(k: &mut Kernel) {
     ));
 }
 
-/// What the C program here (musl, stdio) calls.
+/// What the program here (musl, stdio) calls.
 fn c_syscalls(p: &Process, fds: &'static Fds, files: &'static Files) {
     process::startup(p);
     mem::heap(p);

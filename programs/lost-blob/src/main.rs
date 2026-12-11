@@ -1,5 +1,5 @@
 //! Kernel for an output whose bytes the action cache lost. `make`
-//! (`user/make.c`) writes a 1.5 MiB file, a blob of its own fetched when
+//! (`user/make.rs`) writes a 1.5 MiB file, a blob of its own fetched when
 //! opened, and a small one. `sum` (`cache-trees`' binary) reads them over
 //! `make`'s output at `/in`, with the input at `/in/src`.
 //!

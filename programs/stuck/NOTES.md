@@ -1,7 +1,7 @@
 # stuck
 
 A test of the kernel's failure path, not of a Linux program: `stuck`
-(`user/stuck.c`, static musl, built with zig) creates an empty file
+(`user/stuck.rs`, static musl, built with rustc) creates an empty file
 `/empty`, prints a line, then reads from a pipe whose write end it
 holds itself. Nothing can wake it, so the kernel reports a deadlock and
 exits with 103 (`expected_exit`). Exports still reach the host: the empty

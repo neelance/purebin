@@ -27,7 +27,7 @@ and exits. Its output is that file; overlaid on the tree
 copied (a copy of one not fetched yet would be empty), so the overlay
 hashes as the tree with the new file.
 
-Then `sum` (`user/sum.c`, in the tree at `/bin/sum`) runs from the first
+Then `sum` (`user/sum.rs`, in the tree at `/bin/sum`) runs from the first
 tree read back, mounted at `/in`: its binary's bytes are fetched before
 it starts (`Run`'s wait for its binary), and every file it opens is
 fetched then (the open waits for the pack it's in). It prints how many

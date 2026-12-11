@@ -15,7 +15,7 @@ one may make and how they are answered, which files exist, and how the
 programs are wired together. Like an LLM's harness, it decides what the
 program can see and do. Everything about a kernel is in its harness.
 
-Needs (Homebrew): rustup, qemu, zig (to build C test programs), podman
+Needs (Homebrew): rustup, qemu, podman
 (for its gvproxy: kernels that connect out), bazel-remote (the action
 cache). The crates and where to start in each: `CLAUDE.md`, "Layout";
 deferred improvements: `docs/IDEAS.md`. `cargo doc` in
@@ -25,7 +25,7 @@ is explained there, and this guide points to it.
 ## The loop
 
 ```bash
-cargo xtask new <name> path/to/prog.c   # scaffolds programs/<name>/ (and builds it)
+cargo xtask new <name> path/to/prog.rs  # scaffolds programs/<name>/ (and builds it)
 cargo xtask run <name>                  # stops at the first missing syscall
 # add the handler it suggests to programs/<name>/src/main.rs, run again, repeat
 ```
@@ -257,10 +257,10 @@ Typical sets (see `programs/*/src/main.rs`):
   `WRITEV` → `purebin_posix::console::writev` without descriptors), then
   `OPENAT` etc. for files.
 - **Dynamically linked glibc C:** `purebin_posix::fs::glibc(p, fds,
-  files)`, then `GETRANDOM` (`programs/hello-glibc`).
+  files)`, then what the program does (`programs/nix-hello`).
 - **glibc threads:** the glibc set plus `CLONE3` (`purebin_posix::thread::clone3`),
   `FUTEX`, `EXIT` (→ `purebin_posix::thread::exit_thread`), `GETTID`,
-  `RT_SIGACTION`, `RT_SIGPROCMASK`, `MADVISE` (`programs/cpp-threads`).
+  `RT_SIGACTION`, `RT_SIGPROCMASK`, `MADVISE` (`purebin_node`'s table).
 - **Node.js:** the glibc threads set plus clocks, identity (`CAPGET` →
   `purebin_posix::process::capget_none`, uids, `GETPID`, `READLINKAT` (its
   own path, `/proc/self/exe`: not there), `GETCWD`, `UNAME`, `SYSINFO`), `STATX` (its script
@@ -285,8 +285,8 @@ Typical sets (see `programs/*/src/main.rs`):
   `RT_SIGPROCMASK` (`programs/sqlite3`); writing adds `PWRITE64`, `FSYNC`,
   `UNLINKAT`, `FCHOWN`, `MREMAP` (`programs/sqlite3`).
 - **Directories:** `OPENAT`, `GETDENTS64`, `NEWFSTATAT`, `MKDIRAT`,
-  `UNLINKAT` (`AT_REMOVEDIR`), `CLOSE`, `LSEEK` for `rewinddir`; zig's
-  musl `opendir` asks for the CPU count (`SCHED_GETAFFINITY`).
+  `UNLINKAT` (`AT_REMOVEDIR`), `CLOSE`, `LSEEK` for `rewinddir`; musl's
+  `opendir` mallocs its buffer (`BRK`, `MMAP`).
 - **Rust std (musl):** `SET_TID_ADDRESS`, `PPOLL`, `RT_SIGACTION`,
   `RT_SIGPROCMASK`, `SIGALTSTACK`, `BRK`, `MMAP`, `MUNMAP`, `MPROTECT`,
   `WRITE`, `EXIT_GROUP`; `GETRANDOM` for HashMap, `CLOCK_GETTIME` for
@@ -331,11 +331,11 @@ Prefer the smallest behavior that keeps *this* program correct:
 
 ## Getting a binary
 
-- C: `zig cc -target aarch64-linux-musl -static -O2 -o out prog.c`, then
-  `llvm-objcopy --strip-debug out`: what xtask does for every `user/*.c`
-  with no build script (`programs/hello-c`).
-  zig's musl mallocs with `mmap` only and asks for the CPU count.
-- Rust: a standalone Cargo project in `user/` with its own `[workspace]`,
+- A test program: a file `user/<name>.rs`, built by xtask with `rustc
+  --target aarch64-unknown-linux-musl` (Rust's lld and bundled musl),
+  `no_std`, calling musl's functions as a C program would, `printf`
+  included (`programs/hello-c`; xtask's `user_bins` module: why).
+- Rust with its standard library: a standalone Cargo project in `user/` with its own `[workspace]`,
   `target = "aarch64-unknown-linux-musl"` and `linker = "rust-lld"`
   (`programs/hello-rust/user/`).
 - Go: built in the kernel by Go from the Nix store, a tool's run whose
@@ -375,14 +375,12 @@ let run = tool.run(&[], &[glibc.store().into(), glibc.tree("lib").into()]); // /
 k.exit_code(purebin_run::evaluate(run));
 ```
 
-- See `programs/hello-glibc`. A library glibc hasn't shows as "error
-  while loading shared libraries" (exit 127): take it from its store
-  path too.
-- `zig cc -target aarch64-linux-gnu.2.28` builds a binary for an older
-  glibc, which runs with any newer one (`programs/hello-glibc`,
-  `programs/cpp-threads`). Programs from the Nix store name their loader
-  and libraries by store path: only `/nix/store` to mount
-  (`programs/nix-hello`, `programs/sqlite3`).
+- A library glibc hasn't shows as "error while loading shared
+  libraries" (exit 127): take it from its store path too.
+- Programs from the Nix store name their loader and libraries by store
+  path: only `/nix/store` to mount (`programs/nix-hello`,
+  `programs/sqlite3`). A binary built elsewhere names
+  `/lib/ld-linux-aarch64.so.1`, as above.
 - Reports name the file for addresses in a library
   (`pc 0x200017f770 (libc.so.6+0x9f770) <__ptmalloc_init+0x48>`).
 

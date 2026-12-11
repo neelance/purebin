@@ -1,4 +1,4 @@
-//! Kernel for a tool's output: one program (`user/change.c`) changes its
+//! Kernel for a tool's output: one program (`user/change.rs`) changes its
 //! input at `/`. It appends to a file, deletes one, makes an empty
 //! directory, a file in `/tmp` and its result in `/out`. Its output is
 //! what it wrote but `/tmp`. The input with the output overlaid
@@ -90,7 +90,7 @@ fn setup(k: &mut Kernel) {
     )));
 }
 
-/// What the C program here (musl) calls.
+/// What the program here (musl) calls.
 fn c_syscalls(p: &'static Process, fds: &'static Fds, files: &'static Files) {
     process::startup(p);
     fd::io(p, fds);

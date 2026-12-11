@@ -1,6 +1,6 @@
 # overlay
 
-`bin/overlay` (C, musl, `user/overlay.c`), a tool, changes its inputs:
+`bin/overlay` (Rust on musl, `user/overlay.rs`), a tool, changes its inputs:
 it appends to a file of the tree at `/in`, deletes a file and makes it
 again, deletes a directory, puts a link in its place (a path through it
 follows the link) and makes the directory again (empty: nothing of the
@@ -18,5 +18,5 @@ a directory with entries below is `EXDEV` there too).
 
 ## Where the binary comes from
 
-`user/overlay.c`, built by xtask with zig when it changed (`bin/`
+`user/overlay.rs`, built by xtask with rustc when it changed (`bin/`
 isn't in the repository).

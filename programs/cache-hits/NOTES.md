@@ -12,7 +12,7 @@ a scratch tree), the same arguments and the same inputs. Each executes:
 the action cache keys a run by its tool's position in the kernel, so
 another tool's records aren't a run's, whatever its binary (a tool's
 setup, which reads can't see, could differ). `c`, a run of its own tool
-(`user/show.c`), executes once `b` has its output (it mounts `b`'s) and
+(`user/show.rs`), executes once `b` has its output (it mounts `b`'s) and
 shows what it got. Then the harness edits `/src/in.txt`: `a` and `b`
 execute again, and `c` executes again with `b`'s new output. An
 execution in flight with the same key is waited for only by a labelled
@@ -20,7 +20,7 @@ tool's runs (part 3).
 
 ## 2. Runs that differ only in their arguments
 
-Two runs, `a` and `b`, of the tool `echo` (`user/echo.c`: its argument
+Two runs, `a` and `b`, of the tool `echo` (`user/echo.rs`: its argument
 into `/said.txt`), with argv `one` and `two` and no inputs (a root,
 `Tool::root`). They read nothing that tells them apart: only the
 arguments do, so a run's key holds argv (and the environment): `b` is
@@ -35,7 +35,7 @@ its root (`Tool::root`) and its own files (`Tool::files`: its binary, at
 `/bin/conf`), the harness's, recorded as inputs after the others. Four tools
 of one label stand for four kernels: `a` executes, `b` (the
 same) waits for it and hits, `c` (another `/etc/conf.txt` in its root)
-and `d` (another binary, `user/conf2.c`, which writes "v2 " first) miss.
+and `d` (another binary, `user/conf2.rs`, which writes "v2 " first) miss.
 
 Labelled records are kept across tests (the action cache), so
 which run executed depends on earlier runs: the output is each run's
@@ -45,6 +45,6 @@ the terminal.
 
 ## Where the binaries come from
 
-`user/copy.c`, `user/show.c`, `user/echo.c`, `user/conf.c` and
-`user/conf2.c`, built by xtask with zig when they changed (`bin/` isn't
+`user/copy.rs`, `user/show.rs`, `user/echo.rs`, `user/conf.rs` and
+`user/conf2.rs`, built by xtask with rustc when they changed (`bin/` isn't
 in the repository). One syscall table serves them all.

@@ -76,7 +76,7 @@ fn setup(k: &mut Kernel) {
     ));
 }
 
-/// The tool "say" (`user/say.c`) prints its first argument and exits with
+/// The tool "say" (`user/say.rs`) prints its first argument and exits with
 /// its second (0 if none). Its input (at `/in`) only orders runs.
 fn say(k: &mut Kernel) -> &'static Tool {
     Tool::new(k, "/bin/say", &["/in"], |p, fds, _| {

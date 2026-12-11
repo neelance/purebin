@@ -15,7 +15,7 @@ fn setup(k: &mut Kernel) {
         &["parallel"],
     );
 
-    // Static musl C.
+    // Static musl.
     process::startup(p);
     mem::heap(p); // brk, mmap, munmap
     purebin_machine::syscalls!(p, {

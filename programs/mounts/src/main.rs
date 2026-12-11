@@ -30,7 +30,7 @@ fn setup(k: &mut Kernel) {
             .file("/sub/x.txt", b"x"),
     );
 
-    // Static musl C.
+    // Static musl.
     process::startup(p);
     mem::heap(p);
     fd::io(p, fds);

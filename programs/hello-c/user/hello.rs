@@ -32,7 +32,11 @@ unsafe extern "C" fn main(argc: c_int, argv: *const *const c_char) -> c_int {
             printf(c"argv[%d] = %s\n".as_ptr(), i, *argv.add(i as usize));
         }
         let greeting = getenv(c"GREETING".as_ptr());
-        let greeting = if greeting.is_null() { c"(unset)".as_ptr() } else { greeting };
+        let greeting = if greeting.is_null() {
+            c"(unset)".as_ptr()
+        } else {
+            greeting
+        };
         printf(c"GREETING = %s\n".as_ptr(), greeting);
 
         // Small and large allocations exercise both brk and mmap in musl's malloc.

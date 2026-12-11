@@ -18,7 +18,7 @@ the upper hides it. A tree whose contents come later (`Tree::stored`,
 with a `Load` of the harness's that holds them back until told): the
 tree at a path of it is nothing until then, and the same value when
 asked again; once they come, it and an overlay over the tree hash, and
-identify, as they would have. Then a C program (`user/show.c`) reads files and a
+identify, as they would have. Then a program (`user/show.rs`) reads files and a
 link of the tree mounted at `/data`, a file tree mounted at `/one.txt`
 (a file there), and nothing mounted at `/none` (missing).
 
@@ -30,4 +30,4 @@ when it started (`Files::mount` of a `Var`), while the source already
 says `two`. (This was `programs/map-snapshot`, with a map, a C reader
 and a sleep; any variable shows it.)
 
-`bin/show` is built by xtask from `user/show.c` (zig) when it changes.
+`bin/show` is built by xtask from `user/show.rs` (rustc) when it changes.

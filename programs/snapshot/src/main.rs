@@ -1,5 +1,5 @@
 //! Kernel for a tool whose executions continue a snapshot
-//! (`Tool::snapshot`). `snap` (`user/snap.c`) reads `/in/config`, starts a
+//! (`Tool::snapshot`). `snap` (`user/snap.rs`) reads `/in/config`, starts a
 //! helper thread waiting in `epoll_wait` on an eventfd, then reads its
 //! run's entry from descriptor 3, where the snapshot is taken. Three runs
 //! go over one input, the others waiting for the first's snapshot; then

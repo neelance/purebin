@@ -1,6 +1,6 @@
 # spawn
 
-`bin/parent` (C, musl, `user/parent.c`) starts `bin/child` with
+`bin/parent` (musl, `user/parent.rs`) starts `bin/child` with
 `posix_spawn`: musl's `posix_spawn` makes a child with `clone(CLONE_VM |
 CLONE_VFORK)` that runs on a stack in the parent's memory, applies the file
 actions (`dup2` of the pipe's write end to stdout) to its own copy of the
@@ -33,4 +33,4 @@ Shortcuts (see `purebin_posix::spawn` and `purebin_machine::signal`): `SIGCHLD`
 is the only signal raised; `rt_sigprocmask` is accepted and ignored; the child's descriptor table and `Files` (none
 here) are made by its program's setup.
 
-The binaries are built by xtask from `user/*.c` (zig) when they change.
+The binaries are built by xtask from `user/*.rs` (rustc) when they change.

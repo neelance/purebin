@@ -1,7 +1,7 @@
 //! Host-side tool. Usage:
 //!
 //! ```text
-//!   cargo xtask new <program> <source.c>     scaffold programs/<program>/
+//!   cargo xtask new <program> <source.rs>    scaffold programs/<program>/
 //!   cargo xtask run <program> [--release]     build and boot interactively
 //!       (or a path to a kernel's crate outside programs/, see below)
 //!   cargo xtask trace <program> [--release]   same, logging every syscall
@@ -154,7 +154,7 @@ fn main() -> ExitCode {
         _ => {
             let flags = "[--release] [--accel|--emulate] [--fp-save-always]";
             eprintln!(
-                "usage: cargo xtask new <program> <source.c>\n       \
+                "usage: cargo xtask new <program> <source.rs>\n       \
                  cargo xtask run <program|path> [name=value...] {flags}\n       \
                  cargo xtask trace <program|path> [name=value...] {flags} [--only=futex,clone,...]\n       \
                  cargo xtask test [program...] {flags}"
@@ -1761,19 +1761,19 @@ fn new(name: &str, source: &Path) -> ExitCode {
         return fail(&format!("programs/{name} already exists"));
     }
     // The binary is built from its source (`bin/` isn't in the repository).
-    if source.extension().is_none_or(|e| e != "c") {
+    if source.extension().is_none_or(|e| e != "rs") {
         return fail(
-            "give a C source (.c); for other languages write programs/<name>/user/ (a Cargo project, or anything with a build.sh), and take existing programs from the Nix store (see README.md)",
+            "give a Rust source (.rs: no_std, calling musl's libc, as programs/hello-c/user/hello.rs); else write programs/<name>/user/ (a Cargo project, or anything with a build.sh), or take an existing program from the Nix store (see README.md)",
         );
     }
-    let c_source = match fs::read(source) {
+    let rs_source = match fs::read(source) {
         Ok(b) => b,
         Err(e) => return fail(&format!("{}: {e}", source.display())),
     };
     let bin_name = source.file_stem().unwrap().to_string_lossy().into_owned();
     let made = (|| -> io::Result<()> {
         fs::create_dir_all(dir.join("user"))?;
-        fs::write(dir.join("user").join(format!("{bin_name}.c")), &c_source)?;
+        fs::write(dir.join("user").join(format!("{bin_name}.rs")), &rs_source)?;
         Ok(())
     })();
     if let Err(e) = made {
@@ -1820,7 +1820,7 @@ fn new(name: &str, source: &Path) -> ExitCode {
             format!(
                 "# {name}\n\nKernel for `bin/{bin_name}`.\n\n\
              ## Shortcuts taken\n\n- (none yet)\n\n\
-             ## Where the binary comes from\n\n`user/{bin_name}.c`, built by xtask with zig when it changed (`bin/`\n\
+             ## Where the binary comes from\n\n`user/{bin_name}.rs`, built by xtask with rustc when it changed (`bin/`\n\
              isn't in the repository).\n"
             ),
         ),
@@ -1836,7 +1836,7 @@ fn new(name: &str, source: &Path) -> ExitCode {
         return fail(&e.to_string());
     }
     println!(
-        "created programs/{name}/ with src/main.rs, user/{bin_name}.c (built: bin/{bin_name}), NOTES.md"
+        "created programs/{name}/ with src/main.rs, user/{bin_name}.rs (built: bin/{bin_name}), NOTES.md"
     );
     println!("next: cargo xtask run {name}   (stops at the first unimplemented syscall)");
     println!("also add, as needed:");

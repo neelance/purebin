@@ -2,7 +2,7 @@
 
 Two checkouts of octocat/Hello-World by commit: master (`7fd1a60b`, a
 README) and the `test` branch's commit (`b3cbd5bb`, a README and a
-CONTRIBUTING.md). The tool `show` (`user/show.c`: the first line of
+CONTRIBUTING.md). The tool `show` (`user/show.rs`: the first line of
 each file into `/result.txt`, "missing" if absent) has a run over
 each tree at `/src`.
 
@@ -18,4 +18,4 @@ the branch (an empty tree: a miss): then it's `a`'s cache hit.
 
 Needs github.com: the branch is resolved at every boot (the trees are
 cached after the first time).
-`bin/show` is built by xtask from `user/show.c` (zig) when it changes.
+`bin/show` is built by xtask from `user/show.rs` (rustc) when it changes.

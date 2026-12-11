@@ -1,7 +1,7 @@
 # behind-failure
 
-A program behind a failed run. The tool "fail" (`user/fail.c`) writes
-`/made.txt` and exits 2; the tool `show` (`user/show.c`) mounts
+A program behind a failed run. The tool "fail" (`user/fail.rs`) writes
+`/made.txt` and exits 2; the tool `show` (`user/show.rs`) mounts
 that run's output at `/made` and would print it. A run's output is ready
 only after a success (`Run::output`), so `show`'s run is behind a failure
 (`Node::failed`, computed from its input): it never executes, and its
@@ -15,4 +15,4 @@ exiting.
 A harness that wants the failure's own status as its exit code says so:
 `first_failure(&[made, p])`.
 
-The binaries are built by xtask from `user/*.c` (zig).
+The binaries are built by xtask from `user/*.rs` (rustc).

@@ -1,6 +1,6 @@
 # cancel-run
 
-Two runs of the tool "join" (`bin/join`, from `user/join.c`: reads
+Two runs of the tool "join" (`bin/join`, from `user/join.rs`: reads
 `/src/a.txt`, says so on stderr, sleeps 500 ms, reads `/src/b.txt`,
 writes both to `/out.txt`), each on a `Timeline` of its own. A goal
 of the harness (`EditWhileRunning`) moves each timeline on while that

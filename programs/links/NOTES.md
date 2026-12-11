@@ -1,6 +1,7 @@
 # links
 
-Kernel for `bin/links`: a static C program (musl, `zig cc`) that checks
+Kernel for `bin/links`: a static musl program (Rust calling
+musl's functions) that checks
 symbolic links: creating and reading them, `stat` vs `lstat`, following
 through a file, a directory (and `..` after it), a chain, a loop
 (`ELOOP`), `O_NOFOLLOW`, dangling links (and `O_CREAT` creating the
@@ -29,4 +30,4 @@ The listing is printed sorted (Linux lists in hash order).
 
 ## Where the binary comes from
 
-`user/links.c`, built by xtask (zig, static musl).
+`user/links.rs`, built by xtask (rustc, static musl).

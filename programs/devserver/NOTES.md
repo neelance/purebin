@@ -28,8 +28,8 @@ trying it by hand).
 - `node_modules` is mounted over `/app/node_modules` in each program's
   own namespace: it never appears in the app directory.
 
-- `fetch` (`bin/fetch`, a static C program from `user/fetch.c`, musl,
-  `zig cc`) is an HTTP client in the same `Net`, a tool: it gets
+- `fetch` (`bin/fetch`, a static musl program from
+  `user/fetch.rs`) is an HTTP client in the same `Net`, a tool: it gets
   `http://127.0.0.1:8080/` and prints the status line and body, its
   stdout its output (`tool.stdout_to("/response")`). Its input is
   `net.serving(8080, server)`: what the server serves, named by the

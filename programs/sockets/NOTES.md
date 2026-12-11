@@ -1,6 +1,6 @@
 # sockets
 
-Kernel for `bin/sockets`: a static C program (musl, `zig cc`, source in
+Kernel for `bin/sockets`: a static program (Rust on musl's libc, source in
 `user/`) that uses TCP over loopback within one process, through
 `purebin_net` (a `Net` namespace, `Sockets` bound to it and the descriptor
 table). It checks:
@@ -24,8 +24,9 @@ table). It checks:
 
 It prints nothing that depends on the kernel's choices (ephemeral ports
 show as "an ephemeral port", no buffer sizes). `expected.txt` is the
-output of the same binary on Linux (7.1, arm64, a Podman VM), identical
-over two runs:
+output on Linux (7.1, arm64, a Podman VM) of the program's C version,
+which made the same calls, identical over two runs. To run the binary
+there:
 
 ```bash
 podman machine ssh 'd=$(mktemp -d) && cd $d && cat > ./sockets && chmod +x ./sockets && ./sockets; cd / && rm -rf $d' < bin/sockets

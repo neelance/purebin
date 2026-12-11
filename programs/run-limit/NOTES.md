@@ -1,7 +1,7 @@
 # run-limit
 
 Kernel for a tool's limit on executions at once (`Tool::max_executions`).
-`bin/nap` (`user/nap.c`) sleeps 20 ms, then writes `out/<argv[1]>`
+`bin/nap` (`user/nap.rs`) sleeps 20 ms, then writes `out/<argv[1]>`
 in its working directory, `/work`, where the tools' setup puts it.
 While its thread sleeps no thread can run, so the graph's evaluator
 starts the next run that must execute, up to the tool's limit (by
@@ -20,5 +20,5 @@ too.
 
 ## Where the binary comes from
 
-`user/nap.c`, built by xtask with zig when it changed (`bin/`
+`user/nap.rs`, built by xtask with rustc when it changed (`bin/`
 isn't in the repository).

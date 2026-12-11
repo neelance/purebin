@@ -30,7 +30,7 @@ fn setup(k: &mut Kernel) {
     cache.use_for_runs();
     let downloads = Downloads::new(k, cache, net);
     let nix = downloads.nix();
-    // "version" (`user/version.c`) prints npm's version from
+    // "version" (`user/version.rs`) prints npm's version from
     // `/src/package.json`, with npm's tree (`lib/node_modules/npm` of its
     // store path) at `/src`.
     let version = Tool::new(k, "/bin/version", &["/src"], c_syscalls).files(
@@ -65,7 +65,7 @@ fn setup(k: &mut Kernel) {
     ));
 }
 
-/// What the C program here (musl, stdio) calls.
+/// What the program here (musl, stdio) calls.
 fn c_syscalls(p: &Process, fds: &'static Fds, files: &'static Files) {
     process::startup(p);
     mem::heap(p);

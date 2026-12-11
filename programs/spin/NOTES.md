@@ -1,6 +1,6 @@
 # spin
 
-Kernel for `bin/spin`: a static C program (musl pthreads via `zig cc`)
+Kernel for `bin/spin`: a static program (Rust on musl's pthreads)
 that tests preemption rather than a real application. Two threads wait
 for each other by spinning on an atomic flag, with no syscall in the
 loop:

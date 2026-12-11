@@ -8,5 +8,5 @@ Kernel for `bin/crash`.
 
 ## Where the binary comes from
 
-`user/crash.c`, built by xtask with zig when it changed (`bin/`
+`user/crash.rs`, built by xtask with rustc when it changed (`bin/`
 isn't in the repository).

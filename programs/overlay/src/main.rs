@@ -9,7 +9,7 @@
 
 use purebin_machine::{Kernel, exit_code};
 use purebin_posix::fs::Tree;
-use purebin_posix::{fd, process};
+use purebin_posix::{fd, mem, process};
 use purebin_run::Tool;
 
 purebin_machine::entry!(setup);
@@ -38,6 +38,8 @@ fn setup(k: &mut Kernel) {
             FCNTL      => fds.fcntl(),
             MMAP       => fds.mmap(),
             MUNMAP     => fds.munmap(),
+            // musl's malloc (opendir's buffer) starts with the break.
+            BRK        => mem::brk,
         });
     })
     .files(

@@ -90,14 +90,13 @@ To write a kernel for a program, read `README.md` first.
 
 ## Commands
 
-Tools (Homebrew): rustup, qemu, zig (builds C test programs; xtask builds
-every program's binary from source before kernels), podman (for its
+Tools (Homebrew): rustup, qemu, podman (for its
 gvproxy: kernels that connect out or use the action cache), bazel-remote
 (the action cache), and Xcode's clang (`hello-asm`). Rust targets
 (from rust-toolchain.toml): aarch64-unknown-none-softfloat (kernels),
 aarch64-unknown-linux-musl (Rust test programs). rustup is keg-only: prefix with `export PATH=/opt/homebrew/opt/rustup/bin:$PATH` if `cargo` is missing.
 
-- `cargo xtask new <program> <source.c>` — scaffold a program kernel (its `user/`, built)
+- `cargo xtask new <program> <source.rs>` — scaffold a program kernel (its `user/`, built)
 - `cargo xtask run <program>` — build and boot in QEMU (exit code = kernel's exit code);
   `<program>` may be a path to a kernel's crate elsewhere (a workspace of
   its own, purebin's crates by path: `cargo xtask run ../project/harness`)

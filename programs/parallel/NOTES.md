@@ -1,6 +1,6 @@
 # parallel
 
-Kernel for `bin/parallel` (C, musl pthreads, `user/parallel.c`): a
+Kernel for `bin/parallel` (musl pthreads, `user/parallel.rs`): a
 process's threads on several cores at once.
 
 - **Ping-pong.** Two threads pass a turn back and forth 20,000 times by
@@ -32,5 +32,5 @@ process's threads on several cores at once.
 
 ## Where the binary comes from
 
-`user/parallel.c`, built by xtask with zig when it changed (`bin/`
+`user/parallel.rs`, built by xtask with rustc when it changed (`bin/`
 isn't in the repository).

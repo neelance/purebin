@@ -1,6 +1,6 @@
 # lazy
 
-Two runs of a tool (`user/say.c`: prints its first argument, exits with
+Two runs of a tool (`user/say.rs`: prints its first argument, exits with
 its second) make the kernel's exit code
 (`purebin_run::graph::first_failure(&[hello, fails])`, evaluated: the second
 exits with 3, so the kernel does). Next to them, nothing anyone needs:
@@ -13,4 +13,4 @@ map doesn't run its tool, and the store path isn't fetched. A report
 then exits with their merged code.
 
 `bin/gen` is `programs/codegen`'s (a link); `bin/say` is built by
-xtask from `user/say.c` (zig).
+xtask from `user/say.rs` (rustc).

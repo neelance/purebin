@@ -1,9 +1,9 @@
 # threads
 
-Kernel for `bin/threads`: a static C program (musl pthreads via `zig cc`)
+Kernel for `bin/threads`: a static program (Rust on musl's pthreads)
 that tests the library's thread support rather than a real application.
 Four threads hold values in FP/SIMD registers (v0, v16, v31, both halves,
-plus FPCR's rounding mode) and in a `__thread` variable across raw
+plus FPCR's rounding mode) and in a thread-local variable (`.tbss`) across raw
 `sched_yield` syscalls, so every yield switches threads; they also share a
 mutex-protected counter, wait on a condition variable, sleep, and are joined.
 Then 600 threads are alive at once (each waits until all exist), more
@@ -33,4 +33,4 @@ stdio prints nothing.
 
 ## Where the binary comes from
 
-`user/threads.c`, built by xtask (needs `zig` and `rustc`).
+`user/threads.rs`, built by xtask with rustc.

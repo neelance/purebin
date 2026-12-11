@@ -1,6 +1,6 @@
 # leaks
 
-`bin/spawner` (from `user/spawner.c`, built by xtask with zig)
+`bin/spawner` (from `user/spawner.rs`, built by xtask with rustc)
 starts itself as a child 100 times (`posix_spawn`: vfork, then `execve`
 into the `child` program), waiting for each. After the 10th and the
 100th it calls `sync()`, which the harness answers by measuring the

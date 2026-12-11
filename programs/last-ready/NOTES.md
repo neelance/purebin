@@ -1,6 +1,6 @@
 # last-ready
 
-Three runs of the tool "copy" (`user/copy.c`: copies `/in.txt` to
+Three runs of the tool "copy" (`user/copy.rs`: copies `/in.txt` to
 `/in.txt`, exits 1 if it says "fail"). `check` copies a
 timeline's `/in.txt`; `strict` and `lenient` copy check's output on.
 

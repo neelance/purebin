@@ -1,0 +1,186 @@
+//! gen: a stand-in code generator for purebin's mapped build step
+//! (programs/codegen). `gen /dir/name.def` reads the .def file and the files
+//! its `include <path>` lines name, and writes two files next to it:
+//! /dir/name.h (the lines, uppercased, as comments) and
+//! /dir/name.count (how many lines). A line `fail` makes it exit 3.
+
+#![no_std]
+#![no_main]
+
+use core::ffi::{c_char, c_int, c_uint, c_void};
+
+#[panic_handler]
+fn panic(_: &core::panic::PanicInfo) -> ! {
+    unsafe { abort() }
+}
+
+/// musl's `FILE`, opaque.
+#[repr(C)]
+struct FILE {
+    _private: [u8; 0],
+}
+
+#[link(name = "c")]
+unsafe extern "C" {
+    static mut stderr: *mut FILE;
+    fn abort() -> !;
+    fn exit(code: c_int) -> !;
+    fn fprintf(f: *mut FILE, format: *const c_char, ...) -> c_int;
+    fn snprintf(s: *mut c_char, n: usize, format: *const c_char, ...) -> c_int;
+    fn strlen(s: *const c_char) -> usize;
+    fn strcmp(a: *const c_char, b: *const c_char) -> c_int;
+    fn strncmp(a: *const c_char, b: *const c_char, n: usize) -> c_int;
+    fn strncpy(d: *mut c_char, s: *const c_char, n: usize) -> *mut c_char;
+    fn strcpy(d: *mut c_char, s: *const c_char) -> *mut c_char;
+    fn strrchr(s: *const c_char, c: c_int) -> *mut c_char;
+    fn strtok(s: *mut c_char, sep: *const c_char) -> *mut c_char;
+    fn toupper(c: c_int) -> c_int;
+    fn open(path: *const c_char, flags: c_int, ...) -> c_int;
+    fn read(fd: c_int, buf: *mut c_void, n: usize) -> isize;
+    fn write(fd: c_int, buf: *const c_void, n: usize) -> isize;
+    fn close(fd: c_int) -> c_int;
+    fn mkdir(path: *const c_char, mode: c_uint) -> c_int;
+}
+
+const O_RDONLY: c_int = 0;
+const O_WRONLY: c_int = 1;
+const O_CREAT: c_int = 0o100;
+const O_TRUNC: c_int = 0o1000;
+
+const TEXT_SIZE: usize = 1 << 16;
+static mut TEXT: [c_char; TEXT_SIZE] = [0; TEXT_SIZE];
+static mut LEN: usize = 0;
+
+unsafe fn append(path: *const c_char) -> c_int {
+    unsafe {
+        let text = (&raw mut TEXT).cast::<c_char>();
+        let fd = open(path, O_RDONLY);
+        if fd < 0 {
+            fprintf(stderr, c"gen: can't open %s\n".as_ptr(), path);
+            return -1;
+        }
+        loop {
+            let n = read(fd, text.add(LEN).cast(), TEXT_SIZE - 1 - LEN);
+            if n <= 0 {
+                break;
+            }
+            LEN += n as usize;
+        }
+        close(fd);
+        *text.add(LEN) = 0;
+        0
+    }
+}
+
+unsafe fn write_file(path: *const c_char, data: *const c_char) {
+    unsafe {
+        let fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0o644 as c_uint);
+        if fd < 0 {
+            fprintf(stderr, c"gen: can't create %s\n".as_ptr(), path);
+            exit(1);
+        }
+        write(fd, data.cast(), strlen(data));
+        close(fd);
+    }
+}
+
+const HEADER_SIZE: usize = 1 << 17;
+static mut HEADER: [c_char; HEADER_SIZE] = [0; HEADER_SIZE];
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn main(argc: c_int, argv: *const *const c_char) -> c_int {
+    unsafe {
+        if argc != 2 {
+            return 2;
+        }
+        let text = (&raw mut TEXT).cast::<c_char>();
+        let src = *argv.add(1);
+        if append(src) != 0 {
+            return 1;
+        }
+        // Lines `include <path>`: their contents follow (once, not nested).
+        let mut own = [0 as c_char; 1 << 12];
+        strncpy(own.as_mut_ptr(), text, own.len() - 1);
+        let mut line = strtok(own.as_mut_ptr(), c"\n".as_ptr());
+        while !line.is_null() {
+            if strncmp(line, c"include ".as_ptr(), 8) == 0 {
+                let mut inc = [0 as c_char; 256];
+                snprintf(inc.as_mut_ptr(), inc.len(), c"/%s".as_ptr(), line.add(8));
+                if append(inc.as_ptr()) != 0 {
+                    return 1;
+                }
+            }
+            line = strtok(core::ptr::null_mut(), c"\n".as_ptr());
+        }
+        // The name without .def, and its directories (made if missing, from
+        // the root on: "/" is there).
+        let mut base = [0 as c_char; 256];
+        let mut dir = [0 as c_char; 256];
+        snprintf(base.as_mut_ptr(), base.len(), c"%s".as_ptr(), src);
+        let dot = strrchr(base.as_ptr(), b'.' as c_int);
+        if !dot.is_null() {
+            *dot = 0;
+        }
+        strcpy(dir.as_mut_ptr(), base.as_ptr());
+        let mut p = dir.as_mut_ptr();
+        while *p != 0 {
+            if *p == b'/' as c_char {
+                *p = 0;
+                mkdir(
+                    if dir[0] != 0 {
+                        dir.as_ptr()
+                    } else {
+                        c"/".as_ptr()
+                    },
+                    0o755,
+                );
+                *p = b'/' as c_char;
+            }
+            p = p.add(1);
+        }
+        let header = (&raw mut HEADER).cast::<c_char>();
+        let mut lines: c_int = 0;
+        let mut at = snprintf(
+            header,
+            HEADER_SIZE,
+            c"// generated by gen from %s\n".as_ptr(),
+            src,
+        ) as usize;
+        let mut line = strtok(text, c"\n".as_ptr());
+        while !line.is_null() {
+            if strcmp(line, c"fail".as_ptr()) == 0 {
+                fprintf(stderr, c"gen: %s says fail\n".as_ptr(), src);
+                return 3;
+            }
+            if strncmp(line, c"include ".as_ptr(), 8) != 0 {
+                let mut c = line;
+                while *c != 0 {
+                    *c = toupper(c_int::from(*c as u8)) as c_char;
+                    c = c.add(1);
+                }
+                at +=
+                    snprintf(header.add(at), HEADER_SIZE - at, c"// %s\n".as_ptr(), line) as usize;
+                lines += 1;
+            }
+            line = strtok(core::ptr::null_mut(), c"\n".as_ptr());
+        }
+        let mut path = [0 as c_char; 300];
+        let mut count = [0 as c_char; 32];
+        snprintf(
+            path.as_mut_ptr(),
+            path.len(),
+            c"%s.h".as_ptr(),
+            base.as_ptr(),
+        );
+        write_file(path.as_ptr(), header);
+        snprintf(
+            path.as_mut_ptr(),
+            path.len(),
+            c"%s.count".as_ptr(),
+            base.as_ptr(),
+        );
+        snprintf(count.as_mut_ptr(), count.len(), c"%d\n".as_ptr(), lines);
+        write_file(path.as_ptr(), count.as_ptr());
+        0
+    }
+}

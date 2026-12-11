@@ -130,7 +130,7 @@ fn c_syscalls(p: &'static Process, fds: &'static Fds, files: &'static Files) {
 
 /// 3000 small files in 40 directories (`/pkg-NN/lib/fNNNN.js`, packed), a
 /// file of 400 KiB (a blob of its own), a symbolic link and `sum`
-/// (`user/sum.c`) at `/bin/sum`. The tree is over the cache's `EAGER`, so
+/// (`user/sum.rs`) at `/bin/sum`. The tree is over the cache's `EAGER`, so
 /// read back, its files are fetched when opened.
 fn tree() -> Tree {
     let mut b = TreeBuilder::new();

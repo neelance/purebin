@@ -24,7 +24,7 @@ fn setup(k: &mut Kernel) {
     files.export("/data/in.txt");
     files.export("/report.txt");
 
-    // Startup (musl + Zig's malloc).
+    // Startup (musl and its malloc).
     process::startup(p);
     mem::heap(p);
     fd::io(p, fds);

@@ -1,7 +1,7 @@
 # hostfs
 
-Kernel for `bin/hostfs`: a static C program (musl, `zig cc`, source in
-`user/`) that reads a host directory mounted read-only at `/app`. The
+Kernel for `bin/hostfs`: a static musl program (Rust calling musl's
+functions, source in `user/`) that reads a host directory mounted read-only at `/app`. The
 directory is `share/`, declared in the harness with
 `purebin_host::Host::new(purebin_host::host_dir!("../share"))`; xtask finds the
 declaration in the kernel image and serves the directory's trees to the

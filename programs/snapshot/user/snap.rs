@@ -1,0 +1,146 @@
+//! A tool whose executions continue a snapshot (`Tool::snapshot`): its
+//! startup reads /in/config and starts a helper thread that waits in
+//! epoll_wait on an eventfd; then the main thread reads its run's entry
+//! from descriptor 3 (the snapshot point), hands it to the helper through
+//! the eventfd, and the helper writes /out/<entry> with a byte the startup
+//! wrote to a pipe. A second helper computes meanwhile, spinning until the
+//! main thread has its entry: at the snapshot point it runs on another core,
+//! so taking the snapshot waits for it to leave that core.
+
+#![no_std]
+#![no_main]
+
+use core::ffi::{c_char, c_int, c_uint, c_ulong, c_void};
+use core::ptr::null_mut;
+use core::sync::atomic::{AtomicI32, Ordering};
+
+#[panic_handler]
+fn panic(_: &core::panic::PanicInfo) -> ! {
+    unsafe { abort() }
+}
+
+/// musl's `FILE`, opaque.
+#[repr(C)]
+struct FILE {
+    _private: [u8; 0],
+}
+
+/// `struct epoll_event`: not packed on aarch64 (only on x86_64), so the
+/// data is at offset 8.
+#[repr(C)]
+struct epoll_event {
+    events: u32,
+    data: u64,
+}
+
+#[allow(non_camel_case_types)]
+type pthread_t = c_ulong;
+
+#[link(name = "c")]
+unsafe extern "C" {
+    fn abort() -> !;
+    fn snprintf(s: *mut c_char, n: usize, format: *const c_char, ...) -> c_int;
+    fn fopen(path: *const c_char, mode: *const c_char) -> *mut FILE;
+    fn fprintf(f: *mut FILE, format: *const c_char, ...) -> c_int;
+    fn fclose(f: *mut FILE) -> c_int;
+    fn open(path: *const c_char, flags: c_int, ...) -> c_int;
+    fn read(fd: c_int, buf: *mut c_void, n: usize) -> isize;
+    fn write(fd: c_int, buf: *const c_void, n: usize) -> isize;
+    fn close(fd: c_int) -> c_int;
+    fn mkdir(path: *const c_char, mode: c_uint) -> c_int;
+    fn pipe(fds: *mut c_int) -> c_int;
+    fn usleep(us: c_uint) -> c_int;
+    fn eventfd(initval: c_uint, flags: c_int) -> c_int;
+    fn epoll_create1(flags: c_int) -> c_int;
+    fn epoll_ctl(ep: c_int, op: c_int, fd: c_int, ev: *mut epoll_event) -> c_int;
+    fn epoll_wait(ep: c_int, evs: *mut epoll_event, n: c_int, timeout: c_int) -> c_int;
+    fn pthread_create(
+        t: *mut pthread_t,
+        attr: *const c_void,
+        start: extern "C" fn(*mut c_void) -> *mut c_void,
+        arg: *mut c_void,
+    ) -> c_int;
+    fn pthread_join(t: pthread_t, ret: *mut *mut c_void) -> c_int;
+}
+
+const O_RDONLY: c_int = 0;
+const EPOLLIN: u32 = 1;
+const EPOLL_CTL_ADD: c_int = 1;
+
+static mut EFD: c_int = 0;
+static mut EP: c_int = 0;
+static mut PIPEFD: [c_int; 2] = [0; 2];
+static mut CONFIG: [c_char; 16] = [0; 16];
+static mut ENTRY: [c_char; 64] = [0; 64];
+static GO: AtomicI32 = AtomicI32::new(0);
+static STOPPED: AtomicI32 = AtomicI32::new(0);
+
+extern "C" fn spinner(_arg: *mut c_void) -> *mut c_void {
+    while GO.load(Ordering::Acquire) == 0 {}
+    STOPPED.store(1, Ordering::Release);
+    null_mut()
+}
+
+extern "C" fn helper(_arg: *mut c_void) -> *mut c_void {
+    unsafe {
+        let mut ev = epoll_event { events: 0, data: 0 };
+        while epoll_wait(EP, &mut ev, 1, -1) != 1 {}
+        let mut n: u64 = 0;
+        read(EFD, (&raw mut n).cast(), size_of::<u64>());
+        let mut byte = b'?' as c_char;
+        read(PIPEFD[0], (&raw mut byte).cast(), 1);
+        mkdir(c"/out".as_ptr(), 0o755);
+        let mut path = [0 as c_char; 96];
+        let entry = (&raw const ENTRY).cast::<c_char>();
+        snprintf(path.as_mut_ptr(), path.len(), c"/out/%s".as_ptr(), entry);
+        let f = fopen(path.as_ptr(), c"w".as_ptr());
+        fprintf(
+            f,
+            c"%s: config %s, from the helper thread, pipe %c, spinner %s\n".as_ptr(),
+            entry,
+            (&raw const CONFIG).cast::<c_char>(),
+            c_int::from(byte),
+            if STOPPED.load(Ordering::Acquire) != 0 {
+                c"stopped".as_ptr()
+            } else {
+                c"still spinning".as_ptr()
+            },
+        );
+        fclose(f);
+        null_mut()
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn main() -> c_int {
+    unsafe {
+        let config = (&raw mut CONFIG).cast::<c_char>();
+        let entry = (&raw mut ENTRY).cast::<c_char>();
+        let fd = open(c"/in/config".as_ptr(), O_RDONLY);
+        let mut n = read(fd, config.cast(), 16 - 1);
+        close(fd);
+        *config.add(if n > 0 { n as usize } else { 0 }) = 0;
+        EFD = eventfd(0, 0);
+        EP = epoll_create1(0);
+        let mut ev = epoll_event {
+            events: EPOLLIN,
+            data: EFD as u64,
+        };
+        epoll_ctl(EP, EPOLL_CTL_ADD, EFD, &mut ev);
+        pipe((&raw mut PIPEFD).cast());
+        write(PIPEFD[1], c"p".as_ptr().cast(), 1); // read after the snapshot
+        let mut t: pthread_t = 0;
+        let mut s: pthread_t = 0;
+        pthread_create(&mut t, core::ptr::null(), helper, null_mut());
+        pthread_create(&mut s, core::ptr::null(), spinner, null_mut());
+        usleep(10000); // the helper waits in epoll_wait at the snapshot
+        n = read(3, entry.cast(), 64 - 1);
+        *entry.add(if n > 0 { n as usize } else { 0 }) = 0;
+        GO.store(1, Ordering::Release);
+        pthread_join(s, null_mut());
+        let one: u64 = 1;
+        write(EFD, (&raw const one).cast(), size_of::<u64>());
+        pthread_join(t, null_mut());
+        0
+    }
+}

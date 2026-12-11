@@ -1,14 +1,16 @@
 # files
 
-Kernel for `bin/files`: a C test of writable in-memory files. It creates,
+Kernel for `bin/files`: a test of writable in-memory files. It creates,
 appends to, extends (with a hole), truncates, renames and unlinks files,
 writes a 1 MiB file, uses stdio on files, and edits the embedded
 `/data/in.txt` in place.
 
 ## How the expected output was made
 
-`user/files.c` takes a base directory as `argv[1]`. The kernel passes `/`;
-on a Mac it runs natively against a scratch directory:
+The program takes a base directory as `argv[1]`. The kernel passes `/`;
+its C version (`user/files.c`, before `user/files.rs` replaced it: the
+Rust file's constants are Linux's) ran natively on a Mac against a
+scratch directory:
 
 ```bash
 clang -O2 -o files-host user/files.c
@@ -29,4 +31,4 @@ both (`files.export`) and `xtask test` compares them byte for byte.
 
 ## Where the binary comes from
 
-`user/files.c`, built by xtask (zig, musl, static).
+`user/files.rs`, built by xtask (rustc, musl, static).

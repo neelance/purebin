@@ -1,7 +1,7 @@
 # snapshot
 
 Kernel for a tool whose executions continue a snapshot (`Tool::snapshot`).
-`bin/snap` (`user/snap.c`, musl with pthreads) reads `/in/config`,
+`bin/snap` (`user/snap.rs`, musl with pthreads) reads `/in/config`,
 makes an eventfd and an epoll instance watching it, starts a helper
 thread that waits in `epoll_wait`, sleeps 10 ms (so the helper waits
 when the snapshot is taken), then reads its run's entry from descriptor
@@ -27,5 +27,5 @@ shows `clone` and `nanosleep` twice: only the fresh processes started.
 
 ## Where the binary comes from
 
-`user/snap.c`, built by xtask with zig when it changed (`bin/`
+`user/snap.rs`, built by xtask with rustc when it changed (`bin/`
 isn't in the repository).

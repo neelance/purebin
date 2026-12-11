@@ -1,7 +1,7 @@
 # map-reuse
 
 Two runs of one tool are executed in one pooled process image, and the
-result of one must not become the other's. The tool, `slowcopy` (`user/slowcopy.c`),
+result of one must not become the other's. The tool, `slowcopy` (`user/slowcopy.rs`),
 sleeps, then copies a file into its output; the sleeps let the scheduler
 take steps while runs are in flight.
 

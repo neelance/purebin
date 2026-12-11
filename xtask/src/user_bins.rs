@@ -43,7 +43,6 @@ pub(crate) fn build_all() -> Result<(), String> {
             if !user.join("build.sh").is_file()
                 && !user.join("Cargo.toml").is_file()
                 && sources(&user, "rs").is_empty()
-                && sources(&user, "c").is_empty()
             {
                 continue;
             }
@@ -119,7 +118,6 @@ fn build_one(dir: &Path, hash: &str) -> Result<(), String> {
         build_rust(dir)?;
     } else {
         build_files(dir)?;
-        build_c(dir)?;
     }
     fs::write(bin.join(STAMP), hash).map_err(|e| e.to_string())
 }
@@ -224,34 +222,16 @@ fn build_files(dir: &Path) -> Result<(), String> {
                 "-Clinker=rust-lld",
                 "-Copt-level=2",
                 "-Cpanic=abort",
+                // So core's panics (an index's bounds) are compiled for
+                // panic=abort: its prebuilt ones need an unwinder's
+                // `rust_eh_personality`, which nothing links.
+                "-Clto=fat",
                 "--crate-name",
             ])
             .arg(name)
             .arg("-o")
             .arg(&out)
             .arg(&rs))?;
-        run(Command::new(&objcopy).arg("--strip-debug").arg(&out))?;
-    }
-    Ok(())
-}
-
-/// Builds each `dir/user/<name>.c` into `dir/bin/<name>`: zig's musl,
-/// static, debug info stripped with Rust's `llvm-objcopy`.
-fn build_c(dir: &Path) -> Result<(), String> {
-    let objcopy = rust_tool("llvm-objcopy")?;
-    for c in sources(&dir.join("user"), "c") {
-        let out = dir.join("bin").join(c.file_stem().unwrap());
-        run(Command::new("zig")
-            .args([
-                "cc",
-                "-target",
-                "aarch64-linux-musl",
-                "-static",
-                "-O2",
-                "-o",
-            ])
-            .arg(&out)
-            .arg(&c))?;
         run(Command::new(&objcopy).arg("--strip-debug").arg(&out))?;
     }
     Ok(())

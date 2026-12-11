@@ -1,7 +1,7 @@
 # codegen
 
 Kernel for a mapped build step (`purebin_map`): `bin/gen`, a stand-in code
-generator (a static C program, `user/gen.c`, built by xtask),
+generator (a static musl program, `user/gen.rs`, built by xtask),
 runs once per `.def` file of an input tree in RAM (`files/`). A run reads
 its `.def` file and the files its `include` lines name, and writes
 `<name>.h` and `<name>.count` next to it, in its own layer. The step merges every

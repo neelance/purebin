@@ -132,7 +132,7 @@ fn setup(k: &mut Kernel) {
         over.identity() == o.identity()
     );
 
-    // `user/show.c`: prints files of /data, then /src/a.txt twice.
+    // `user/show.rs`: prints files of /data, then /src/a.txt twice.
     let p = k.process(purebin_machine::include_aligned!("../bin/show"), &["show"]);
     let fds = Fds::new(p);
     let files = Files::new(fds, Tree::empty());
@@ -177,7 +177,7 @@ impl Load for Late {
     }
 }
 
-/// What the C program here (musl, stdio) calls.
+/// What the program here (musl, stdio) calls.
 fn c_syscalls(p: &Process, fds: &'static Fds, files: &'static Files) {
     process::startup(p);
     mem::heap(p);
