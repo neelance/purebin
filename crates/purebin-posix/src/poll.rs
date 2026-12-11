@@ -102,7 +102,7 @@ pub mod handlers {
         pub fn eventfd2(this: &Poll, ctx, initval: u32, flags: u32) -> SysResult {
             const EFD_SEMAPHORE: u32 = 1;
             if flags & EFD_SEMAPHORE != 0 {
-                return Err(ctx.unsupported(Errno::EINVAL, format_args!("EFD_SEMAPHORE")));
+                return Err(ctx.unsupported(format_args!("EFD_SEMAPHORE")));
             }
             let file = Rc::new(EventFd { count: Cell::new(initval as u64), stat: new_anon_inode(0o600) });
             this.fds.install(Open::new(file, O_RDWR | flags & O_NONBLOCK), flags & O_CLOEXEC != 0)

@@ -270,9 +270,10 @@ impl Run {
         }
     }
 
-    /// Sets its result; an aborted execution counts toward the backoff.
+    /// Sets its result; an execution aborted to be retried counts toward
+    /// the backoff.
     fn ended(&self, status: u32, out: Tree) {
-        let aborted = matches!(self.last.borrow().state, ExecutionState::Aborted(_));
+        let aborted = matches!(self.last.borrow().state, ExecutionState::Aborted(a) if a.retry);
         self.aborts.set(if aborted {
             (self.aborts.get().0 + 1, now_ms())
         } else {

@@ -378,7 +378,7 @@ impl Fetch for HostFile {
         if let Some(p) = process::try_current_process()
             && p.is_running()
         {
-            p.abort("a host file changed while it was read");
+            p.abort("a host file changed while it was read", true);
         }
         Err(None)
     }

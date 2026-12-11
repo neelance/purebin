@@ -420,11 +420,11 @@ pub mod handlers {
             let fork = flags & (CLONE_VM | CLONE_VFORK) == 0;
             let unknown = flags & !(CLONE_VM | CLONE_VFORK | CLONE_PARENT_SETTID | CLONE_CHILD_CLEARTID | CLONE_CHILD_SETTID | 0xff);
             if !(vfork || fork) || unknown != 0 {
-                return Err(ctx.unsupported(Errno::EINVAL, format_args!("clone flags {flags:#x} for a child process (fork, or vfork: CLONE_VM | CLONE_VFORK)")));
+                return Err(ctx.unsupported(format_args!("clone flags {flags:#x} for a child process (fork, or vfork: CLONE_VM | CLONE_VFORK)")));
             }
             let parent = ctx.caller();
             let (Some(setup), Some(pfds), Some(files)) = (this.setup_of(parent.program()), this.fds_of(parent, None), this.files_of(parent)) else {
-                return Err(ctx.unsupported(Errno::ENOSYS, format_args!("a child of a program not made by purebin_posix::spawn::Processes")));
+                return Err(ctx.unsupported(format_args!("a child of a program not made by purebin_posix::spawn::Processes")));
             };
             let frame = thread::child_frame(ctx, stack);
             let set_up = |c: &'static Process| this.set_up_image(c, &setup, files);
@@ -495,7 +495,7 @@ pub mod handlers {
                 Decision::RunAs(t, argv) => (t, Some(argv)),
             };
             let (Some(setup), Some(old), Some(files)) = (this.setup_of(program), this.fds_of(me, None), this.files_of(me)) else {
-                return Err(ctx.unsupported(Errno::ENOEXEC, format_args!("exec {path}: not a program made by purebin_posix::spawn::Processes")));
+                return Err(ctx.unsupported(format_args!("exec {path}: not a program made by purebin_posix::spawn::Processes")));
             };
             // Checked in the caller's files, though the new image's setup
             // decides its own (mostly the same). Without the binary, nothing
@@ -535,7 +535,7 @@ pub mod handlers {
         /// children. rusage is zeroed.
         pub fn wait4(this: &Processes, ctx, pid: i32, status: UserPtr<u32>, options: u32, rusage: UserPtr<[u64; 18]>) -> SysResult {
             if pid < -1 || pid == 0 {
-                return Err(ctx.unsupported(Errno::EINVAL, format_args!("wait4 for a process group ({pid})")));
+                return Err(ctx.unsupported(format_args!("wait4 for a process group ({pid})")));
             }
             let me = ctx.caller();
             let Some((child, ended)) = this.ended_child(me, (pid != -1).then_some(pid as u64))? else {
@@ -572,12 +572,12 @@ pub mod handlers {
         /// the child isn't reaped. rusage is zeroed.
         pub fn waitid(this: &Processes, ctx, idtype: u32, id: u32, infop: UserPtr<[i32; 32]>, options: u32, rusage: UserPtr<[u64; 18]>) -> SysResult {
             if options & !(WEXITED | WNOHANG | WNOWAIT) != 0 || options & WEXITED == 0 {
-                return Err(ctx.unsupported(Errno::EINVAL, format_args!("waitid options {options:#x} (only WEXITED, WNOHANG, WNOWAIT)")));
+                return Err(ctx.unsupported(format_args!("waitid options {options:#x} (only WEXITED, WNOHANG, WNOWAIT)")));
             }
             let pid = match idtype {
                 P_ALL => None,
                 P_PID => Some(u64::from(id)),
-                _ => return Err(ctx.unsupported(Errno::EINVAL, format_args!("waitid for a process group or pidfd (idtype {idtype})"))),
+                _ => return Err(ctx.unsupported(format_args!("waitid for a process group or pidfd (idtype {idtype})"))),
             };
             let me = ctx.caller();
             let mut info = [0i32; 32];
@@ -620,7 +620,7 @@ pub mod handlers {
         /// groups (`pid` ≤ 0) are UNSUPPORTED.
         pub fn kill(this: &Processes, ctx, pid: i32, sig: u32) -> SysResult {
             if pid <= 0 {
-                return Err(ctx.unsupported(Errno::EPERM, format_args!("kill of a process group ({pid})")));
+                return Err(ctx.unsupported(format_args!("kill of a process group ({pid})")));
             }
             if sig > 64 {
                 return Err(Errno::EINVAL);

@@ -200,7 +200,7 @@ pub mod handlers {
         /// `O_NONBLOCK` work; others (`O_DIRECT`) are UNSUPPORTED.
         pub fn pipe2(this: &Fds, ctx, out: UserPtr<[i32; 2]>, flags: u32) -> SysResult {
             if flags & !(O_CLOEXEC | O_NONBLOCK) != 0 {
-                return Err(ctx.unsupported(Errno::EINVAL, format_args!("pipe2 flags {flags:#o}")));
+                return Err(ctx.unsupported(format_args!("pipe2 flags {flags:#o}")));
             }
             let (r, w) = ends(flags & O_NONBLOCK);
             let cloexec = flags & O_CLOEXEC != 0;

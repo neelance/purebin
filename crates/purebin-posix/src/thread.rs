@@ -70,7 +70,7 @@ handler! {
         // Fields after the first version (set_tid, set_tid_size, cgroup) must be zero.
         let extra = UserPtr::<u8>::new(args.addr() + CLONE_ARGS_SIZE_VER0 as u64).to_vec(ctx, size - CLONE_ARGS_SIZE_VER0)?;
         if extra.iter().any(|&b| b != 0) {
-            return Err(ctx.unsupported(Errno::EINVAL, format_args!("clone3 set_tid or cgroup")));
+            return Err(ctx.unsupported(format_args!("clone3 set_tid or cgroup")));
         }
         let sp = if a.stack != 0 { a.stack + a.stack_size } else { 0 };
         spawn_thread(ctx, a.flags, sp, UserPtr::new(a.parent_tid), a.tls, UserPtr::new(a.child_tid))
@@ -99,12 +99,9 @@ pub(crate) fn spawn_thread(
     child_tid: UserPtr<u32>,
 ) -> SysResult {
     if flags & (CLONE_VM | CLONE_THREAD) != CLONE_VM | CLONE_THREAD {
-        return Err(ctx.unsupported(
-            Errno::ENOSYS,
-            format_args!(
-                "only threads (CLONE_VM | CLONE_THREAD), no new processes (flags {flags:#x})"
-            ),
-        ));
+        return Err(ctx.unsupported(format_args!(
+            "only threads (CLONE_VM | CLONE_THREAD), no new processes (flags {flags:#x})"
+        )));
     }
     let unknown = flags
         & !(CLONE_SHARED
@@ -115,7 +112,7 @@ pub(crate) fn spawn_thread(
             | CLONE_DETACHED
             | 0xff);
     if unknown != 0 {
-        return Err(ctx.unsupported(Errno::EINVAL, format_args!("clone flags {unknown:#x}")));
+        return Err(ctx.unsupported(format_args!("clone flags {unknown:#x}")));
     }
     let frame = child_frame(ctx, stack);
     let tls = (flags & CLONE_SETTLS != 0).then_some(tls);
@@ -125,7 +122,14 @@ pub(crate) fn spawn_thread(
         0
     };
     let Some(tid) = thread::spawn(frame, tls, ctid) else {
-        return Err(ctx.unsupported(Errno::EAGAIN, format_args!("no memory for another thread")));
+        // RAM ran out: not the program's doing, so not its result.
+        ctx.kernel_lock()?;
+        purebin_machine::klog!(
+            "{}no memory for another thread",
+            purebin_machine::process::Label
+        );
+        ctx.caller().abort("no memory for another thread", true);
+        return Err(Errno::EAGAIN);
     };
     if flags & CLONE_PARENT_SETTID != 0 {
         parent_tid.write(ctx, tid as u32)?;
@@ -199,7 +203,7 @@ handler! {
             if val3 == 0 {
                 return Err(Errno::EINVAL);
             }
-            return Err(ctx.unsupported(Errno::EINVAL, format_args!("futex bitset {val3:#x} (only FUTEX_BITSET_MATCH_ANY)")));
+            return Err(ctx.unsupported(format_args!("futex bitset {val3:#x} (only FUTEX_BITSET_MATCH_ANY)")));
         }
         // Like Linux, a wake or requeue of 0 threads still wakes one.
         let count = |n: u32| (n as i32).max(1) as usize;
@@ -235,7 +239,7 @@ handler! {
                 // Linux returns woken + requeued for CMP_REQUEUE, woken for REQUEUE.
                 Ok(if cmd == FUTEX_CMP_REQUEUE { woken + moved } else { woken } as u64)
             }
-            other => Err(ctx.unsupported(Errno::ENOSYS, format_args!("futex operation {other}"))),
+            other => Err(ctx.unsupported(format_args!("futex operation {other}"))),
         }
     }
 }
@@ -290,7 +294,7 @@ handler! {
         if sig == SIGURG {
             return Ok(0);
         }
-        Err(ctx.unsupported(Errno::ENOSYS, format_args!("signal {sig}: signals are never delivered")))
+        Err(ctx.unsupported(format_args!("signal {sig}: signals are never delivered")))
     }
 }
 

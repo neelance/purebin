@@ -1019,7 +1019,7 @@ pub mod handlers {
                     const O_ASYNC: u64 = 0o20000;
                     const O_DIRECT: u64 = 0o200000; // AArch64 value
                     if arg & (O_ASYNC | O_DIRECT) != 0 {
-                        return Err(ctx.unsupported(Errno::EINVAL, format_args!("F_SETFL flags {:#o}", arg & (O_ASYNC | O_DIRECT))));
+                        return Err(ctx.unsupported(format_args!("F_SETFL flags {:#o}", arg & (O_ASYNC | O_DIRECT))));
                     }
                     let keep = e.file.flags() & !(O_APPEND | O_NONBLOCK);
                     e.file.flags.set(keep | arg as u32 & (O_APPEND | O_NONBLOCK));
@@ -1031,7 +1031,7 @@ pub mod handlers {
                     UserPtr::<i16>::new(arg).write(ctx, F_UNLCK)?;
                     Ok(0)
                 }
-                _ => Err(ctx.unsupported(Errno::EINVAL, format_args!("fcntl command {cmd}"))),
+                _ => Err(ctx.unsupported(format_args!("fcntl command {cmd}"))),
             }
         }
     }

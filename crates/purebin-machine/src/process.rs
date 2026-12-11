@@ -91,10 +91,23 @@ pub enum Ended {
     Exited(u32),
     /// The kernel aborted it ([`Process::abort`]), e.g. because it couldn't
     /// give the run an input. Not a result.
-    Aborted(&'static str),
+    Aborted(Abort),
     /// Another process ended it with this signal ([`Process::kill`]). Its
     /// status is `128 + signal`, as a shell reports it.
     Killed(u32),
+}
+
+/// Why the kernel aborted a run ([`Process::abort`]), and whether
+/// executing it again may go better.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Abort {
+    /// A fixed text, with details in the kernel log.
+    pub why: &'static str,
+    /// Executing it again may go better (an input failed to arrive, RAM ran
+    /// out): a tool's run executes again after a backoff. If not (the
+    /// kernel can't do what the program asked: [`Ctx::unsupported`](crate::Ctx::unsupported)),
+    /// it executes again only when what it read changes.
+    pub retry: bool,
 }
 
 impl Ended {
@@ -479,7 +492,7 @@ impl Process {
             s.modules = Modules::new();
         }
         let Some(elf) = self.program().binary_for(self) else {
-            self.abort("its binary isn't in its files");
+            self.abort("its binary isn't in its files", true);
             return;
         };
         switch_process(index);
@@ -640,21 +653,24 @@ impl Process {
     /// RAM ran out): anything after that would be a result of the failure,
     /// not of its inputs. It's also for when whoever started it no longer
     /// wants its result (a tool's run cancelling an execution whose inputs
-    /// changed). Does nothing if no run goes on.
+    /// changed), and for a call the kernel can't serve
+    /// ([`Ctx::unsupported`](crate::Ctx::unsupported)). Does nothing if no
+    /// run goes on.
     ///
     /// Its threads end and subsystems let go of what it held, as at an
-    /// exit; `ended()` says why. A tool's run executes again after a
-    /// backoff. A process whose status is the exit code makes the kernel
+    /// exit; `ended()` says why. With `retry`, a tool's run executes again
+    /// after a backoff; without, once what it read changes ([`Abort`]).
+    /// A process whose status is the exit code makes the kernel
     /// exit with [`EXIT_ABORTED`]. Callable from a handler (also one of its
     /// own: the calling thread doesn't continue), a subsystem or a node.
     /// `why` is a fixed text, with details in the kernel log; the run's
     /// record keeps it for as long as the record is kept.
-    pub fn abort(&'static self, why: &'static str) {
+    pub fn abort(&'static self, why: &'static str, retry: bool) {
         if !self.is_running() {
             return;
         }
         crate::klog!("[{}] run aborted: {why}", self.name());
-        self.state().life = Life::Ended(Ended::Aborted(why));
+        self.state().life = Life::Ended(Ended::Aborted(Abort { why, retry }));
         end_process(self);
     }
 
@@ -1085,7 +1101,10 @@ impl Drop for Stopped {
     fn drop(&mut self) {
         let p = self.process;
         if p.is_running() {
-            p.state().life = Life::Ended(Ended::Aborted("stopped"));
+            p.state().life = Life::Ended(Ended::Aborted(Abort {
+                why: "stopped",
+                retry: true,
+            }));
             end_process(p);
         }
         p.release_when_idle();

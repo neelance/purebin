@@ -190,10 +190,10 @@ handler! {
     /// with `PROT_NONE`. Mappings stay [`STACK_GAP`] below the stack.
     /// Shortcuts: the address hint is ignored without `MAP_FIXED`, and
     /// `PROT_NONE` pages are accessible like any other. A file mapping is
-    /// UNSUPPORTED (`ENODEV`): that needs `fds.mmap()`.
+    /// UNSUPPORTED: that needs `fds.mmap()`.
     pub fn mmap(ctx, addr: usize, len: usize, prot: u32, flags: u32, fd: FdNum) -> SysResult {
         if flags & MAP_ANONYMOUS == 0 {
-            return Err(ctx.unsupported(Errno::ENODEV, format_args!("file mapping (fd {}): register fds.mmap() instead", fd.0)));
+            return Err(ctx.unsupported(format_args!("file mapping (fd {}): register fds.mmap() instead", fd.0)));
         }
         Ok(map_anonymous(ctx, addr, len, prot, flags)? as u64)
     }
@@ -209,7 +209,7 @@ handler! {
         const MREMAP_MAYMOVE: u32 = 1;
         const MREMAP_FIXED: u32 = 2;
         if flags & MREMAP_FIXED != 0 {
-            return Err(ctx.unsupported(Errno::EINVAL, format_args!("MREMAP_FIXED")));
+            return Err(ctx.unsupported(format_args!("MREMAP_FIXED")));
         }
         if !old.is_multiple_of(PAGE_SIZE) || new_len == 0 {
             return Err(Errno::EINVAL);

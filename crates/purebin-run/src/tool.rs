@@ -879,9 +879,9 @@ impl Worker {
         let (status, state) = match ended {
             Ended::Exited(status) => (status, ExecutionState::Exited(status)),
             Ended::Killed(signal) => (128 + signal, ExecutionState::Exited(128 + signal)),
-            Ended::Aborted(why) => {
-                purebin_machine::klog!("{}: `{label}` aborted: {why}", run.name());
-                (EXIT_ABORTED, ExecutionState::Aborted(why))
+            Ended::Aborted(abort) => {
+                purebin_machine::klog!("{}: `{label}` aborted: {}", run.name(), abort.why);
+                (EXIT_ABORTED, ExecutionState::Aborted(abort))
             }
         };
         // What it wrote, if it exited: its bytes shared (the tree keeps
@@ -906,7 +906,9 @@ impl Worker {
             last.state = state;
             last.ended_ms = Some(now);
         }
-        if ended == Ended::Aborted(fs::INPUT_LOST) {
+        if let Ended::Aborted(a) = ended
+            && a.why == fs::INPUT_LOST
+        {
             run.again(self); // no result: it decides again once its input is made again
             return;
         }
@@ -954,7 +956,10 @@ impl Worker {
         // An abort is no result: the engine only ends the claim.
         if let Err(e) = engine().store(
             key,
-            Ended::Aborted(CANCELLED),
+            Ended::Aborted(purebin_machine::Abort {
+                why: CANCELLED,
+                retry: true,
+            }),
             &Tree::empty(),
             &self.reads,
             &[],
@@ -965,7 +970,7 @@ impl Worker {
                 e.0
             );
         }
-        program.abort(CANCELLED);
+        program.abort(CANCELLED, true);
         program.release_when_idle();
     }
 }

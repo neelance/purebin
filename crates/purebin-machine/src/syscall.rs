@@ -93,14 +93,26 @@ impl Ctx<'_> {
         process::current_process()
     }
 
-    /// For a case the handler deliberately doesn't support (a kernel
-    /// limitation, not a program mistake). Logs an `UNSUPPORTED` line with
-    /// the call site and returns `err` for the handler to return. Without
-    /// this, the program would only see an error code and might report
-    /// something unrelated (e.g. SQLite's "disk I/O error").
+    /// For a call the handler deliberately doesn't serve (a kernel
+    /// limitation, not a program mistake): logs an `UNSUPPORTED` line with
+    /// the call site and aborts the caller's run, not to be retried
+    /// ([`Process::abort`](crate::Process::abort)). An error code would let the program go on and
+    /// report something unrelated (git: "cannot fork()"), and its result
+    /// would depend on the kernel rather than on its inputs. The calling
+    /// thread doesn't continue: the handler returns the error this gives,
+    /// which nobody sees. In a local handler (`local_list.rs`) that error
+    /// may instead be the one asking for the kernel lock (an abort needs
+    /// it), so call this before changing anything, as
+    /// [`kernel_lock`](Self::kernel_lock) says.
     ///
-    /// `ctx.unsupported(Errno::EINVAL, format_args!("command {cmd}"))`
-    pub fn unsupported(&self, err: Errno, what: fmt::Arguments<'_>) -> Errno {
+    /// An answer a program can live with (an option it only tries) is a
+    /// plain error instead, named in the handler's description.
+    ///
+    /// `return Err(ctx.unsupported(format_args!("command {cmd}")))`
+    pub fn unsupported(&self, what: fmt::Arguments<'_>) -> Errno {
+        if let Err(e) = kernel_lock() {
+            return e;
+        }
         let args = [
             self.frame.x[0],
             self.frame.x[1],
@@ -116,20 +128,13 @@ impl Ctx<'_> {
             Addr(self.frame.pc - 4),
             Addr(self.frame.x[30])
         );
-        klog!(
-            "  {what}; returning -{} ({}). Write a custom handler if the program needs this.",
-            err.0,
-            errno_name(err)
-        );
-        if let Some(n) = process::current_process()
-            .program()
-            .counts
-            .unsupported
-            .get(self.nr)
-        {
+        klog!("  {what}. Write a custom handler if the program needs this.");
+        let caller = process::current_process();
+        if let Some(n) = caller.program().counts.unsupported.get(self.nr) {
             n.fetch_add(1, Relaxed);
         }
-        err
+        caller.abort("a call the kernel doesn't serve (UNSUPPORTED)", false);
+        Errno::ENOSYS
     }
 
     // The program's memory is only ever copied, never a Rust reference:

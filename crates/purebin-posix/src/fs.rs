@@ -905,7 +905,7 @@ impl Files {
             String::from_utf8_lossy(p)
         );
         if self.with_mount_at(p, |m| m.shows).is_some_and(|s| s.lost()) {
-            ctx.caller().abort(INPUT_LOST);
+            ctx.caller().abort(INPUT_LOST, true);
         }
         Errno::EIO
     }
@@ -1304,7 +1304,7 @@ pub const INPUT_LOST: &str = "an input's file can't be had, made again";
 /// ([`Process::abort`](purebin_machine::Process::abort)).
 fn limit_error(ctx: &mut Ctx<'_>, layer: &Ram, e: Errno) -> Errno {
     if let Some(why) = layer.take_limit() {
-        ctx.caller().abort(why);
+        ctx.caller().abort(why, true);
     }
     e
 }
@@ -1330,10 +1330,9 @@ fn path_arg(
         return Err(Errno::ENOTDIR);
     }
     let Some(at) = dir.opened_at() else {
-        return Err(ctx.unsupported(
-            Errno::ENOTDIR,
-            format_args!("a path relative to a directory fd not opened by path"),
-        ));
+        return Err(ctx.unsupported(format_args!(
+            "a path relative to a directory fd not opened by path"
+        )));
     };
     // Where it was opened, made absolute so it isn't taken as relative to
     // the current directory (a walk's paths have no leading `/`).
@@ -1626,7 +1625,7 @@ pub mod handlers {
             // Plain renameat has only four arguments; whatever is in x4 isn't flags.
             let flags = if ctx.nr == nr::RENAMEAT2 { flags } else { 0 };
             if flags & !RENAME_NOREPLACE != 0 {
-                return Err(ctx.unsupported(Errno::EINVAL, format_args!("rename flags {flags:#x}")));
+                return Err(ctx.unsupported(format_args!("rename flags {flags:#x}")));
             }
             let from = &*path_arg(this, ctx, olddirfd, oldpath)?;
             let to = &*path_arg(this, ctx, newdirfd, newpath)?;

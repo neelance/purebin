@@ -324,7 +324,8 @@ impl Dashboard {
             _ if r.failed() => String::from("input failed"),
             ExecutionState::Waiting => String::from("waiting"),
             ExecutionState::Exited(code) => format!("exited ({code})"),
-            ExecutionState::Aborted(why) => format!("aborted: {why} (retried)"),
+            ExecutionState::Aborted(a) if a.retry => format!("aborted: {} (retried)", a.why),
+            ExecutionState::Aborted(a) => format!("aborted: {}", a.why),
         };
         let mut output = text(&run.terminal);
         if run.dropped > 0 {

@@ -24,8 +24,9 @@ pub enum State {
     Waiting,
     Running,
     Exited(u32),
-    /// Ended by the kernel, which couldn't give it an input: why.
-    Aborted(&'static str),
+    /// Ended by the kernel (an input it couldn't give, a call it can't
+    /// serve): why, and whether it's executed again after a backoff.
+    Aborted(purebin_machine::Abort),
 }
 
 /// How much of an execution's terminal output is kept (its end).

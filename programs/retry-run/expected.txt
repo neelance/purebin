@@ -1,1 +1,2 @@
 writer: executed 3x, the last aborted: true; waited 150 ms or more: true; status 104
+refused: executed 1x, aborted not to be retried: true; status Some(104)

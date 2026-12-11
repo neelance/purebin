@@ -733,7 +733,7 @@ pub mod handlers {
             }
             let kind = typ & !(SOCK_NONBLOCK | SOCK_CLOEXEC);
             if kind != SOCK_STREAM {
-                return Err(ctx.unsupported(Errno::EPROTONOSUPPORT, format_args!("socket type {kind} (only SOCK_STREAM)")));
+                return Err(ctx.unsupported(format_args!("socket type {kind} (only SOCK_STREAM)")));
             }
             if protocol != 0 && protocol != IPPROTO_TCP {
                 return Err(Errno::EPROTONOSUPPORT);
@@ -753,7 +753,7 @@ pub mod handlers {
             }
             let kind = typ & !(SOCK_NONBLOCK | SOCK_CLOEXEC);
             if kind != SOCK_STREAM {
-                return Err(ctx.unsupported(Errno::EPROTONOSUPPORT, format_args!("socketpair type {kind} (only SOCK_STREAM)")));
+                return Err(ctx.unsupported(format_args!("socketpair type {kind} (only SOCK_STREAM)")));
             }
             if protocol != 0 {
                 return Err(Errno::EPROTONOSUPPORT);
@@ -917,7 +917,7 @@ pub mod handlers {
         pub fn setsockopt(this: &Sockets, ctx, fd: FdNum, level: u32, name: u32, value: UserPtr<u8>, len: u32) -> SysResult {
             let s = this.sock(fd)?;
             if level != SOL_SOCKET && level != IPPROTO_TCP {
-                return Err(ctx.unsupported(Errno::ENOPROTOOPT, format_args!("setsockopt level {level} option {name}")));
+                return Err(ctx.unsupported(format_args!("setsockopt level {level} option {name}")));
             }
             let v = value.to_vec(ctx, (len as usize).min(64))?;
             s.options.borrow_mut().insert((level, name), v);
@@ -932,7 +932,7 @@ pub mod handlers {
         pub fn getsockopt(this: &Sockets, ctx, fd: FdNum, level: u32, name: u32, value: UserPtr<u8>, len: UserPtr<u32>) -> SysResult {
             let s = this.sock(fd)?;
             if level != SOL_SOCKET && level != IPPROTO_TCP {
-                return Err(ctx.unsupported(Errno::ENOPROTOOPT, format_args!("getsockopt level {level} option {name}")));
+                return Err(ctx.unsupported(format_args!("getsockopt level {level} option {name}")));
             }
             let int = |v: u32| v.to_le_bytes().to_vec();
             let v = match (level, name) {
@@ -976,7 +976,7 @@ pub mod handlers {
         pub fn sendto(this: &Sockets, ctx, fd: FdNum, buf: UserPtr<u8>, len: usize, flags: u32, addr: UserPtr<u8>, _addrlen: u32) -> SysResult {
             let (open, s) = this.sock_open(fd)?;
             if flags & !(MSG_DONTWAIT | MSG_NOSIGNAL) != 0 {
-                return Err(ctx.unsupported(Errno::EINVAL, format_args!("sendto flags {flags:#x}")));
+                return Err(ctx.unsupported(format_args!("sendto flags {flags:#x}")));
             }
             if !addr.is_null() {
                 return Err(Errno::EISCONN);
@@ -997,7 +997,7 @@ pub mod handlers {
         pub fn recvfrom(this: &Sockets, ctx, fd: FdNum, buf: UserPtr<u8>, len: usize, flags: u32, addr: UserPtr<u8>, addrlen: UserPtr<u32>) -> SysResult {
             let (open, s) = this.sock_open(fd)?;
             if flags & !(MSG_DONTWAIT | MSG_PEEK) != 0 {
-                return Err(ctx.unsupported(Errno::EINVAL, format_args!("recvfrom flags {flags:#x}")));
+                return Err(ctx.unsupported(format_args!("recvfrom flags {flags:#x}")));
             }
             // One chunk: a peek must not see the same bytes twice, and a
             // shorter read than asked is fine.

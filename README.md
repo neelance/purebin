@@ -90,20 +90,23 @@ A stop looks like this:
   lost when the kernel stops. Use `cargo xtask trace <name>` to see the
   actual `write` calls.
 
+A handler that exists can still refuse a call it deliberately doesn't
+serve (an unknown `fcntl` command): it prints `[kernel] UNSUPPORTED: ...`
+with the call site and aborts the program's run (exit code 104 for a
+program started at boot). Such a run is no result, so it isn't cached or
+retried until what it read changes. Write a custom handler for that case.
+
 ### When the program prints an error instead of stopping
 
-A handler that *exists* can still return an error, and the program may
+A handler can also return an error, and the program may
 report it in its own words (SQLite: "disk I/O error", esbuild: "Could not
 resolve"). Check, in order:
 
-1. `[kernel] UNSUPPORTED: ...` lines on stderr. Ready-made handlers print
-   one when the program asks for something they deliberately don't do
-   (an unknown `fcntl` command). Write a custom handler for that case.
-2. The syscall summary at exit (below): which syscalls failed, with which
+1. The syscall summary at exit (below): which syscalls failed, with which
    errnos, and which system files (`/proc/...`, `/etc/...`) the program
    looked up that the kernel doesn't provide. Many failures are normal
    probes (Go reads `/proc/self/cgroup`); look for one that fits the error.
-3. `cargo xtask trace <name>` (`--only=openat,newfstatat` to narrow it):
+2. `cargo xtask trace <name>` (`--only=openat,newfstatat` to narrow it):
    look for negative results (`= -2 (ENOENT)`) just before the error.
 
 ### Testing it

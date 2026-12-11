@@ -799,7 +799,7 @@ impl Ram {
         if let Ok(f) = t.lookup(from)
             && t.file(f).dir
         {
-            return Err(ctx.unsupported(Errno::EINVAL, format_args!("renaming a directory")));
+            return Err(ctx.unsupported(format_args!("renaming a directory")));
         }
         t.rename(from, to)
     }

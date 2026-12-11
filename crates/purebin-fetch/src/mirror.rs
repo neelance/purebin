@@ -185,7 +185,7 @@ impl Subsystem for Mirror {
                     // Not the program's input: its run ends here.
                     if let Some(p) = c.conn.client() {
                         purebin_machine::klog!("mirror: {url} couldn't be fetched");
-                        p.abort("the mirror couldn't fetch a file it asked for");
+                        p.abort("the mirror couldn't fetch a file it asked for", true);
                     }
                     c.conn.close();
                     return false;

@@ -140,7 +140,7 @@ pub use args::{CHUNK, FdNum, Plain, UserPtr};
 pub use bytes::Bytes;
 pub use exit_code::Job;
 pub use kernel::Kernel;
-pub use process::{Ended, Process, StateRef};
+pub use process::{Abort, Ended, Process, StateRef};
 pub use program::Program;
 pub use subsystem::{Subsystem, register_subsystem};
 pub use syscall::{Ctx, Errno, Handler, HandlerFn, SysResult};
