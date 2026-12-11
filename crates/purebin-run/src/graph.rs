@@ -112,11 +112,21 @@ pub fn goal(node: &'static dyn Node) {
 }
 
 /// Tells `each` every node the kernel's goals need, inputs first: what a
-/// dashboard shows. Nothing before the first goal.
+/// dashboard shows. Nothing before the first goal. Look at them in
+/// [`in_pass`].
 pub fn needed(each: &mut dyn FnMut(&'static dyn Node)) {
     if let Some(g) = GRAPH.0.get() {
         g.0.needed(each);
     }
+}
+
+/// `f`, which asks nodes and advances none, in a graph pass
+/// ([`purebin_graph::in_pass`]): each node answers once, as in a step.
+/// Outside a pass nothing is kept, and a run asks again through all its
+/// inputs each time: a dashboard asking 53 runs that mount a map's tree
+/// asked the map's 1633 runs 53 times (3.5 s).
+pub fn in_pass<R>(f: impl FnOnce() -> R) -> R {
+    purebin_graph::in_pass(subsystem::changes(), f)
 }
 
 /// A graph as a job ([`evaluate`]).
@@ -130,7 +140,7 @@ impl Job for Evaluated {
     /// changed since: a map's status asks each of its runs, several times,
     /// and the kernel asks after every step that moved nothing.
     fn status(&self) -> Option<u32> {
-        purebin_graph::in_pass(subsystem::changes(), || purebin_graph::status_of(self.0))
+        in_pass(|| purebin_graph::status_of(self.0))
     }
 }
 

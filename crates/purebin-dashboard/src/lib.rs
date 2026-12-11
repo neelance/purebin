@@ -104,7 +104,10 @@ pub fn serve(k: &mut Kernel, net: &'static Net) -> &'static Dashboard {
         shown: RefCell::default(),
         groups: RefCell::default(),
     }));
-    state.file("state.json", move || dash.state());
+    // What it asks of the graph, it asks in one pass.
+    state.file("state.json", move || {
+        purebin_run::graph::in_pass(|| dash.state())
+    });
     let fds = Fds::new(p);
     let files = Files::new(fds, Tree::empty());
     files.mount("/state", state);
@@ -296,11 +299,13 @@ impl Dashboard {
         self.groups.borrow_mut().insert(addr(step), id);
         let name: &'static str = Box::leak(format!("group-{id}").into_boxed_str());
         self.files.file(name, move || {
-            let (name, parts) = step.group().unwrap_or(("", Vec::new()));
-            json(&GroupPage {
-                uptime_ms: clock::uptime_ns() / 1_000_000,
-                name,
-                entries: parts.iter().filter_map(|&p| self.entry(p)).collect(),
+            purebin_run::graph::in_pass(|| {
+                let (name, parts) = step.group().unwrap_or(("", Vec::new()));
+                json(&GroupPage {
+                    uptime_ms: clock::uptime_ns() / 1_000_000,
+                    name,
+                    entries: parts.iter().filter_map(|&p| self.entry(p)).collect(),
+                })
             })
         });
         id
