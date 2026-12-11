@@ -3,14 +3,6 @@
 version = 4
 
 [[package]]
-name = "aborted-child"
-version = "0.1.0"
-dependencies = [
- "purebin-machine",
- "purebin-posix",
-]
-
-[[package]]
 name = "anyhow"
 version = "1.0.105"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1340,6 +1332,14 @@ dependencies = [
  "safe-mmio",
  "thiserror",
  "zerocopy",
+]
+
+[[package]]
+name = "waitpid-kill"
+version = "0.1.0"
+dependencies = [
+ "purebin-machine",
+ "purebin-posix",
 ]
 
 [[package]]

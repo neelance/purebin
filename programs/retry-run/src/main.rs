@@ -1,5 +1,5 @@
 //! Kernel for a run whose executions the kernel aborts. The tool "writer"
-//! (`programs/aborted-child`'s `bin/writer`) writes 1 MiB to `/tmp/big` in
+//! (`programs/waitpid-kill`'s `bin/writer`) writes 1 MiB to `/tmp/big` in
 //! a root (`Tool::root`) that may hold 256 KiB, so its execution is
 //! aborted: out of RAM, which isn't a result of its inputs. Its status is
 //! known at once (104), and the run is executed again after the tool's
@@ -52,7 +52,7 @@ fn setup(k: &mut Kernel) {
         "/bin",
         Tree::empty().file(
             "/writer",
-            purebin_machine::include_aligned!("../../aborted-child/bin/writer"),
+            purebin_machine::include_aligned!("../../waitpid-kill/bin/writer"),
         ),
     );
     tool.root(Tree::empty().dir("/tmp"))

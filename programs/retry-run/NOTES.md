@@ -1,6 +1,6 @@
 # retry-run
 
-A run of the tool "writer" (`programs/aborted-child`'s `bin/writer`:
+A run of the tool "writer" (`programs/waitpid-kill`'s `bin/writer`:
 writes 1 MiB to `/tmp/big`) whose layer (over `Tool::root`) may hold 256
 KiB (`Files::ram_limit`, in the tool's setup): the write past it fails as when RAM runs out, so the
 kernel aborts the execution (`Process::abort`). An abort isn't a result

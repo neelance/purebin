@@ -1,4 +1,4 @@
-# aborted-child
+# waitpid-kill
 
 `bin/parent` (musl, `user/parent.rs`) starts `bin/writer`
 (`user/writer.rs`) with `posix_spawn` and waits for it with `waitpid`. The
