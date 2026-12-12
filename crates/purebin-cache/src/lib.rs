@@ -121,13 +121,13 @@
 //! lost is a miss. A program that opens a file whose bytes can't be had is
 //! aborted; the producer of that file executes again, then the program's
 //! run. With nothing to make the file again, the open fails with `EIO`
-//! (`programs/lost-blob`). A small hit's tree is read
-//! with the hit. A tree read has its files by hash and size, so its hash,
-//! and what runs read of it, are known without their bytes. A blob (a
-//! pack, a large file) is read when a program opens one of its files, and
-//! the open waits (`purebin_posix::fs::Fetch`). A tree of up to 1 MiB of
-//! blobs is read whole at once: the harness reads results' files
-//! (`Tree::read`) and can't wait. A later output holding files of a tree
+//! (`programs/lost-blob`). A tree read has its files by hash and size, so
+//! its hash, and what runs read of it, are known without their bytes. A
+//! blob (a pack, a large file) is read when a program opens one of its
+//! files, and the open waits (`purebin_posix::fs::Fetch`). A small hit's
+//! tree (up to 1 MiB of files, its result says) is read whole with the
+//! hit, and any other tree of up to 1 MiB of blobs at once: the harness
+//! reads results' files (`Tree::read`) and can't wait. A later output holding files of a tree
 //! read from the host is stored by where they are (`p` lines,
 //! `Fetch::stored_at`), not by their bytes.
 //!
@@ -228,10 +228,30 @@ macro_rules! host_cache {
 const PACKED: usize = 64 << 10;
 /// A pack's most bytes.
 const PACK_MAX: usize = 4 << 20;
-/// A stored tree with up to this many bytes of blobs is read whole at
-/// once. A larger one's files are read when a program opens them
-/// ([`Cache::tree`]).
+/// A stored tree with up to this many bytes is read whole at once
+/// ([`read_whole`]). A larger one's files are read when a program opens
+/// them ([`Cache::tree`]).
 const EAGER: u64 = 1 << 20;
+
+/// True if a stored tree of `bytes` is read whole with its manifest: a
+/// hit's measured by its files ([`Stored`]), any other tree's by its
+/// blobs ([`Read::BySize`]).
+fn read_whole(bytes: u64) -> bool {
+    bytes <= EAGER
+}
+
+/// How [`Cache::tree`] reads a tree's files.
+#[derive(Clone, Copy)]
+enum Read {
+    /// All of them, with the manifest: the caller decided. A hit decides
+    /// by its result's measure ([`Cache::result`]), and its tree must then
+    /// be read whole whatever its blobs hold (files in another tree's
+    /// packs), or the harness would find its files missing.
+    Whole,
+    /// All of them if its blobs hold up to [`EAGER`] bytes, else each when
+    /// a program opens it.
+    BySize,
+}
 /// A manifest's chunks' expected size ([`Cache::put_lines`]). A manifest
 /// of up to this many bytes is one blob.
 const CHUNK: usize = 64 << 10;
@@ -634,11 +654,11 @@ impl Cache {
         let got = match load.got.get() {
             Some(got) => got,
             // Its contents are read when a run needs them.
-            None if result.bytes > EAGER => {
+            None if !read_whole(result.bytes) => {
                 let tree = Tree::stored(result.output, load);
                 return Poll::Ready(Some((result, tree)));
             }
-            None => match load.read(l) {
+            None => match load.read(l, Read::Whole) {
                 Poll::Pending => return Poll::Pending,
                 Poll::Ready(got) => got,
             },
@@ -672,10 +692,15 @@ impl Cache {
 
     /// The tree whose hash is `hash`, from its contents' record
     /// ([`put_contents`](Self::put_contents)), with the blobs its files
-    /// are in.
-    fn contents(&self, l: &Rc<Lookup>, hash: &[u8; 32]) -> Poll<Option<(Tree, Vec<Vec<u8>>)>> {
+    /// are in, read as `read` says.
+    fn contents(
+        &self,
+        l: &Rc<Lookup>,
+        hash: &[u8; 32],
+        read: Read,
+    ) -> Poll<Option<(Tree, Vec<Vec<u8>>)>> {
         match self.named(l, &contents_key(hash), "tree ") {
-            Poll::Ready(Some(r)) => match self.tree(l, &r.text()) {
+            Poll::Ready(Some(r)) => match self.tree(l, &r.text(), read) {
                 Poll::Ready(Some((tree, blobs))) if tree.hash() != *hash => {
                     purebin_machine::klog!(
                         "cache: the tree stored as {} doesn't have that hash",
@@ -749,7 +774,9 @@ impl Cache {
     #[doc(hidden)]
     pub fn named_tree(&self, l: &Rc<Lookup>, key: &[u8]) -> Poll<Option<Tree>> {
         match self.named(l, key, "tree ") {
-            Poll::Ready(Some(r)) => self.tree(l, &r.text()).map(|t| t.map(|(tree, _)| tree)),
+            Poll::Ready(Some(r)) => self
+                .tree(l, &r.text(), Read::BySize)
+                .map(|t| t.map(|(tree, _)| tree)),
             other => other.map(|_| None),
         }
     }
@@ -806,7 +833,7 @@ impl Cache {
         // larger output's are stored once an execution uses it
         // ([`keep`](Engine::keep)).
         let bytes = tree_bytes(output);
-        if bytes <= EAGER {
+        if read_whole(bytes) {
             self.put_contents(output)?;
         }
         // Its end, as runs keep it: the record stays within one message
@@ -992,9 +1019,14 @@ impl Cache {
     /// The tree whose manifest `manifest` refers to ([`Ref`]), read from
     /// the manifest and its chunks ([`put_lines`](Self::put_lines)). Its
     /// files' bytes are read when a program opens one ([`Blob`]: a file's
-    /// own blob, or a pack, read once for all its files), or at once for a
-    /// tree of up to [`EAGER`] bytes of blobs.
-    fn tree(&self, l: &Rc<Lookup>, manifest: &[u8]) -> Poll<Option<(Tree, Vec<Vec<u8>>)>> {
+    /// own blob, or a pack, read once for all its files), or at once as
+    /// `read` says.
+    fn tree(
+        &self,
+        l: &Rc<Lookup>,
+        manifest: &[u8],
+        read: Read,
+    ) -> Poll<Option<(Tree, Vec<Vec<u8>>)>> {
         let Some(r) = Ref::parse(manifest) else {
             return Poll::Ready(None);
         };
@@ -1084,7 +1116,11 @@ impl Cache {
         if self.lost_any(&hashes) {
             return Poll::Ready(None);
         }
-        if blobs.values().map(|b| b.r.size).sum::<u64>() <= EAGER {
+        let whole = match read {
+            Read::Whole => true,
+            Read::BySize => read_whole(blobs.values().map(|b| b.r.size).sum()),
+        };
+        if whole {
             // Read with the manifest, by this lookup.
             let mut pending = false;
             for b in blobs.values() {
@@ -1251,12 +1287,12 @@ impl TreeLoad {
         }
     }
 
-    /// Reads it with lookup `l`, unless it was read.
-    fn read(&self, l: &Rc<Lookup>) -> Poll<&Option<(Tree, Vec<Vec<u8>>)>> {
+    /// Reads it with lookup `l` as `read` says, unless it was read.
+    fn read(&self, l: &Rc<Lookup>, read: Read) -> Poll<&Option<(Tree, Vec<Vec<u8>>)>> {
         if let Some(got) = self.got.get() {
             return Poll::Ready(got);
         }
-        let Poll::Ready(got) = self.cache.contents(l, &self.hash) else {
+        let Poll::Ready(got) = self.cache.contents(l, &self.hash, read) else {
             return Poll::Pending;
         };
         if got.is_none() {
@@ -1294,7 +1330,7 @@ impl Load for TreeLoad {
             if l.asking() {
                 return Err(Some(key));
             }
-            let Poll::Ready(got) = self.read(&l) else {
+            let Poll::Ready(got) = self.read(&l, Read::BySize) else {
                 return Err(Some(key));
             };
             *self.lookup.borrow_mut() = None;
