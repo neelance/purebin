@@ -549,6 +549,26 @@ unsafe fn epoll_checks() {
             b,
             c,
         );
+        // A closed watched fd's number, reused by a new file: the old watch
+        // is gone (Linux drops it with its file), so the new one can be added.
+        close(et);
+        let reused = eventfd(1, EFD_NONBLOCK);
+        let mut stale = event(EPOLLIN);
+        stale.data = 7;
+        let added = epoll_ctl(ep2, EPOLL_CTL_ADD, reused, &mut stale) as c_long;
+        out = event(0);
+        let n = epoll_wait(ep2, &mut out, 1, 0);
+        let data = out.data;
+        printf(
+            c"epoll fd number reused (same number: %s): add %s, %d events with data %d\n"
+                .as_ptr(),
+            yes_no(reused == et),
+            res(added),
+            n,
+            data as c_int,
+        );
+        close(reused);
+        close(ep2);
     }
 }
 

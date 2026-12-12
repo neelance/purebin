@@ -174,6 +174,9 @@ pub trait OpenFile: Any {
 /// share it after `dup`, as on Linux.
 pub struct Open {
     pub file: Rc<dyn OpenFile>,
+    /// Which open file description it is: unique, kept by its copies
+    /// ([`id`](Self::id)).
+    id: u64,
     flags: Cell<u32>,
     pos: Cell<usize>,
     /// The absolute path it was opened at (`openat`). Paths relative to a
@@ -185,8 +188,10 @@ impl Open {
     /// `file` opened with `flags`: an access mode ([`O_RDONLY`], ...) plus
     /// `O_APPEND` and `O_NONBLOCK`. Other bits are dropped.
     pub fn new(file: Rc<dyn OpenFile>, flags: u32) -> Rc<Open> {
+        static NEXT_ID: AtomicU64 = AtomicU64::new(0);
         Rc::new(Open {
             file,
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             flags: Cell::new(flags & (O_ACCMODE | O_APPEND | O_NONBLOCK)),
             pos: Cell::new(0),
             opened_at: RefCell::new(None),
@@ -208,10 +213,19 @@ impl Open {
         let file = self.file.clone().copied(copies)?;
         Some(Rc::new(Open {
             file,
+            id: self.id,
             flags: self.flags.clone(),
             pos: self.pos.clone(),
             opened_at: self.opened_at.clone(),
         }))
+    }
+
+    /// Which open file description this is, as an epoll watch names its
+    /// file: never the same for two made by [`Open::new`], and the same
+    /// for a [copy](Self::copied), which stands for it in its process's
+    /// clone. Descriptors sharing it after `dup` share the id.
+    pub fn id(&self) -> u64 {
+        self.id
     }
 
     /// The status flags (`F_GETFL`).

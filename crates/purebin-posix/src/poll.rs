@@ -30,9 +30,14 @@
 //! changed. That gives a few more reports than Linux, never fewer.
 //! `EPOLLONESHOT` disables a watch after one report until `EPOLL_CTL_MOD`.
 //!
-//! Shortcuts: `EFD_SEMAPHORE` is UNSUPPORTED. An epoll instance watches
-//! descriptor numbers, so closing a watched fd doesn't remove it; it just
-//! stops being reported. Linux removes it once the open file is gone.
+//! A watch names a descriptor number and the open file description
+//! behind it ([`Open::id`]), as on Linux. Once the number is closed or
+//! holds another file, the watch is gone: never reported, and the number's
+//! new file can be added.
+//!
+//! Shortcuts: `EFD_SEMAPHORE` is UNSUPPORTED. A watch goes with its
+//! number, even while a `dup` of the number keeps its file open; Linux
+//! keeps reporting it until the file's last descriptor is closed.
 
 use alloc::boxed::Box;
 use alloc::rc::Rc;
@@ -158,6 +163,8 @@ pub mod handlers {
                 return Err(Errno::EPERM);
             }
             let mut list = ep.interests.borrow_mut();
+            // A watch of the file the number held before is gone.
+            list.retain(|i| i.fd != fd.raw() || i.file == target.id());
             let pos = list.iter().position(|i| i.fd == fd.raw());
             match (op, pos) {
                 (ADD, Some(_)) => Err(Errno::EEXIST),
@@ -168,7 +175,7 @@ pub mod handlers {
                 }
                 (ADD | MOD, _) => {
                     let ev = event.read(ctx)?;
-                    let interest = Interest { fd: fd.raw(), events: ev.events, data: ev.data, reported: None, disabled: false };
+                    let interest = Interest { fd: fd.raw(), file: target.id(), events: ev.events, data: ev.data, reported: None, disabled: false };
                     match pos {
                         Some(p) => list[p] = interest,
                         None => list.push(interest),
@@ -195,18 +202,23 @@ pub mod handlers {
             let list = ep.interests.borrow().clone();
             // The watched files first, before anything changes: one a local
             // handler can't use has it run again with the kernel lock.
-            let files = list.iter().map(|i| open_or_closed(this.fds.get(i.fd))).collect::<Result<Vec<_>, _>>()?;
+            let files = list.iter().map(|i| watched(this.fds.get(i.fd), i)).collect::<Result<Vec<_>, _>>()?;
+            let gone = |w: &Interest| {
+                list.iter().zip(&files).any(|(i, f)| f.is_none() && (i.fd, i.file) == (w.fd, w.file))
+            };
+            ep.interests.borrow_mut().retain(|w| !gone(w));
             let generation = fd::readiness_generation();
             let mut n = 0;
             for (i, file) in list.iter().zip(&files) {
                 if n == maxevents as usize {
                     break;
                 }
+                let Some(file) = file else { continue };
                 // Edge-triggered and nothing changed since its last report.
                 if i.disabled || i.events & EPOLLET != 0 && i.reported == Some(generation) {
                     continue;
                 }
-                let now = file.as_ref().and_then(|f| f.file.readiness()).unwrap_or(0);
+                let now = file.file.readiness().unwrap_or(0);
                 let ready = now & (i.events | EPOLLERR | EPOLLHUP);
                 if ready != 0 {
                     events.add(n).write(ctx, EpollEvent::new(ready, i.data))?;
@@ -326,11 +338,12 @@ pub mod handlers {
     }
 }
 
-/// A watched descriptor's open file, `None` if it was closed (not
-/// reported). Other errors (the kernel lock needed) stay.
-fn open_or_closed(r: Result<Rc<Open>, Errno>) -> Result<Option<Rc<Open>>, Errno> {
+/// The open file `i` watches, from its number's lookup `r`: `None` if the
+/// number was closed or holds another file (the watch is gone). Other
+/// errors (the kernel lock needed) stay.
+fn watched(r: Result<Rc<Open>, Errno>, i: &Interest) -> Result<Option<Rc<Open>>, Errno> {
     match r {
-        Ok(f) => Ok(Some(f)),
+        Ok(f) => Ok((f.id() == i.file).then_some(f)),
         Err(Errno::EBADF) => Ok(None),
         Err(e) => Err(e),
     }
@@ -394,6 +407,8 @@ impl OpenFile for EventFd {
 #[derive(Clone, Copy)]
 struct Interest {
     fd: u64,
+    /// The open file description it watches ([`Open::id`]).
+    file: u64,
     events: u32,
     data: u64,
     /// The readiness generation of its last report, for `EPOLLET`.
@@ -425,7 +440,8 @@ impl OpenFile for Epoll {
         true
     }
 
-    /// Watches the same descriptor numbers, which are the copy's.
+    /// Watches the same descriptor numbers, which are the copy's: the
+    /// copies of the watched files keep their ids ([`Open::id`]).
     fn copied(self: Rc<Self>, _: &mut Copies) -> Option<Rc<dyn OpenFile>> {
         Some(Rc::new(Epoll {
             interests: self.interests.clone(),
