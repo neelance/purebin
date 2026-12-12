@@ -119,10 +119,40 @@ pub fn counter() -> (u64, u64) {
     (count, freq)
 }
 
+/// PSCI call `function` with arguments `args` (x1..x3), through QEMU's
+/// conduit, HVC; returns x0. Every PSCI call goes through here: the
+/// registers the SMC Calling Convention (v1.0) lets the callee change,
+/// x0..x3 (results) and x4..x17, are declared changed. v1.1 keeps
+/// x4..x17, but which one the hypervisor follows isn't known.
+///
+/// # Safety
+///
+/// `function` and `args` must be a PSCI call that touches no memory the
+/// kernel uses (`CPU_ON` starts a core at the address given).
+pub(crate) unsafe fn psci(function: u32, args: [u64; 3]) -> i64 {
+    let ret: i64;
+    // SAFETY: the caller's; the clobbers are the convention's.
+    unsafe {
+        asm!(
+            "hvc #0",
+            inout("x0") function as u64 => ret,
+            inout("x1") args[0] => _,
+            inout("x2") args[1] => _,
+            inout("x3") args[2] => _,
+            out("x4") _, out("x5") _, out("x6") _, out("x7") _,
+            out("x8") _, out("x9") _, out("x10") _, out("x11") _,
+            out("x12") _, out("x13") _, out("x14") _, out("x15") _,
+            out("x16") _, out("x17") _,
+            options(nomem, nostack),
+        )
+    };
+    ret
+}
+
 /// Powers the machine off (PSCI `SYSTEM_OFF`); QEMU exits.
 pub fn power_off() -> ! {
-    // SAFETY: a PSCI call; it doesn't return.
-    unsafe { asm!("hvc #0", in("x0") 0x8400_0008u64, options(nomem, nostack)) };
+    // SAFETY: SYSTEM_OFF takes no arguments and doesn't return.
+    unsafe { psci(0x8400_0008, [0; 3]) };
     loop {
         // SAFETY: waits; no memory or state changes.
         unsafe { asm!("wfe", options(nomem, nostack)) };

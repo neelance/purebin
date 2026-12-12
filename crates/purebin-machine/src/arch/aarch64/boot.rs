@@ -2,7 +2,7 @@
 //! boot core starts the others at `__purebin_secondary` with PSCI
 //! `CPU_ON` ([`crate::cores`]).
 
-use core::arch::{asm, global_asm};
+use core::arch::global_asm;
 
 use crate::{Kernel, cores, domain, exit_code, goals, irq, kernel, kstack, mmu, thread, trap};
 
@@ -132,19 +132,12 @@ fn start_cores() {
     }
     kstack::paint_stacks();
     for core in 1..cores::count() {
-        let ret: i64;
-        // SAFETY: PSCI CPU_ON (SMC64 calling convention, QEMU's conduit is
-        // HVC): the core starts at `__purebin_secondary` (identity-mapped,
-        // so its physical address) with its context in x0.
-        unsafe {
-            asm!(
-                "hvc #0",
-                inout("x0") 0xC400_0003u64 => ret,
-                in("x1") irq::mpidr(core),
-                in("x2") __purebin_secondary as *const () as u64,
-                in("x3") trap::start_context(core),
-                options(nomem, nostack),
-            )
+        let entry = __purebin_secondary as *const () as u64;
+        // SAFETY: PSCI CPU_ON (SMC64): the core starts at
+        // `__purebin_secondary` (identity-mapped, so its physical address)
+        // with its context in x0.
+        let ret = unsafe {
+            super::psci(0xC400_0003, [irq::mpidr(core), entry, trap::start_context(core)])
         };
         assert!(ret == 0, "PSCI CPU_ON of core {core}: {ret}");
     }
