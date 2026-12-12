@@ -22,7 +22,9 @@
 //! `bin/.failed.<arch>` with the hash, the toolchain's targets and its
 //! error instead: it isn't tried again until one of those changes, and a
 //! kernel that embeds one of its binaries fails with that error
-//! ([`check_embedded`]).
+//! ([`check_embedded`]). A build first removes the architecture's old
+//! binaries (`bin/*.<arch>`), so a failed one leaves none: a binary
+//! there was built from the sources as they are.
 //!
 //! A harness may embed another program's binary by its path
 //! (`include_aligned!("../../codegen/bin/gen")`): every out-of-date
@@ -109,6 +111,7 @@ pub(crate) fn build_all(also: Option<&Path>) {
                     let bin = dir.join("bin");
                     let _ = fs::remove_file(bin.join(failed_stamp()));
                     let _ = fs::remove_file(bin.join(stamp()));
+                    remove_binaries(&bin);
                     if let Err(e) = build_one(&dir, &hash) {
                         let _ = fs::write(
                             bin.join(failed_stamp()),
@@ -132,6 +135,20 @@ pub(crate) fn build_all(also: Option<&Path>) {
     }
 }
 
+/// Removes `bin`'s binaries for the chosen architecture (`*.<arch>`),
+/// before they're built again: a build that fails must not leave the last
+/// good ones for a kernel to embed.
+fn remove_binaries(bin: &Path) {
+    let suffix = format!(".{}", arch().name());
+    for entry in fs::read_dir(bin).into_iter().flatten().flatten() {
+        let path = entry.path();
+        let ours = path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.ends_with(&suffix));
+        if ours && path.is_file() {
+            let _ = fs::remove_file(&path);
+        }
+    }
+}
+
 /// Checks that each binary the harness at `src` (its `src/` directory)
 /// embeds (`include_aligned!("path")`, a literal) is there for the chosen
 /// architecture, `path.<arch>`. If not: an error naming it, with its
@@ -145,20 +162,21 @@ pub(crate) fn check_embedded(src: &Path) -> Result<(), String> {
                 continue;
             };
             let file = normalize(&src.join(format!("{path}.{}", arch().name())));
-            if file.is_file() {
-                continue;
-            }
-            // `<dir>/bin/<name>`: `<dir>/user/` builds it.
+            // `<dir>/bin/<name>`: `<dir>/user/` builds it. Its last build
+            // failed: a binary still there is older than the sources.
             let dir = file.parent().and_then(Path::parent);
             let failure = dir
                 .and_then(|d| fs::read_to_string(d.join("bin").join(failed_stamp())).ok())
                 .map(|f| f.split_once('\n').map_or(f.clone(), |(_, e)| e.to_string()));
+            if file.is_file() && failure.is_none() {
+                continue;
+            }
             let why = match failure {
                 Some(e) => format!(": building its user/ for {} failed:\n  {e}", arch().name()),
                 None => String::new(),
             };
             return Err(format!(
-                "{}: no binary `{path}` for {} (no file {}){why}",
+                "{}: no binary `{path}` for {} (no current file {}){why}",
                 relative(&rs),
                 arch().name(),
                 relative(&file),
