@@ -6,7 +6,9 @@
 //! SIGUSR1 handler that sets the interrupted pc to an address that isn't
 //! canonical on x86_64 (and unmapped on AArch64), then returns: killed
 //! by SIGSEGV. With "fs" (x86_64), `arch_prctl(ARCH_SET_FS)` to such an
-//! address: it exits with the errno, 1 (EPERM). Without, it exits 0.
+//! address: it exits with the errno, 1 (EPERM). With "dit" (AArch64), it
+//! sets PSTATE.DIT, runs a SIGUSR1 handler, and exits 0 if DIT is still
+//! set after it (or the CPU has none), 1 if not. Without, it exits 0.
 
 #![no_std]
 #![no_main]
@@ -27,7 +29,12 @@ unsafe extern "C" {
     fn syscall(nr: c_long, ...) -> c_long;
     fn sigaction(sig: c_int, act: *const SigAction, old: *mut SigAction) -> c_int;
     fn kill(pid: c_int, sig: c_int) -> c_int;
+    #[cfg(target_arch = "aarch64")]
+    fn getauxval(t: core::ffi::c_ulong) -> core::ffi::c_ulong;
 }
+
+/// Does nothing: returning through `rt_sigreturn` is the test.
+extern "C" fn nothing(_: c_int) {}
 
 #[cfg(target_arch = "aarch64")]
 const SYS_SET_TID_ADDRESS: c_long = 96;
@@ -102,6 +109,19 @@ unsafe extern "C" fn main(argc: c_int, argv: *const *const c_char) -> c_int {
             let r: c_long;
             asm!("syscall", inlateout("rax") ARCH_PRCTL => r, in("rdi") ARCH_SET_FS, in("rsi") BAD_ADDR, out("rcx") _, out("r11") _);
             return -r as c_int;
+        }
+        #[cfg(target_arch = "aarch64")]
+        if is(arg, c"dit") {
+            const AT_HWCAP: core::ffi::c_ulong = 16;
+            if getauxval(AT_HWCAP) & (1 << 24) == 0 {
+                return 0; // no DIT to keep
+            }
+            signal(SIGUSR1, nothing);
+            asm!("msr dit, #1");
+            kill(0, SIGUSR1);
+            let dit: u64;
+            asm!("mrs {}, dit", out(reg) dit);
+            return if dit & (1 << 24) != 0 { 0 } else { 1 };
         }
         if is(arg, c"sp0") {
             signal(SIGUSR1, on_usr1);

@@ -50,6 +50,11 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
         println!("misaligned clear-child-tid: exit {status}");
         let status = wait(crash.run(&["rip"], &[])).await;
         println!("handler returning to a bad pc: exit {status}");
+        #[cfg(target_arch = "aarch64")]
+        {
+            let status = wait(crash.run(&["dit"], &[])).await;
+            println!("DIT kept through a handler: exit {status}");
+        }
         #[cfg(target_arch = "x86_64")]
         {
             let status = wait(crash.run(&["fs"], &[])).await;

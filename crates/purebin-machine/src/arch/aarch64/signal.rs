@@ -141,7 +141,20 @@ pub fn rt_sigreturn(ctx: &mut Ctx<'_>) -> SysResult {
     }
     ctx.frame.sp = get(f, SC_SP);
     ctx.frame.pc = get(f, SC_PC);
-    ctx.frame.pstate = get(f, SC_PSTATE) & 0xf000_0000; // its flags only: EL0, nothing masked
+    ctx.frame.pstate = get(f, SC_PSTATE) & user_pstate(); // EL0, nothing masked
     thread::set_blocked(get(f, UC_SIGMASK));
     Ok(ctx.frame.x[0]) // the result written over x0 is its own
+}
+
+/// The PSTATE bits a program's frame may set: its flags (NZCV), and DIT
+/// and SSBS where `hwcaps` tells programs they have them (the bits are
+/// reserved otherwise). Anything else (the exception level, masked
+/// interrupts) stays the kernel's.
+fn user_pstate() -> u64 {
+    const NZCV: u64 = 0xf000_0000;
+    const DIT: u64 = 1 << 24;
+    const SSBS: u64 = 1 << 12;
+    let (hw, _) = super::hwcaps();
+    let has = |bit: u32| hw & (1 << bit) != 0;
+    NZCV | if has(24) { DIT } else { 0 } | if has(28) { SSBS } else { 0 }
 }

@@ -2,4 +2,5 @@ crash: exit 139
 handler with sp near 0: exit 139
 misaligned clear-child-tid: exit 0
 handler returning to a bad pc: exit 139
+DIT kept through a handler: exit 0
 after it: exit 0
