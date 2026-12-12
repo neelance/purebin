@@ -398,13 +398,21 @@ pub fn status_of(code: &dyn ExitCode) -> Option<u32> {
 }
 
 /// The pass of [`step`] under way, if any; with an [`Evaluator`], the pass
-/// starts at the walk before the step. Within a pass only an advance
-/// changes a node's readiness, and an advance that changed something
-/// starts a new pass (one that waits changed nothing: [`Step::Waits`]). So a node
-/// whose [`ready`](Node::ready) asks its inputs (a run) may keep its answer
-/// for the pass. In a graph where nodes share inputs (a chain of runs, each
-/// one's input made of the last one's and its output), each node is then
-/// asked once per pass, not once per path to it.
+/// starts at the walk before the step. Within a pass a node's answers
+/// hold: an advance that changed something starts a new pass (one that
+/// waits changed nothing: [`Step::Waits`]), and so does a change from
+/// outside the graph. So a node whose [`ready`](Node::ready) asks its
+/// inputs (a run) may keep its answer for the pass. In a graph where
+/// nodes share inputs (a chain of runs, each one's input made of the last
+/// one's and its output), each node is then asked once per pass, not once
+/// per path to it.
+///
+/// A node whose answer depends on more than its inputs' readiness must
+/// keep its first answer for the pass, and a change shows in the next:
+/// a run whose retry comes due reads the clock, and a `last_ready`
+/// variable notes its input's tree when it sees it ready (a tree ready
+/// only between two passes is never seen). Every step begins a pass, so
+/// the next step sees the change.
 pub fn pass() -> Option<u64> {
     use core::sync::atomic::Ordering::Relaxed;
     (PASS_DEPTH.load(Relaxed) > 0).then(|| PASS.load(Relaxed))
