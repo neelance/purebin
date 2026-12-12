@@ -8,6 +8,7 @@ use core::{any, mem, ptr, slice};
 
 use crate::args::Plain;
 use crate::process::Addr;
+use crate::program::ERRNOS;
 use crate::thread::OnWake;
 use crate::line::Line;
 use crate::trap::{At, TrapFrame};
@@ -424,7 +425,8 @@ pub(crate) fn dispatch(frame: &mut TrapFrame) {
         && !blocked
     {
         counts.failed[nr].fetch_add(1, Relaxed);
-        counts.failed_errnos[nr].fetch_or(1 << e.0.min(63), Relaxed);
+        let e = (e.0 as usize).min(ERRNOS - 1);
+        counts.failed_errnos[nr][e / 64].fetch_or(1 << (e % 64), Relaxed);
     }
 
     if TRACE {
@@ -577,17 +579,14 @@ fn print_program_summary(program: &'static Program) {
         let failed = c.failed[nr].load(Relaxed);
         if failed > 0 {
             let _ = write!(handler, "  [{failed} failed:");
-            let errnos = c.failed_errnos[nr].load(Relaxed);
-            for bit in 0..64 {
-                if errnos & (1 << bit) != 0 {
-                    match (bit, errno_name(Errno(bit))) {
-                        (63, _) => {
-                            let _ = write!(handler, " other");
-                        }
-                        (_, "?") => {
+            let errnos = c.failed_errnos[nr].each_ref().map(|w| w.load(Relaxed));
+            for bit in 0..ERRNOS {
+                if errnos[bit / 64] & (1 << (bit % 64)) != 0 {
+                    match errno_name(Errno(bit as u32)) {
+                        "?" => {
                             let _ = write!(handler, " errno {bit}");
                         }
-                        (_, name) => {
+                        name => {
                             let _ = write!(handler, " {name}");
                         }
                     }

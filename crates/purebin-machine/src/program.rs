@@ -41,15 +41,19 @@ pub struct Program {
 // `Guarded`, its counts atomics).
 unsafe impl Sync for Program {}
 
+/// How many errnos the syscall summary tells apart, a multiple of 64; a
+/// larger one counts as the last.
+pub(crate) const ERRNOS: usize = 192;
+
 /// Calls handled per syscall number, and how many of them were
 /// UNSUPPORTED; calls that returned an error, and which errnos: bit `e`
-/// for errno `e` < 63, bit 63 for any larger one. All zero to start
+/// for errno `e`, up to [`ERRNOS`] (Linux's go to 133). All zero to start
 /// (zeroed memory).
 pub(crate) struct Counts {
     pub(crate) calls: [AtomicU32; nr::MAX + 1],
     pub(crate) unsupported: [AtomicU32; nr::MAX + 1],
     pub(crate) failed: [AtomicU32; nr::MAX + 1],
-    pub(crate) failed_errnos: [AtomicU64; nr::MAX + 1],
+    pub(crate) failed_errnos: [[AtomicU64; ERRNOS / 64]; nr::MAX + 1],
     /// Unknown syscalls return `-ENOSYS` ([`Process::permissive`]).
     pub(crate) permissive: AtomicBool,
     /// Its processes help the kernel's subsystems ([`Process::helper`]).
