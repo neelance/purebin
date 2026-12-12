@@ -164,6 +164,7 @@ mod cycle;
 use purebin_machine::hash::{hex, sha256};
 use purebin_posix::fd::{S_IFDIR, S_IFLNK};
 use purebin_posix::fs::{Fetch, FileSystem, Reads, Tree, TreeBuilder};
+use purebin_run::execution::TERMINAL_KEPT;
 use purebin_run::{Answer, Engine, RunKey, Set};
 
 /// The kernel uses the cache, declared by [`host_cache!`](crate::host_cache):
@@ -820,6 +821,9 @@ impl Cache {
         if bytes <= EAGER {
             self.put_contents(output)?;
         }
+        // Its end, as runs keep it: the record stays within one message
+        // (`cycle::RESULT_MAX`) whatever the engine is given.
+        let terminal = &terminal[terminal.len().saturating_sub(TERMINAL_KEPT)..];
         let result = Stored {
             output: output.hash(),
             bytes,

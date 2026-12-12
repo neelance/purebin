@@ -43,6 +43,11 @@ const BATCH_READS: usize = 8;
 const ROUND: usize = 64 << 20;
 /// Digests per `FindMissingBlobs` call.
 const FIND: usize = 4096;
+/// The largest action result written, since the server takes messages of
+/// up to 4 MiB. A list over it drops its oldest lines (`write_round`); a
+/// record is far smaller, its terminal output cut where it's made
+/// (`store_result`).
+const RESULT_MAX: usize = 3 << 20;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Stage {
@@ -554,6 +559,7 @@ impl Cache {
             st.results_written.0 += 1;
             st.results_written.1 += data.len() as u64;
             drop(st);
+            debug_assert!(data.len() <= RESULT_MAX, "cache: an action result over RESULT_MAX");
             let key = path.strip_prefix(b"ac/").unwrap_or(path);
             let req = msg::UpdateActionResultRequest {
                 action_digest: Some(remote::record_digest(key)),
@@ -582,6 +588,19 @@ impl Cache {
                     list.extend_from_slice(line);
                     list.push(b'\n');
                 }
+            }
+            if list.len() > RESULT_MAX {
+                // Its oldest lines go, to the end of a line: their runs'
+                // results are no longer found, the newest are.
+                let over = list.len() - RESULT_MAX;
+                let cut = over + list[over - 1..].iter().position(|&b| b == b'\n').unwrap_or(0);
+                let dropped = list[..cut].iter().filter(|&&b| b == b'\n').count();
+                list.drain(..cut);
+                purebin_machine::klog!(
+                    "cache: {} is over {} bytes: its oldest {dropped} shapes dropped",
+                    String::from_utf8_lossy(path),
+                    RESULT_MAX
+                );
             }
             if list.len() != before {
                 put(path, list, calls);
