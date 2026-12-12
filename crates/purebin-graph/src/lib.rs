@@ -365,8 +365,9 @@ fn visit(node: &'static dyn Node, list: &mut List) {
 
 /// True if every input of `node` is ready.
 pub fn inputs_ready(node: &dyn Node) -> bool {
+    // Once one isn't ready, the rest aren't asked.
     let mut all = true;
-    node.inputs(&mut |i| all &= i.ready());
+    node.inputs(&mut |i| all = all && i.ready());
     all
 }
 
@@ -474,7 +475,7 @@ struct Passes {
     moves: Cell<u64>,
     /// The last pass of an [`Evaluator`]'s step, as it ended: its id, and
     /// the counts of moves and of changes from outside then. Zero: none.
-    last: Cell<[u64; 3]>,
+    last: Cell<Last>,
 }
 
 impl Passes {
@@ -484,9 +485,21 @@ impl Passes {
             given: Cell::new(0),
             depth: Cell::new(0),
             moves: Cell::new(0),
-            last: Cell::new([0; 3]),
+            last: Cell::new(Last {
+                pass: 0,
+                moves: 0,
+                changes: 0,
+            }),
         }
     }
+}
+
+/// The last pass of an [`Evaluator`]'s step, as it ended ([`Passes`]).
+#[derive(Clone, Copy)]
+struct Last {
+    pass: u64,
+    moves: u64,
+    changes: u64,
 }
 
 /// `f` with the passes' state.
@@ -522,10 +535,13 @@ impl Pass {
     /// is what it was; else a new one.
     fn begin_after(changes: u64) -> Pass {
         let again = passes(|s| {
-            let [pass, moves, at] = s.last.get();
-            let again = s.depth.get() == 0 && pass != 0 && moves == s.moves.get() && at == changes;
+            let last = s.last.get();
+            let again = s.depth.get() == 0
+                && last.pass != 0
+                && last.moves == s.moves.get()
+                && last.changes == changes;
             if again {
-                s.pass.set(pass);
+                s.pass.set(last.pass);
                 s.depth.set(1);
             }
             again
@@ -569,7 +585,11 @@ impl Drop for Pass {
             if s.depth.get() == 0
                 && let Some(changes) = self.0
             {
-                s.last.set([s.pass.get(), s.moves.get(), changes]);
+                s.last.set(Last {
+                    pass: s.pass.get(),
+                    moves: s.moves.get(),
+                    changes,
+                });
             }
         });
         Pass::start_new();

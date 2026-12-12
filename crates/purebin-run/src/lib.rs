@@ -322,12 +322,6 @@ impl Run {
         *self.read.borrow_mut() = sets.into_iter().map(Some).collect();
     }
 
-    fn inputs_ready(&self) -> bool {
-        let mut all = true;
-        Node::inputs(self, &mut |n| all &= n.ready());
-        all
-    }
-
     /// True if what its result read of every input still holds: the result
     /// stands for the inputs as they are.
     fn still_holds(&self) -> bool {
@@ -407,7 +401,7 @@ impl Run {
     /// `Serving`). `None` while an input isn't ready.
     pub fn identity(&self) -> Option<String> {
         let running = matches!(*self.state.borrow(), State::Running(_));
-        if !running && !self.inputs_ready() {
+        if !running && !purebin_graph::inputs_ready(self) {
             return None;
         }
         let hashes = if running {
@@ -699,7 +693,7 @@ impl Node for Run {
             matches!(*self.state.borrow(), State::Ended(..))
                 && self.saw_inputs_as_they_are()
                 && !self.retry_due()
-                && self.inputs_ready()
+                && purebin_graph::inputs_ready(self)
         })
     }
 
