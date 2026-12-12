@@ -37,6 +37,7 @@
 
 extern crate alloc;
 
+use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::any::Any;
 use core::cell::{Cell, RefCell};
@@ -131,21 +132,6 @@ pub trait ExitCode: Node {
     fn status(&self) -> Option<u32>;
 }
 
-/// The most sources one [`FirstFailure`] takes.
-pub const MAX: usize = 32;
-
-fn sources(codes: &[&'static dyn ExitCode], what: &str) -> [Option<&'static dyn ExitCode>; MAX] {
-    assert!(
-        !codes.is_empty() && codes.len() <= MAX,
-        "{what}: 1 to {MAX} sources"
-    );
-    let mut all = [None; MAX];
-    for (slot, c) in all.iter_mut().zip(codes) {
-        *slot = Some(*c);
-    }
-    all
-}
-
 /// 0 once every source is 0; else the first source's code, in order,
 /// that isn't, known once it is and every source before it is known. So
 /// the code doesn't depend on which source finished first, and once known
@@ -153,14 +139,15 @@ fn sources(codes: &[&'static dyn ExitCode], what: &str) -> [Option<&'static dyn 
 /// behind a failure (a consumer of a failed run's output) is known as
 /// [`BEHIND_FAILURE`] ([`status_of`]).
 pub struct FirstFailure {
-    codes: [Option<&'static dyn ExitCode>; MAX],
+    codes: Box<[&'static dyn ExitCode]>,
     name: Option<&'static str>,
 }
 
 impl FirstFailure {
     pub fn new(codes: &[&'static dyn ExitCode]) -> FirstFailure {
+        assert!(!codes.is_empty(), "graph::first_failure: no sources");
         FirstFailure {
-            codes: sources(codes, "graph::first_failure"),
+            codes: codes.into(),
             name: None,
         }
     }
@@ -179,19 +166,19 @@ impl Node for FirstFailure {
         self.status().is_some()
     }
     fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
-        for c in self.codes.iter().flatten() {
+        for c in self.codes.iter() {
             each(*c);
         }
     }
     fn group(&self) -> Option<(&'static str, Vec<&'static dyn Node>)> {
-        let parts = self.codes.iter().flatten().map(|&c| c as &'static dyn Node);
+        let parts = self.codes.iter().map(|&c| c as &'static dyn Node);
         self.name.map(|name| (name, parts.collect()))
     }
 }
 
 impl ExitCode for FirstFailure {
     fn status(&self) -> Option<u32> {
-        for c in self.codes.iter().flatten() {
+        for c in self.codes.iter() {
             match status_of(*c)? {
                 0 => {}
                 code => return Some(code),

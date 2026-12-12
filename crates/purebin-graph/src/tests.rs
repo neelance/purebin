@@ -674,15 +674,7 @@ fn a_named_first_failure_is_a_group_of_its_codes() {
 }
 
 #[test]
-#[should_panic(expected = "1 to 32 sources")]
-fn first_failure_takes_at_most_max_codes() {
-    let codes: Vec<&'static dyn ExitCode> =
-        (0..=MAX).map(|_| code() as &'static dyn ExitCode).collect();
-    FirstFailure::new(&codes);
-}
-
-#[test]
-#[should_panic(expected = "1 to 32 sources")]
+#[should_panic(expected = "no sources")]
 fn first_failure_takes_at_least_one_code() {
     FirstFailure::new(&[]);
 }
