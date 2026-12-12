@@ -144,6 +144,12 @@ pub fn set_thread_pointer(v: u64) {
     unsafe { asm!("msr tpidr_el0, {}", in(reg) v, options(nomem, nostack)) };
 }
 
+/// True if a program may set its thread pointer to `v` (`clone`'s tls):
+/// always, TPIDR_EL0 takes any value.
+pub fn valid_thread_pointer(_v: u64) -> bool {
+    true
+}
+
 /// Orders this core's page-table writes before its later reads of other
 /// cores' state (which roots they have loaded).
 #[inline]

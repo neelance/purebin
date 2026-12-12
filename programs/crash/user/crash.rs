@@ -2,7 +2,11 @@
 //! SIGSEGV. With "sp0", a SIGUSR1 handler, then the stack pointer near 0
 //! and SIGUSR1 raised: no frame fits below it, so it's killed by SIGSEGV.
 //! With "ctid", a misaligned clear-child-tid address, then the thread
-//! exits: nothing is written there, and it exits 0. Without, it exits 0.
+//! exits: nothing is written there, and it exits 0. With "rip", a
+//! SIGUSR1 handler that sets the interrupted pc to an address that isn't
+//! canonical on x86_64 (and unmapped on AArch64), then returns: killed
+//! by SIGSEGV. With "fs" (x86_64), `arch_prctl(ARCH_SET_FS)` to such an
+//! address: it exits with the errno, 1 (EPERM). Without, it exits 0.
 
 #![no_std]
 #![no_main]
@@ -21,6 +25,8 @@ unsafe extern "C" {
     fn strcmp(a: *const c_char, b: *const c_char) -> c_int;
     fn signal(sig: c_int, handler: extern "C" fn(c_int)) -> usize;
     fn syscall(nr: c_long, ...) -> c_long;
+    fn sigaction(sig: c_int, act: *const SigAction, old: *mut SigAction) -> c_int;
+    fn kill(pid: c_int, sig: c_int) -> c_int;
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -33,6 +39,30 @@ const SYS_SET_TID_ADDRESS: c_long = 218;
 const SYS_EXIT: c_long = 60;
 
 const SIGUSR1: c_int = 10;
+const SA_SIGINFO: c_int = 4;
+
+/// musl's `struct sigaction`.
+#[repr(C)]
+struct SigAction {
+    handler: usize,
+    mask: [u64; 16],
+    flags: c_int,
+    restorer: usize,
+}
+
+/// Where the interrupted pc is in the `ucontext` (its `uc_mcontext`).
+#[cfg(target_arch = "aarch64")]
+const UC_PC: usize = 176 + 264;
+#[cfg(target_arch = "x86_64")]
+const UC_PC: usize = 40 + 128;
+
+/// Bit 47 alone: not canonical on x86_64, above every mapping on AArch64.
+const BAD_ADDR: u64 = 1 << 47;
+
+/// Returns to [`BAD_ADDR`].
+extern "C" fn to_bad_pc(_: c_int, _info: *mut u8, uc: *mut u8) {
+    unsafe { (uc.add(UC_PC) as *mut u64).write_unaligned(BAD_ADDR) };
+}
 
 /// Never runs: the kernel can't write its frame.
 extern "C" fn on_usr1(_: c_int) {
@@ -52,6 +82,26 @@ unsafe extern "C" fn main(argc: c_int, argv: *const *const c_char) -> c_int {
             let word = [0u32; 2];
             syscall(SYS_SET_TID_ADDRESS, (word.as_ptr() as usize) + 1);
             syscall(SYS_EXIT, 0);
+        }
+        if is(arg, c"rip") {
+            let act = SigAction {
+                handler: to_bad_pc as usize,
+                mask: [0; 16],
+                flags: SA_SIGINFO,
+                restorer: 0,
+            };
+            sigaction(SIGUSR1, &act, core::ptr::null_mut());
+            kill(0, SIGUSR1);
+            abort(); // not reached: the handler returns elsewhere
+        }
+        #[cfg(target_arch = "x86_64")]
+        if is(arg, c"fs") {
+            const ARCH_PRCTL: c_long = 158;
+            const ARCH_SET_FS: c_long = 0x1002;
+            // Raw: the thread pointer is musl's, so not through libc.
+            let r: c_long;
+            asm!("syscall", inlateout("rax") ARCH_PRCTL => r, in("rdi") ARCH_SET_FS, in("rsi") BAD_ADDR, out("rcx") _, out("r11") _);
+            return -r as c_int;
         }
         if is(arg, c"sp0") {
             signal(SIGUSR1, on_usr1);

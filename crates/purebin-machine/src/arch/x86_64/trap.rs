@@ -30,6 +30,7 @@ const SIGSEGV: u32 = 11;
 
 /// The frame's "vector" for a syscall (`syscall`, not an interrupt).
 const SYSCALL: u64 = 256;
+const GENERAL_PROTECTION: u64 = 13;
 const PAGE_FAULT: u64 = 14;
 const DOUBLE_FAULT: u64 = 8;
 /// The local APIC's spurious interrupt (`irq`): no end of interrupt.
@@ -483,6 +484,20 @@ extern "C" fn __purebin_trap(frame: &mut TrapFrame) {
         irq::eoi();
     }
     program_trap(frame);
+    // A rip that isn't canonical (a program's: rt_sigreturn's frame, a
+    // handler's address) would fault the `iretq` back, in the kernel. As
+    // on Linux, it's the program's general-protection fault instead; the
+    // next thread's rip is checked in turn.
+    while !canonical(frame.rip) {
+        frame.vector = GENERAL_PROTECTION;
+        frame.error = 0;
+        program_trap(frame);
+    }
+}
+
+/// True if `va` is canonical: bits 63..47 all equal (48-bit addresses).
+fn canonical(va: u64) -> bool {
+    ((va as i64) << 16 >> 16) as u64 == va
 }
 
 /// An interrupt taken while the kernel waited

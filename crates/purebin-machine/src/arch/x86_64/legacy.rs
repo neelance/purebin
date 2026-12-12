@@ -142,7 +142,9 @@ fn arch_prctl(code: u32, addr: u64) -> u64 {
     const ARCH_GET_FS: u32 = 0x1003;
     const EINVAL: u64 = -22i64 as u64;
     const EFAULT: u64 = -14i64 as u64;
+    const EPERM: u64 = -1i64 as u64;
     match code {
+        ARCH_SET_FS if !super::valid_thread_pointer(addr) => EPERM,
         ARCH_SET_FS => {
             super::set_thread_pointer(addr);
             0

@@ -5,7 +5,9 @@
 //! the kernel's exit code is the last run's, 0. A fault ends its process,
 //! never the kernel. Nor do values a program controls: a SIGSEGV handler
 //! with the stack pointer near 0 (no room for its frame: killed by
-//! SIGSEGV), a misaligned clear-child-tid address (not written).
+//! SIGSEGV), a misaligned clear-child-tid address (not written), a
+//! handler returning to a pc that isn't canonical (killed by SIGSEGV),
+//! and on x86_64 such an address as the thread pointer (EPERM).
 
 #![no_std]
 #![no_main]
@@ -46,6 +48,13 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
         println!("handler with sp near 0: exit {status}");
         let status = wait(crash.run(&["ctid"], &[])).await;
         println!("misaligned clear-child-tid: exit {status}");
+        let status = wait(crash.run(&["rip"], &[])).await;
+        println!("handler returning to a bad pc: exit {status}");
+        #[cfg(target_arch = "x86_64")]
+        {
+            let status = wait(crash.run(&["fs"], &[])).await;
+            println!("arch_prctl to a bad FS base: exit {status}");
+        }
         let status = wait(crash.run(&[], &[])).await;
         println!("after it: exit {status}");
         status

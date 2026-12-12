@@ -162,10 +162,17 @@ pub fn thread_pointer() -> u64 {
     rdmsr(FS_BASE)
 }
 
-/// Sets the program's thread pointer (the FS base) on this core.
+/// Sets the program's thread pointer (the FS base) on this core. `v`
+/// passed [`valid_thread_pointer`]: `wrmsr` faults on a non-canonical one.
 #[inline]
 pub fn set_thread_pointer(v: u64) {
     wrmsr(FS_BASE, v);
+}
+
+/// True if a program may set its thread pointer to `v` (`arch_prctl`,
+/// `clone`'s tls): an address in the user half, else `EPERM` as on Linux.
+pub fn valid_thread_pointer(v: u64) -> bool {
+    v < 1 << 47
 }
 
 pub(crate) fn rdmsr(msr: u32) -> u64 {

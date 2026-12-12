@@ -1,0 +1,6 @@
+crash: exit 139
+handler with sp near 0: exit 139
+misaligned clear-child-tid: exit 0
+handler returning to a bad pc: exit 139
+arch_prctl to a bad FS base: exit 1
+after it: exit 0
