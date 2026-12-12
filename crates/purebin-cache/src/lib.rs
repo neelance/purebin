@@ -1085,8 +1085,7 @@ impl Cache {
         let mut blobs: BTreeMap<Vec<u8>, Rc<Blob>> = BTreeMap::new();
         for (chunk, range) in &lines {
             let line = &chunk[range.clone()];
-            let fields = if line.starts_with(b"p\t") { 4 } else { 3 };
-            let f: Vec<&[u8]> = line.splitn(fields, |&b| b == b'\t').collect();
+            let f: Vec<&[u8]> = line.splitn(fields(line), |&b| b == b'\t').collect();
             // The file's own reference, the blob it is in, and where in it.
             let (p, file, blob, at) = match f[..] {
                 [b"d", p] => {
@@ -1703,17 +1702,23 @@ fn unhex(hex: &[u8]) -> Option<[u8; 32]> {
     Some(out)
 }
 
-/// A manifest line's path: its last field. That's the second for `d`,
-/// the third for `l` and `c`, the fourth for `f`, the fifth for `p`.
-fn line_path(line: &[u8]) -> &[u8] {
-    let fields = match line.first() {
+/// How many tab-separated fields a manifest line of its kind has: `d`
+/// and its path; `l`, `f` or `c`, one reference or target, and the path;
+/// `p`, the file's reference, its pack's and the offset, and the path.
+/// The path is the last, and may hold tabs. Whatever reads a line's
+/// fields splits it into this many.
+fn fields(line: &[u8]) -> usize {
+    match line.first() {
         Some(b'd') => 2,
-        Some(b'l' | b'c') => 3,
-        Some(b'p') => 5,
-        _ => 4,
-    };
-    line.splitn(fields, |&b| b == b'\t')
-        .nth(fields - 1)
+        Some(b'p') => 4,
+        _ => 3,
+    }
+}
+
+/// A manifest line's path: its last field ([`fields`]).
+fn line_path(line: &[u8]) -> &[u8] {
+    line.splitn(fields(line), |&b| b == b'\t')
+        .last()
         .unwrap_or(&[])
 }
 
