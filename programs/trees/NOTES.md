@@ -23,7 +23,11 @@ overflowed the kernel's stack). A tree whose contents come later (`Tree::stored`
 with a `Load` of the harness's that holds them back until told): the
 tree at a path of it is nothing until then, and the same value when
 asked again; once they come, it and an overlay over the tree hash, and
-identify, as they would have. Then a program (`user/show.rs`) reads files and a
+identify, as they would have. A file whose bytes are fetched
+(`TreeBuilder::file_fetched`, with a `Fetch` that holds them back) has
+no bytes until they come, never an empty file's: `walk` and `get` say
+`bytes: None`, `read` none, a file opened from the view reads `EIO`;
+once they come, all three have them. Then a program (`user/show.rs`) reads files and a
 link of the tree mounted at `/data`, a file tree mounted at `/one.txt`
 (a file there), and nothing mounted at `/none` (missing).
 

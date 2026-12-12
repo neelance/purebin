@@ -14,9 +14,11 @@ use core::cell::Cell;
 use core::str;
 
 use purebin_machine::syscall::{Ctx, Errno, SysResult};
-use purebin_machine::{Kernel, Process, hash, println};
+use purebin_machine::{Bytes, Kernel, Process, hash, println};
 use purebin_posix::fd::Fds;
-use purebin_posix::fs::{Files, Load, Source, Tree, TreeFs, Var};
+use purebin_posix::fs::{
+    Access, Fetch, FileSystem, Files, Item, Load, Source, Tree, TreeBuilder, TreeFs, Var,
+};
 use purebin_posix::{fd, mem, process};
 
 purebin_machine::entry!(setup);
@@ -203,6 +205,37 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
             == Tree::overlay(&[t2.clone().named("t2"), upper.clone()]).identity()
     );
 
+    // A file whose bytes are fetched, as a large result from the action
+    // cache has them: until they come, a look at the tree has none, not
+    // an empty file's.
+    let coming = Rc::new(Coming(Cell::new(false)));
+    let mut b = TreeBuilder::new();
+    b.file_fetched("/f", 3, hash::sha256(b"abc"), coming.clone());
+    let fetched = b.finish();
+    let walked = |t: &Tree| match &t.walk()[..] {
+        [(_, Item::File { bytes })] => bytes.as_deref().map(|b| b.to_vec()),
+        _ => None,
+    };
+    let fview: &'static TreeFs = Box::leak(Box::new(fetched.view()));
+    let node = fview.lookup(b"f").unwrap();
+    let opened = fview.open(node, Access::READ).unwrap();
+    println!(
+        "fetched, not here: walk has no bytes {}, get none {}, read none {}, \
+         an opened file EIO {}, its contents none {}",
+        walked(&fetched).is_none(),
+        matches!(fetched.get("/f"), Some(Item::File { bytes: None })),
+        fetched.read("/f").is_none(),
+        opened.read(&mut [0; 8], 0) == Err(Errno::EIO),
+        opened.contents().is_none()
+    );
+    coming.0.set(true);
+    println!(
+        "fetched, here: walk {:?}, read {:?}, the opened file {:?}",
+        walked(&fetched).as_deref().map(|b| str::from_utf8(b).unwrap_or("?")),
+        fetched.read("/f").as_deref().map(|b| str::from_utf8(b).unwrap_or("?")),
+        opened.contents().as_deref().map(|b| str::from_utf8(b).unwrap_or("?"))
+    );
+
     // `user/show.rs`: prints files of /data, then /src/a.txt twice.
     let p = k.process(purebin_machine::include_aligned!("../bin/show"), &["show"]);
     let fds = Fds::new(p);
@@ -242,6 +275,19 @@ impl Load for Late {
     fn load(&self) -> Result<Tree, Option<u64>> {
         if self.0.get() {
             Ok(self.1.clone())
+        } else {
+            Err(Some(1))
+        }
+    }
+}
+
+/// Bytes that come once the harness says so.
+struct Coming(Cell<bool>);
+
+impl Fetch for Coming {
+    fn get(&self) -> Result<Bytes, Option<u64>> {
+        if self.0.get() {
+            Ok(Bytes::from_static(b"abc"))
         } else {
             Err(Some(1))
         }

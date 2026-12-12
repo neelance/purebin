@@ -31,9 +31,10 @@ fn show(name: &str, tree: &Tree) {
     for (path, item) in tree.walk() {
         match item {
             Item::Dir => println!("  {path}/"),
-            Item::File { bytes, .. } => {
+            Item::File { bytes: Some(bytes) } => {
                 println!("  {path}: {:?}", str::from_utf8(&bytes).unwrap_or("?"))
             }
+            Item::File { bytes: None } => println!("  {path}: not here"),
             Item::Link(t) => println!("  {path} -> {}", str::from_utf8(&t).unwrap_or("?")),
         }
     }

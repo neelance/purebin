@@ -113,13 +113,13 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
             );
             let out = step.reader().tree();
             for (path, item) in out.walk() {
-                if let Item::File { bytes, .. } = item
+                if let Item::File { bytes } = item
                     && path.ends_with(".size")
                 {
-                    println!(
-                        "   {path}: {}",
-                        str::from_utf8(&bytes).unwrap_or("?").trim_end()
-                    );
+                    let text = bytes.as_deref().map_or("not here", |b| {
+                        str::from_utf8(b).unwrap_or("?").trim_end()
+                    });
+                    println!("   {path}: {text}");
                 }
             }
             let Some((label, tree)) = edits.next() else {

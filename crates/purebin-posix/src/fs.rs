@@ -449,10 +449,19 @@ fn send_tree(tree: Tree, dir: &str) {
         lines.push(match item {
             Item::Dir => alloc::format!("d {rel}").into_bytes(),
             Item::Link(target) => [alloc::format!("l {rel} -> ").as_bytes(), &target].concat(),
-            Item::File { bytes, .. } => {
-                let line = alloc::format!("f {rel} {}", bytes.len()).into_bytes();
-                export(&alloc::format!("{dir}/{rel}"), Some(bytes));
-                line
+            Item::File { bytes } => {
+                let size = match &bytes {
+                    Some(b) => alloc::format!("{}", b.len()),
+                    None => {
+                        purebin_machine::klog!(
+                            "export: {dir}/{rel}'s bytes aren't here yet (a large tree from \
+                             the action cache): exported as missing"
+                        );
+                        "?".into()
+                    }
+                };
+                export(&alloc::format!("{dir}/{rel}"), bytes);
+                alloc::format!("f {rel} {size}").into_bytes()
             }
         });
     }

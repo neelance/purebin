@@ -282,11 +282,6 @@ impl File {
         }
     }
 
-    /// Empty for a fetched file whose bytes aren't here yet.
-    fn bytes(&self) -> Bytes {
-        self.here().unwrap_or(Bytes::EMPTY)
-    }
-
     /// Asks for a fetched file's bytes unless they're here, answering as
     /// [`Fetch::get`] does.
     fn fetch(&self) -> Result<(), Option<u64>> {
@@ -300,7 +295,8 @@ impl File {
         }
     }
 
-    /// Its contents, if here.
+    /// Its contents, if here: there's no other way to its bytes, so no
+    /// caller can take bytes that aren't here yet for an empty file.
     fn here(&self) -> Option<Bytes> {
         self.fetch().ok().and_then(|()| self.bytes.get().cloned())
     }
@@ -309,7 +305,7 @@ impl File {
     fn sha(&self) -> [u8; 32] {
         match &self.fetch {
             Some((_, sha)) => *sha,
-            None => sha256(self.bytes().as_slice()),
+            None => sha256(self.bytes.get().expect("a file not fetched has its bytes")),
         }
     }
 }
@@ -321,14 +317,26 @@ enum Entry {
     Link(Rc<[u8]>),
 }
 
-/// What is at a path of a [`Tree`] ([`Tree::get`]).
+/// What is at a path of a [`Tree`] ([`Tree::get`], [`Tree::walk`]).
 pub enum Item {
     Dir,
-    File { bytes: Bytes },
+    /// A file; `None` if its bytes aren't here yet ([`Fetch`]: a large
+    /// tree from the action cache) or can't be had. They're asked for,
+    /// but unlike a program's open, a look at a tree can't wait for them.
+    File { bytes: Option<Bytes> },
     Link(Rc<[u8]>),
 }
 
 impl Entry {
+    /// What it is, its bytes if a file's are here.
+    fn item(&self) -> Item {
+        match self {
+            Entry::Dir(_) => Item::Dir,
+            Entry::File(f) => Item::File { bytes: f.here() },
+            Entry::Link(t) => Item::Link(t.clone()),
+        }
+    }
+
     fn hash(&self) -> [u8; 32] {
         match self {
             Entry::Dir(d) => d.hash(),
@@ -1006,30 +1014,23 @@ impl Tree {
         Some(cur)
     }
 
-    /// What is at `path`; links aren't followed. `None` for a file whose
-    /// bytes aren't here yet ([`Fetch`]): they're asked for, but unlike a
-    /// program's open, this can't wait for them.
+    /// What is at `path`; links aren't followed.
     pub fn get(&self, path: &str) -> Option<Item> {
-        Some(match self.entry(path.as_bytes())? {
-            Entry::Dir(_) => Item::Dir,
-            Entry::File(f) => {
-                let Some(bytes) = f.here() else {
-                    purebin_machine::klog!(
-                        "tree: {path}'s bytes aren't here yet (a large tree from the action cache): read as missing"
-                    );
-                    return None;
-                };
-                Item::File { bytes }
-            }
-            Entry::Link(t) => Item::Link(t.clone()),
-        })
+        self.entry(path.as_bytes()).map(|e| e.item())
     }
 
-    /// The contents of the file at `path`, if there is one. Links aren't
-    /// followed.
+    /// The contents of the file at `path`, if there is one and its bytes
+    /// are here ([`Item::File`]). Links aren't followed.
     pub fn read(&self, path: &str) -> Option<Bytes> {
         match self.get(path)? {
-            Item::File { bytes, .. } => Some(bytes),
+            Item::File { bytes: None } => {
+                purebin_machine::klog!(
+                    "tree: {path}'s bytes aren't here yet (a large tree from the action \
+                     cache): read as missing"
+                );
+                None
+            }
+            Item::File { bytes } => bytes,
             _ => None,
         }
     }
@@ -1183,20 +1184,17 @@ impl Tree {
     }
 
     /// Each absolute path in it and what is there, parents first. Each
-    /// file is fetched ([`Fetch`]); one that can't be yet is empty. Paths
+    /// file is fetched ([`Fetch`]); one that can't be yet has no bytes
+    /// ([`Item::File`]). Paths
     /// alone: [`files`](Self::files). A file or a link has no path but its
     /// root, so it gives nothing.
     pub fn walk(&self) -> Vec<(String, Item)> {
         fn go(d: &Dir, at: &str, out: &mut Vec<(String, Item)>) {
             for (name, e) in d.entries().iter() {
                 let path = alloc::format!("{at}/{}", str::from_utf8(name).unwrap_or("?"));
-                match e {
-                    Entry::Dir(sub) => {
-                        out.push((path.clone(), Item::Dir));
-                        go(sub, &path, out);
-                    }
-                    Entry::File(f) => out.push((path, Item::File { bytes: f.bytes() })),
-                    Entry::Link(t) => out.push((path, Item::Link(t.clone()))),
+                out.push((path.clone(), e.item()));
+                if let Entry::Dir(sub) = e {
+                    go(sub, &path, out);
                 }
             }
         }
@@ -1596,7 +1594,12 @@ impl OpenFile for HereFile {
 impl OpenFile for TreeFile {
     fn read(&self, buf: &mut [u8], off: usize) -> Result<usize, Errno> {
         match self.view.entry(self.node) {
-            Entry::File(f) => Ok(copy_at(f.bytes().as_slice(), off, buf)),
+            // Opened before its bytes came, and not waited for
+            // (`Files::wait_for`), or lost.
+            Entry::File(f) => match f.here() {
+                Some(bytes) => Ok(copy_at(bytes.as_slice(), off, buf)),
+                None => Err(Errno::EIO),
+            },
             _ => Err(Errno::EISDIR),
         }
     }
@@ -1632,7 +1635,7 @@ impl OpenFile for TreeFile {
     }
     fn contents(&self) -> Option<Bytes> {
         match self.view.entry(self.node) {
-            Entry::File(f) => Some(f.bytes()),
+            Entry::File(f) => f.here(),
             _ => None,
         }
     }
