@@ -520,8 +520,12 @@ impl Process {
             return;
         };
         switch_process(index);
-        let frame = load_program(self, &elf);
-        thread::spawn_main(frame, index, pid);
+        match load_program(self, &elf) {
+            Ok(frame) => thread::spawn_main(frame, index, pid),
+            // A file the program's: the run ends, run again once its
+            // files change (not on a backoff: the same file fails again).
+            Err(why) => self.abort(why, false),
+        }
         // Back to the caller's address space, if it was another process.
         if let Some(c) = caller.filter(|&c| {
             c != index

@@ -1314,6 +1314,19 @@ struct LazyRegions {
     len: usize,
 }
 
+/// True if `start..end` (page-aligned outwards) is user memory a program
+/// may have: not empty, below [`VA_LIMIT`], clear of the kernel's and the
+/// devices' regions. A program's segments are checked with it before
+/// they're mapped.
+pub(crate) fn user_span(start: usize, end: usize) -> bool {
+    if start >= end || end > VA_LIMIT {
+        return false;
+    }
+    let (start, end) = (align_down(start, PAGE_SIZE), align_up(end, PAGE_SIZE));
+    let overlaps = |r: &Range<usize>| start < r.end && end > r.start;
+    !overlaps(&KERNEL_REGION) && !overlaps(&DEVICE_REGION)
+}
+
 /// Reserves `start..end` (page-aligned outwards) as demand-zero memory:
 /// pages are mapped, zeroed, on first access. Adjacent or overlapping
 /// reservations are merged. Pages already mapped keep their contents.
@@ -1321,11 +1334,10 @@ struct LazyRegions {
 /// exceeds the address space, or would be one region more than a space
 /// holds (`MAX_LAZY`): `mmap`'s `ENOMEM`, as Linux's at its map count.
 pub fn reserve_lazy(start: usize, end: usize) -> bool {
-    let (start, end) = (align_down(start, PAGE_SIZE), align_up(end, PAGE_SIZE));
-    let overlaps = |r: &Range<usize>| start < r.end && end > r.start;
-    if end > VA_LIMIT || start >= end || overlaps(&KERNEL_REGION) || overlaps(&DEVICE_REGION) {
+    if !user_span(start, end) {
         return false;
     }
+    let (start, end) = (align_down(start, PAGE_SIZE), align_up(end, PAGE_SIZE));
     with_lazy(current_space(), |l| {
         for r in l.ranges[..l.len].iter_mut() {
             if start <= r.1 && end >= r.0 {

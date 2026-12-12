@@ -3,4 +3,6 @@ handler with sp near 0: exit 139
 misaligned clear-child-tid: exit 0
 handler returning to a bad pc: exit 139
 DIT kept through a handler: exit 0
+a script as the binary: exit 104
+a truncated ELF: exit 104
 after it: exit 0

@@ -773,6 +773,11 @@ impl Tool {
         let mut last = Execution::new(ExecutionState::Running, run.next_cause.take());
         last.started_ms = Some(run.started_ms.get());
         *run.last.borrow_mut() = last;
+        // It ended before it was recorded above, so `process_exited` missed
+        // it: its launch aborted it (its binary missing or not one).
+        if program.ended().is_some() {
+            w.finish(program);
+        }
         w
     }
 }

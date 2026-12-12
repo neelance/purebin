@@ -206,31 +206,41 @@ fn map_segment(file: &Bytes, start: usize, offset: usize, filesz: usize, end: us
     mmu::sync_icache(start, file_end);
 }
 
+/// Why a binary can't be loaded: what the run's abort says. The file is
+/// the program's (from its files), so a bad one ends its run, not the
+/// kernel.
+type Bad = &'static str;
+
+/// Logs why `what` can't be loaded and returns it.
+fn bad(what: &str, why: Bad) -> Bad {
+    klog!("{}{what}: {why}", Label);
+    why
+}
+
 /// Copies `elf`'s `PT_LOAD` segments into user memory, `bias` added to their
-/// addresses. `what` names the file in panic messages.
-fn load(file: &Bytes, bias: usize, what: &str) -> Loaded {
+/// addresses. `what` names the file in messages. Every offset and address
+/// in it is the file's, so checked.
+fn load(file: &Bytes, bias: usize, what: &str) -> Result<Loaded, Bad> {
     let elf = file.as_slice();
-    assert!(
-        elf.len() >= 64 && &elf[0..4] == b"\x7fELF",
-        "{what} is not an ELF file"
-    );
-    assert!(
-        elf[4] == 2 && elf[5] == 1,
-        "{what} is not a 64-bit little-endian ELF"
-    );
-    assert!(
-        u16_at(elf, 18) == arch::ELF_MACHINE,
-        "{what} is not an ELF for {} (e_machine {})",
-        arch::PLATFORM,
-        u16_at(elf, 18)
-    );
+    if elf.len() < 64 || &elf[0..4] != b"\x7fELF" {
+        return Err(bad(what, "not an ELF file"));
+    }
+    if elf[4] != 2 || elf[5] != 1 {
+        return Err(bad(what, "not a 64-bit little-endian ELF"));
+    }
+    if u16_at(elf, 18) != arch::ELF_MACHINE {
+        return Err(bad(what, "not an ELF for this architecture (e_machine)"));
+    }
     let phoff = u64_at(elf, 32);
     let phentsize = u16_at(elf, 54) as usize;
     let phnum = u16_at(elf, 56) as usize;
-    assert!(
-        phentsize == 56 && phoff + phnum * phentsize <= elf.len(),
-        "{what}: bad program header table"
-    );
+    let table_end = (phnum * 56).checked_add(phoff); // phnum < 2^16
+    if phentsize != 56 || table_end.is_none_or(|e| e > elf.len()) {
+        return Err(bad(what, "bad program header table"));
+    }
+    // A segment's bytes, if they're in the file.
+    let in_file =
+        |offset: usize, size: usize| offset.checked_add(size).is_some_and(|e| e <= elf.len());
 
     let phdr = |i: usize| {
         let o = phoff + i * phentsize;
@@ -251,21 +261,25 @@ fn load(file: &Bytes, bias: usize, what: &str) -> Loaded {
         let p = phdr(i);
         match p.kind {
             PT_INTERP => {
-                assert!(
-                    p.offset + p.filesz <= elf.len() && p.filesz > 0,
-                    "{what}: bad PT_INTERP"
-                );
+                if !in_file(p.offset, p.filesz) || p.filesz == 0 {
+                    return Err(bad(what, "bad PT_INTERP"));
+                }
                 let nul = elf[p.offset + p.filesz - 1] == 0;
                 interp = Some(file.slice(p.offset..p.offset + p.filesz - usize::from(nul)));
             }
-            PT_PHDR => phdr_addr = Some(p.vaddr + bias),
+            PT_PHDR => phdr_addr = Some(p.vaddr.wrapping_add(bias)),
             PT_LOAD => {
-                assert!(
-                    p.offset + p.filesz <= elf.len() && p.filesz <= p.memsz,
-                    "{what}: bad PT_LOAD segment {i}"
-                );
-                let start = p.vaddr + bias;
-                let seg_end = start + p.memsz;
+                let start = p.vaddr.checked_add(bias);
+                let seg_end = start.and_then(|s| s.checked_add(p.memsz));
+                let (Some(start), Some(seg_end)) = (start, seg_end) else {
+                    return Err(bad(what, "a PT_LOAD segment past the address space"));
+                };
+                if !in_file(p.offset, p.filesz) || p.filesz > p.memsz {
+                    return Err(bad(what, "bad PT_LOAD segment"));
+                }
+                if p.memsz > 0 && !mmu::user_span(start, seg_end) {
+                    return Err(bad(what, "a PT_LOAD segment outside user memory"));
+                }
                 map_segment(file, start, p.offset, p.filesz, seg_end);
                 end = end.max(align_up(seg_end, PAGE_SIZE));
                 lowest = lowest.min(start);
@@ -277,16 +291,17 @@ fn load(file: &Bytes, bias: usize, what: &str) -> Loaded {
             _ => {}
         }
     }
-    let phdr = phdr_addr
-        .unwrap_or_else(|| panic!("{what}: program headers are not inside any loaded segment"));
-    Loaded {
-        entry: u64_at(elf, 24) + bias,
+    let Some(phdr) = phdr_addr else {
+        return Err(bad(what, "program headers not inside any loaded segment"));
+    };
+    Ok(Loaded {
+        entry: u64_at(elf, 24).wrapping_add(bias),
         start: lowest,
         end,
         phdr,
         phnum,
         interp,
-    }
+    })
 }
 
 /// Loads process `p`'s program into the current address space (its own)
@@ -294,8 +309,9 @@ fn load(file: &Bytes, bias: usize, what: &str) -> Loaded {
 ///
 /// A dynamically linked program names its dynamic loader in `PT_INTERP`.
 /// A subsystem must provide that file (`purebin_posix::fs::Files` does);
-/// the kernel loads it too and starts there, as Linux does.
-pub(crate) fn load_program(p: &'static Process, file: &Bytes) -> TrapFrame {
+/// the kernel loads it too and starts there, as Linux does. A binary or
+/// loader that can't be loaded is the run's fault: `Err` says why.
+pub(crate) fn load_program(p: &'static Process, file: &Bytes) -> Result<TrapFrame, Bad> {
     let elf = file.as_slice();
     let (argv, own_envp) = {
         let s = p.state();
@@ -305,13 +321,15 @@ pub(crate) fn load_program(p: &'static Process, file: &Bytes) -> TrapFrame {
         let t = p.program().state();
         (own_envp.unwrap_or(t.envp), t.stack_size, t.vdso)
     };
-    let bias = match elf.get(16..18).map(|b| u16::from_le_bytes([b[0], b[1]])) {
-        Some(2) => 0,        // ET_EXEC
-        Some(3) => PIE_BASE, // ET_DYN (position-independent)
-        Some(t) => panic!("unsupported ELF type {t} (need an executable)"),
-        None => panic!("program is not an ELF file"),
+    if elf.len() < 64 || &elf[0..4] != b"\x7fELF" {
+        return Err(bad("program", "not an ELF file"));
+    }
+    let bias = match u16_at(elf, 16) {
+        2 => 0,        // ET_EXEC
+        3 => PIE_BASE, // ET_DYN (position-independent)
+        _ => return Err(bad("program", "not an executable (ELF type)")),
     };
-    let program = load(file, bias, "program");
+    let program = load(file, bias, "program")?;
     let entry = program.entry;
     let image_end = program.end;
     // With several programs, reports name each one's own code too.
@@ -327,23 +345,27 @@ pub(crate) fn load_program(p: &'static Process, file: &Bytes) -> TrapFrame {
             let path = path.as_slice();
             let name = str::from_utf8(path).unwrap_or("?");
             let Some(ld) = subsystem::hooks(p).find_map(|s| s.file(path)) else {
-                panic!(
-                    "program is dynamically linked: it needs a file system (purebin_posix::fs::Files) with its \
-                     dynamic loader at {name} (and the shared libraries it needs)"
+                klog!(
+                    "{}program is dynamically linked: it needs a file system \
+                     (purebin_posix::fs::Files) with its dynamic loader at {name} (and the \
+                     shared libraries it needs)",
+                    Label
                 );
+                return Err("its dynamic loader isn't in its files");
             };
-            assert!(
-                ld.len() >= 18 && u16_at(ld.as_slice(), 16) == 3,
-                "dynamic loader {name} is not a shared object (ET_DYN)"
-            );
-            let loaded = load(&ld, INTERP_BASE, name);
+            if ld.len() < 18 || u16_at(ld.as_slice(), 16) != 3 {
+                return Err(bad(name, "the dynamic loader isn't a shared object (ET_DYN)"));
+            }
+            let loaded = load(&ld, INTERP_BASE, name)?;
             add_module(path, INTERP_BASE, INTERP_BASE, loaded.end);
             (loaded.entry, INTERP_BASE)
         }
     };
     let mut sigreturn = 0;
     if let (true, Some(code)) = (vdso, VDSO) {
-        let loaded = load(&Bytes::from_static(code), VDSO_BASE, "the vDSO");
+        // The kernel's own: a bad one is the kernel's bug.
+        let vdso = load(&Bytes::from_static(code), VDSO_BASE, "the vDSO");
+        let loaded = vdso.expect("the vDSO loads");
         if process::several_processes() {
             add_module(b"[vdso]", VDSO_BASE, VDSO_BASE, loaded.end);
         }
@@ -478,7 +500,7 @@ pub(crate) fn load_program(p: &'static Process, file: &Bytes) -> TrapFrame {
     }
 
     // Linux enters with all registers zero but these.
-    TrapFrame::entry(start_pc as u64, sp as u64)
+    Ok(TrapFrame::entry(start_pc as u64, sp as u64))
 }
 
 /// Code loaded from files other than the program: the dynamic loader and
