@@ -43,10 +43,10 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
         include_bytes!("../files/script.sql"),
     );
     // The second starts once the first ended.
-    purebin_run::task(async move {
+    async move {
         purebin_run::wait(read).await;
         purebin_run::wait(write).await
-    })
+    }
 }
 
 /// The shell's run, a tool of its own, with arguments `args` and `stdin` on

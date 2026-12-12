@@ -35,7 +35,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     const ENTRIES: [(&str, &str); 3] = [("a", "/out/a"), ("b", "/out/b"), ("c", "/out/c")];
     let runs = ENTRIES.map(|(e, _)| snap.run(&[e], &[input.into()]));
     let all = graph::first_failure(&runs.map(|r| r as &'static dyn ExitCode));
-    purebin_run::task(async move {
+    async move {
         let mut edits = edits.into_iter();
         loop {
             let status = purebin_run::wait(all).await;
@@ -60,7 +60,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
             input.set(tree);
             println!("-- {label}");
         }
-    })
+    }
 }
 
 /// What `snap` (musl, pthreads, stdio) calls.

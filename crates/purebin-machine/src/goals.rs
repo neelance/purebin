@@ -1,17 +1,16 @@
 //! The kernel's goals and its idle loop. The goals are what the harness
 //! named (what `setup` returns, [`entry!`](crate::entry),
-//! [`Kernel::serve`](crate::Kernel::serve)), begun at boot. The idle loop
-//! is what happens while no thread can run. A graph is evaluated by a
-//! subsystem (`purebin_run::graph`), like any other work outside syscalls.
+//! [`Kernel::serve`](crate::Kernel::serve)), futures begun at boot and
+//! polled in the idle loop, what happens while no thread can run. A
+//! graph is evaluated by the futures that wait for it
+//! (`purebin_run::wait`).
 
 use core::ptr::{addr_of, addr_of_mut};
-use core::sync::atomic::Ordering::Relaxed;
-use core::sync::atomic::{AtomicBool, AtomicU64};
 use core::{fmt, ptr};
 
+use crate::exit_code;
 use crate::kernel::get;
 use crate::subsystem::subsystems;
-use crate::{cores, exit_code};
 
 /// Polls the harness's goals once, at boot once setup is done: they
 /// begin (a process starts, a graph's node becomes a goal of its
@@ -50,38 +49,25 @@ pub(crate) fn failures(each: &mut dyn FnMut(fmt::Arguments<'_>)) {
 
 /// While no thread can run, when the idle duty's pace says so
 /// (`purebin_duty::Pace`): asks the subsystems to act
-/// ([`Subsystem::idle`]; the graph's evaluator takes a step). If none does
-/// and the exit code is known, it exits with it. True if something was
-/// done.
-///
-/// The exit code is asked for only if something may have changed it since
-/// it was last: a subsystem acted, or an event came ([`cores::event`]: a
-/// process ended, a device poll woke a thread). Asking can take long (a
-/// map's status looks at each of its runs), under the kernel lock.
+/// ([`Subsystem::idle`]) and polls the pending goals (a graph's wait takes
+/// a step). If nothing did anything and the exit code is known, it exits
+/// with it. True if something was done: a subsystem acted, or a goal woke
+/// itself ([`exit_code::woken`]).
 pub(crate) fn idle() -> bool {
     // SAFETY: the kernel lock; hooks are only added, never removed.
     for hook in unsafe { (*addr_of!(IDLE_HOOKS)).iter().flatten() } {
         hook();
     }
-    if subsystems().any(|s| s.idle()) {
-        ACTED.store(true, Relaxed);
-        return true;
+    let acted = subsystems().any(|s| s.idle());
+    for &g in get().goals.as_slice() {
+        g.poll();
     }
-    let acted = ACTED.swap(false, Relaxed);
-    let events = cores::events();
-    if CHECKED_AT.swap(events, Relaxed) == events && !acted {
-        return false;
+    if exit_code::woken() || acted {
+        return true;
     }
     exit_code_known();
     false
 }
-
-/// A subsystem acted since the exit code was last asked for.
-static ACTED: AtomicBool = AtomicBool::new(true);
-
-/// The count of events ([`cores::events`]) when the exit code was last
-/// asked for.
-static CHECKED_AT: AtomicU64 = AtomicU64::new(u64::MAX);
 
 static mut IDLE_HOOKS: [Option<fn()>; 4] = [None; 4];
 
@@ -107,7 +93,7 @@ pub fn at_idle(hook: fn()) {
 /// inputs). It waits only while a subsystem holds the exit
 /// ([`Subsystem::holds_exit`]: writes to the host in flight).
 fn exit_code_known() {
-    if let Some(code) = exit_code::code()
+    if let Some(code) = exit_code::known()
         && !subsystems().any(|s| s.holds_exit())
     {
         exit(code)

@@ -65,7 +65,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
         let _ = on_slow;
         g.merge(on_quick);
     });
-    purebin_run::task(async move {
+    async move {
         let status = purebin_run::wait(step).await;
         let y = step.reader().tree().read("/y.txt");
         println!(
@@ -76,5 +76,5 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
         );
         println!("slowcopy ran {}x", copy.runs());
         status
-    })
+    }
 }

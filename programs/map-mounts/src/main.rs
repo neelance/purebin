@@ -76,7 +76,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     });
     // The step's status, observed for each version of the config: a.h as
     // published, then the next version.
-    purebin_run::task(async move {
+    async move {
         let mut edits = edits.into_iter();
         loop {
             let status = purebin_run::wait(step).await;
@@ -96,5 +96,5 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
             config.set(tree);
             println!("-- {label}");
         }
-    })
+    }
 }

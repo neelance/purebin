@@ -109,7 +109,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
         graph::goal(e);
     }
     let both = graph::first_failure(&[runs[0].0, runs[1].0]);
-    purebin_run::task(async move {
+    async move {
         let status = purebin_run::wait(both).await;
         for ((run, _, _, edit), e) in runs.iter().zip(edits) {
             let out = run
@@ -127,7 +127,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
             );
         }
         status
-    })
+    }
 }
 
 extern crate alloc;

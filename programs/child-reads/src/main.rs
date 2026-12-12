@@ -64,12 +64,12 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     // reader's read counts as the parent's (they share one read set), so a
     // rule or a cache key would hold it.
     let reads = files.inputs()[1]; // [0]: the root's
-    purebin_run::task(async move {
+    async move {
         let status = parent.await;
         println!("-- the program's reads of /src:");
         for line in reads.lines() {
             println!("{line}");
         }
         status
-    })
+    }
 }

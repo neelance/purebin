@@ -252,14 +252,14 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     }
     // Each command's status, observed one after another: the next is
     // needed only once the last one is reported.
-    purebin_run::task(async move {
+    async move {
         let mut status = 0;
         for (n, &run) in runs.iter().enumerate() {
             status = purebin_run::wait(run).await;
             report(run, n, status);
         }
         status
-    })
+    }
 }
 
 fn leak(s: String) -> &'static str {

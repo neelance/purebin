@@ -66,7 +66,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
         }
     });
 
-    purebin_run::task(async move {
+    async move {
         purebin_run::wait(warmup).await;
         let start = clock::uptime_ns();
         let code = purebin_run::wait(map).await;
@@ -83,7 +83,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
             );
         }
         code
-    })
+    }
 }
 
 /// Item `i`'s JSON: a title and [`ROWS`] rows.

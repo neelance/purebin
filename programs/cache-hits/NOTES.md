@@ -1,7 +1,7 @@
 # cache-hits
 
 Kernel for the action cache's keys and hits, in three parts, one after
-another (`purebin_run::task`), each with tools of its own and a
+another (setup's `async` block), each with tools of its own and a
 header line in the output. `expected.txt` was written by hand.
 
 ## 1. Two tools, then their input edited

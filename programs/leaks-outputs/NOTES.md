@@ -3,7 +3,7 @@
 `bin/writer` (from `user/writer.rs`, built by xtask with rustc), a tool's
 run, copies `/in/n` to `/n`, writes 20 KiB to `/data` and exits;
 its output is a tree. The harness changes `/in/n` 100 times
-(`purebin_run::task`), and each time the run is executed again. The
+(setup's `async` block), and each time the run is executed again. The
 kernel's memory (heap bytes in use, RAM in use) after the 100th
 execution must equal that after the 10th.
 

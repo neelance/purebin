@@ -131,7 +131,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
         server: s.server,
         npm: s.npm,
     }));
-    purebin_run::task(async move {
+    async move {
         let mut edits = edits.into_iter();
         let mut step = 0;
         loop {
@@ -169,7 +169,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
         print!("{}", response(tree));
         println!("-- done");
         status
-    })
+    }
 }
 
 /// What `run`, a `fetch`, printed: its output's `/response`.

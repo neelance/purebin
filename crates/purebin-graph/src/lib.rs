@@ -5,19 +5,19 @@
 //! steps ([`Evaluator`]).
 //!
 //! There are no processes and no memory management here. `purebin-run`
-//! keeps an [`Evaluator`] as a subsystem of the machine
-//! (`purebin_run::graph`) and steps it when no thread can run; the machine
-//! itself doesn't know it. A process isn't a node. The graph and processes
-//! meet only at the kernel's exit code, a future the machine polls: a
-//! process's status, or a graph's (`purebin_run::wait`, a harness's steps
-//! as a `purebin_run::task`, which may await a process). Tested on the host
+//! keeps the kernel's [`Evaluator`] (`purebin_run::graph`), and each
+//! pending wait for a node (`purebin_run::wait`) makes it a goal and steps
+//! it; the machine only polls the futures. A process isn't a node. The
+//! graph and processes meet only in the futures the machine polls: a
+//! process's status, a graph's (`purebin_run::wait`), or a harness's
+//! steps (an `async` block, which may await both). Tested on the host
 //! with `cargo test -p purebin-graph`.
 //!
 //! The model is a lazy language's. *Leaves* change only from outside: a
 //! harness's edits, the host, a fetch. *Results* are functions of their
 //! inputs: a tool's run, a map.
 //!
-//! - **Evaluation pulls.** A goal (the kernel's exit code, a served run, a
+//! - **Evaluation pulls.** A goal (what a pending wait waits for, a
 //!   library node that must stay ready) needs what it mounts or waits for.
 //!   What no goal reaches is never evaluated: an unused map doesn't run, an
 //!   unmounted store path isn't fetched (`programs/lazy`).
@@ -485,6 +485,9 @@ pub fn failures(needed: &[&'static dyn Node], each: &mut dyn FnMut(fmt::Argument
 /// subsystem.
 pub struct Evaluator {
     goals: RefCell<Vec<&'static dyn Node>>,
+    /// Counts changes to the goals: a round cut short goes on over its
+    /// list only if they're the same.
+    changed_goals: Cell<u64>,
     /// Taken out during a pass: a node advancing may make a goal, or walk
     /// again with a list of its own.
     needed: Cell<List>,
@@ -500,10 +503,10 @@ pub struct Evaluator {
 struct Round {
     at: usize,
     left: usize,
-    /// The list's length, the number of goals it was walked from, and the
-    /// count of changes when it was cut.
+    /// The list's length, the goals' count of changes when it was walked,
+    /// and the count of changes from outside when it was cut.
     len: usize,
-    goals: usize,
+    goals: u64,
     changes: u64,
     moved: bool,
     outside: bool,
@@ -519,15 +522,27 @@ impl Evaluator {
     pub const fn new() -> Evaluator {
         Evaluator {
             goals: RefCell::new(Vec::new()),
+            changed_goals: Cell::new(0),
             needed: Cell::new(List::new()),
             waits_outside: Cell::new(false),
             round: Cell::new(None),
         }
     }
 
-    /// Makes `node` a goal: it's kept ready.
+    /// Makes `node` a goal: it's kept ready. A node made a goal twice
+    /// stays one until dropped twice.
     pub fn goal(&self, node: &'static dyn Node) {
         self.goals.borrow_mut().push(node);
+        self.changed_goals.set(self.changed_goals.get() + 1);
+    }
+
+    /// Drops `node` as a goal once ([`goal`](Evaluator::goal)): what only
+    /// it needed isn't evaluated any more.
+    pub fn drop_goal(&self, node: &'static dyn Node) {
+        let mut goals = self.goals.borrow_mut();
+        let at = goals.iter().position(|g| address(*g) == address(node));
+        goals.remove(at.expect("drop_goal: not a goal"));
+        self.changed_goals.set(self.changed_goals.get() + 1);
     }
 
     /// Walks the goals into the reused list, like [`walk`] (a goal made
@@ -573,14 +588,14 @@ impl Evaluator {
     /// graph takes long. The step is a round over the needed list, and it
     /// ends as [`step`] does: at the first node that moved, or once it has
     /// asked every node. A round cut short goes on over the list its walk
-    /// made (as one step's would), unless goals were added meanwhile, so
+    /// made (as one step's would), unless the goals changed meanwhile, so
     /// the walk isn't repeated at each call. `changes` counts what may have
     /// changed readiness from outside the graph (a process ended, a device
     /// answered). When it isn't what it was at the cut, the round goes on
     /// from there to ask every node again, so a step says that nothing
     /// moved only if no node could move after it was asked.
     pub fn step_for(&self, changes: u64, out_of_time: &dyn Fn(bool) -> bool) -> Option<Step> {
-        let goals = self.goals.borrow().len();
+        let goals = self.changed_goals.get();
         let cut = self.round.take();
         let listed = || {
             let list = self.needed.take();
@@ -611,7 +626,7 @@ impl Evaluator {
         &self,
         needed: &[&'static dyn Node],
         cut: Option<Round>,
-        goals: usize,
+        goals: u64,
         changes: u64,
         out_of_time: &dyn Fn(bool) -> bool,
     ) -> Option<Step> {

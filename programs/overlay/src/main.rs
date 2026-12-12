@@ -56,8 +56,8 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let inputs = [input.into(), store.into()];
     let first = tool.run(&[], &inputs);
     let again = tool.run(&["again"], &inputs);
-    purebin_run::task(async move {
+    async move {
         purebin_run::wait(first).await;
         purebin_run::wait(again).await
-    })
+    }
 }

@@ -1,5 +1,5 @@
 //! The build engine: tools, their runs, and the graph's evaluator
-//! ([`graph`], [`task`](task()), [`wait`]).
+//! ([`graph`], [`wait`]).
 //!
 //! A [`Tool`] is a program, the harness's setup for its processes, and the
 //! mount points where each execution gets its inputs. A [`Run`] is a tool
@@ -47,8 +47,8 @@ extern crate alloc;
 pub(crate) mod engine;
 pub mod execution;
 pub mod graph;
-pub mod task;
 mod tool;
+pub mod wait;
 mod world;
 
 use alloc::boxed::Box;
@@ -65,9 +65,9 @@ use purebin_graph::{ExitCode, Node, Step};
 use purebin_machine::{clock, hash};
 use purebin_posix::fs;
 use purebin_posix::fs::{FileSystem, Mounted, Reads, Subtree, Tree, Var};
-pub use task::{task, wait};
 pub use tool::Tool;
 use tool::Worker;
+pub use wait::wait;
 pub use world::{World, world};
 
 /// The default wait (ms) before an aborted execution is retried. It doubles

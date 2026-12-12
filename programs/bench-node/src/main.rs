@@ -29,8 +29,8 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     // ended, so they don't share the CPU.
     let jit = tool.run(&["/bench/bench.js"], &[node.store().into()]);
     let jitless = tool.run(&["--jitless", "/bench/bench.js"], &[node.store().into()]);
-    purebin_run::task(async move {
+    async move {
         purebin_run::wait(jit).await;
         purebin_run::wait(jitless).await
-    })
+    }
 }

@@ -104,12 +104,14 @@ fn setup(_k: &mut Kernel) -> impl IntoFuture<Output = u32> {
         })
         .collect();
     let all: &'static All = Box::leak(Box::new(All(asks)));
-    purebin_run::task(async move {
-        let status = purebin_run::wait(all).await;
+    // Made in setup: it makes the kernel's evaluator, as a tool would.
+    let all = purebin_run::wait(all);
+    async move {
+        let status = all.await;
         println!(
             "{ASKS} asks answered in {} round(s); exit {status}",
             OUTSIDE.rounds.get()
         );
         status
-    })
+    }
 }

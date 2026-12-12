@@ -92,7 +92,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
 
     // The step's status, observed for each version of the input: what ran,
     // what came from the cache, parts of the tree.
-    purebin_run::task(async move {
+    async move {
         let mut edits = edits.into_iter();
         let mut n = 0;
         loop {
@@ -123,7 +123,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
             println!("-- {label}");
             n += 1;
         }
-    })
+    }
 }
 
 /// The output tree: its files and sizes.

@@ -1,5 +1,5 @@
 //! Kernel for the action cache's keys and hits: three parts, one after
-//! another (`purebin_run::task`), each with its own
+//! another (setup's `async` block), each with its own
 //! tools. See NOTES.md.
 //!
 //! 1. Two tools with the same binary (`copy`): `a` and `b` have the same
@@ -49,7 +49,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let (argv, argv_report) = argv(k);
     let (labelled, labelled_report) = labelled(k);
     // Each part's report once it's done, before the next starts.
-    purebin_run::task(async move {
+    async move {
         hits.await;
         println!("== runs that differ only in their arguments");
         wait(argv).await;
@@ -58,13 +58,13 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
         let status = wait(labelled).await;
         labelled_report();
         status
-    })
+    }
 }
 
 /// Part 1: `a` and `b`, the same run of two tools with the same binary
 /// (`copy`), and `c`, a run mounting `b`'s output, over two versions of
 /// `/src`.
-fn hits(k: &mut Kernel) -> impl Future<Output = u32> + 'static {
+fn hits(k: &mut Kernel) -> impl Future<Output = u32> + use<> {
     let v0 = Tree::empty().file("/in.txt", b"one\n");
     let src = Source::new();
     src.set(v0.clone());
@@ -114,7 +114,7 @@ fn copy(k: &mut Kernel) -> &'static Tool {
 
 /// Part 2: runs of the tool "echo" (`user/echo.rs`, which writes its
 /// argument into `/said.txt`) with argv `one` and `two`, and their report.
-fn argv(k: &mut Kernel) -> (&'static dyn ExitCode, impl Fn() + 'static) {
+fn argv(k: &mut Kernel) -> (&'static dyn ExitCode, impl Fn() + use<>) {
     let echo = Tool::new(k, "/bin/echo", &[], c_syscalls).files(
         "/bin",
         Tree::empty().file("/echo", purebin_machine::include_aligned!("../bin/echo")),
@@ -137,7 +137,7 @@ fn argv(k: &mut Kernel) -> (&'static dyn ExitCode, impl Fn() + 'static) {
 }
 
 /// Part 3: four labelled tools "conf", and their report.
-fn labelled(k: &mut Kernel) -> (&'static dyn ExitCode, impl Fn() + 'static) {
+fn labelled(k: &mut Kernel) -> (&'static dyn ExitCode, impl Fn() + use<>) {
     let elf = purebin_machine::include_aligned!("../bin/conf");
     let a = conf(k, elf, b"one\n");
     let b = conf(k, elf, b"one\n");

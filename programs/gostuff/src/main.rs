@@ -156,7 +156,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     });
     let run = gostuff.run(&[], &[build.output().at("/out").into()]);
     // The output is gostuff's; the kernel log says whether the build ran.
-    purebin_run::task(async move {
+    async move {
         let status = purebin_run::wait(run).await;
         purebin_machine::klog!(
             "gostuff: built {}x, {} cache hits",
@@ -164,7 +164,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
             build.hits()
         );
         status
-    })
+    }
 }
 
 /// What every Go program here needs, the go command and its tools: Go's

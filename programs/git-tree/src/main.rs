@@ -39,7 +39,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
         git.checkout(URL, git.resolve(URL, rev, purebin_run::world()))
     };
     // The checkout's status (1 if it can't be had); once known, its tree.
-    purebin_run::task(async move {
+    async move {
         let status = purebin_run::wait(src).await;
         if src.failed() {
             println!("{URL}: the checkout failed");
@@ -56,5 +56,5 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
             }
         }
         status
-    })
+    }
 }

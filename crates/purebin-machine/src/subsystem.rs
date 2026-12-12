@@ -73,8 +73,10 @@ pub trait Subsystem {
     /// thread can run, a thread's deadline comes or 20 ms passed; only then
     /// are the devices polled, so what the rounds ask of the host goes
     /// together. So each call must be short: work that takes longer is cut
-    /// into calls that say they acted, and goes on at the next (the graph's
-    /// steps; [`changes`] says what may have changed in between). While the
+    /// into calls that say they acted, and goes on at the next ([`changes`]
+    /// says what may have changed in between). The kernel's goals are
+    /// polled in each round too, after the subsystems (a graph's waits
+    /// step its evaluator, `purebin_run::wait`). While the
     /// CPU stays idle, it's called again every
     /// [`IDLE_POLL_NS`](purebin_duty::IDLE_POLL_NS).
     fn idle(&self) -> bool {
@@ -156,7 +158,7 @@ pub fn changes() -> u64 {
 }
 
 /// Something the subsystems' idle work may act on happened, outside a
-/// process ending or a device: the evaluator takes another step.
+/// process ending or a device: the graph's next step asks again.
 pub fn changed() {
     cores::event();
 }

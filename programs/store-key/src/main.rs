@@ -45,7 +45,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let b = version.run(&[], &[src(NPM_24).into()]);
     // Both runs' statuses; b's output is read below.
     let ran = graph::first_failure(&[a, b]);
-    purebin_run::task(async move {
+    async move {
         let status = purebin_run::wait(ran).await;
         let text = b.output().tree().read("/result.txt");
         let text = text.as_deref().unwrap_or(b"(nothing)\n");
@@ -61,7 +61,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
             b.hits()
         );
         status
-    })
+    }
 }
 
 /// What the program here (musl, stdio) calls.

@@ -155,6 +155,7 @@ impl Tool {
         mounts: &[&'static str],
         setup: impl Fn(&'static Process, &'static Fds, &'static Files) + 'static,
     ) -> &'static Tool {
+        crate::graph::graph();
         let name = path.rsplit('/').next().unwrap_or(path);
         let program = k.program_at(name, path);
         // Made in setup (it takes the kernel), in the harness's order: the

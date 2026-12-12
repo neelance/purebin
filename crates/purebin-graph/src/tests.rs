@@ -485,3 +485,25 @@ fn a_slice_is_told_which_nodes_moved() {
     assert_eq!(e.step_for(0, &record), Some(Step::Moved));
     assert_eq!(*told.borrow(), [true, false]);
 }
+
+#[test]
+fn a_dropped_goal_is_not_asked() {
+    let l = log();
+    let [a, b, c] = ["a", "b", "c"].map(|n| {
+        let t = node(n, l, &[]);
+        t.answer.set(Step::Waits);
+        t
+    });
+    let e: Evaluator = Evaluator::new();
+    e.goal(a);
+    e.goal(b);
+    let always = |_| true;
+    assert_eq!(e.step_for(0, &always), None); // a
+    // As many goals as before, but others: the round's list is walked
+    // again, without b.
+    e.drop_goal(b);
+    e.goal(c);
+    assert_eq!(e.step_for(0, &always), None); // c
+    assert_eq!(e.step_for(0, &always), Some(Step::Waits)); // a
+    assert_eq!(*l.borrow(), ["a", "c", "a"]);
+}

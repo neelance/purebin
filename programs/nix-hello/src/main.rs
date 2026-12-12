@@ -48,7 +48,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     // The run's status; once known, what its /nix/store held: only hello's
     // closure, not the fetcher's curl, which the same downloads' store has
     // too.
-    purebin_run::task(async move {
+    async move {
         let status = purebin_run::wait(run).await;
         // Sorted without their hashes, which differ between pins and
         // architectures.
@@ -63,5 +63,5 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
             println!("/nix/store/{}", str::from_utf8(&name).unwrap_or("?"));
         }
         status
-    })
+    }
 }

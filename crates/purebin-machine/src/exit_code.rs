@@ -1,18 +1,19 @@
 //! The kernel's output: its exit code. The harness's `setup` returns
-//! where it comes from ([`entry!`](crate::entry)): a future of the code, such as a process (its exit status) or a graph's
-//! (`purebin_run::wait`, `purebin_run::task`). The kernel polls it at
-//! boot and whenever it may have changed, and exits with the code once
-//! it's ready and nothing more can happen.
+//! where it comes from ([`entry!`](crate::entry)): a future of the code,
+//! such as a process (its exit status), a graph's (`purebin_run::wait`),
+//! or an `async` block of steps. The kernel polls it at boot and whenever
+//! its idle work runs, and exits with the code once it's ready and
+//! nothing more can happen.
 //!
 //! ```ignore
 //! p                                                         // p's exit status
 //! purebin_run::wait(tool.run(&[], &[src.into()]))           // a graph's code
 //! purebin_run::wait(purebin_run::graph::first_failure(&[a, b])) // 0 once both are; known at the first failure
-//! purebin_run::task(async move { /* wait, report, return a code */ }) // steps one after another
+//! async move { /* wait, report, return a code */ }          // steps one after another
 //! ```
 //!
 //! A process and a graph meet only here: a process isn't a node of the
-//! graph. It starts when first polled (at boot, or when a task awaits
+//! graph. It starts when first polled (at boot, or when a block awaits
 //! it), so what it mounts must be ready then. A program that waits for
 //! what the graph computes is a tool's run, and several runs whose codes
 //! combine are a graph (`purebin_run::graph::first_failure`). There is no
@@ -21,7 +22,10 @@
 use core::cell::{Cell, RefCell};
 use core::future::{Future, IntoFuture};
 use core::pin::Pin;
-use core::task::{Context, Poll, Waker};
+use core::ptr;
+use core::sync::atomic::AtomicBool;
+use core::sync::atomic::Ordering::Relaxed;
+use core::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
 
 use crate::kernel;
 use crate::process::{self, Process};
@@ -29,9 +33,11 @@ use crate::process::{self, Process};
 /// A future the kernel polls, kept with its code once ready (a future
 /// isn't polled again after that).
 pub(crate) trait Goal {
-    /// Its code, once known; polls it until then. Nothing wakes the
-    /// kernel through the waker: it polls when something may have changed.
+    /// Its code, once known; polls it until then. A future that made
+    /// progress wakes itself ([`woken`]): the idle work goes on at once.
     fn poll(&self) -> Option<u32>;
+    /// Its code, if known, without polling it.
+    fn code(&self) -> Option<u32>;
 }
 
 /// `future` as a goal, in memory from the page allocator: the machine
@@ -51,7 +57,9 @@ struct Polled<F> {
 impl<F: Future<Output = u32>> Goal for Polled<F> {
     fn poll(&self) -> Option<u32> {
         if self.code.get().is_none() {
-            let mut cx = Context::from_waker(Waker::noop());
+            // SAFETY: the table ignores the pointer.
+            let waker = unsafe { Waker::new(ptr::null(), &VTABLE) };
+            let mut cx = Context::from_waker(&waker);
             let mut future = self.future.borrow_mut();
             // SAFETY: it lives for good where `goal` put it, never moved.
             let future = unsafe { Pin::new_unchecked(&mut *future) };
@@ -61,7 +69,27 @@ impl<F: Future<Output = u32>> Goal for Polled<F> {
         }
         self.code.get()
     }
+    fn code(&self) -> Option<u32> {
+        self.code.get()
+    }
 }
+
+/// True if a goal polled since the last call woke itself: it made
+/// progress (a graph's step moved) and wants another poll soon.
+pub(crate) fn woken() -> bool {
+    WOKEN.swap(false, Relaxed)
+}
+
+static WOKEN: AtomicBool = AtomicBool::new(false);
+
+/// The goals' waker: the kernel polls every pending goal at each round of
+/// its idle work anyway, so waking only says that the round did something.
+static VTABLE: RawWakerVTable = RawWakerVTable::new(
+    |_| RawWaker::new(ptr::null(), &VTABLE),
+    |_| WOKEN.store(true, Relaxed),
+    |_| WOKEN.store(true, Relaxed),
+    |_| {},
+);
 
 /// The kernel's output: what `setup` returns ([`entry!`](crate::entry)),
 /// a future of the exit code polled from boot on. Once the code is known
@@ -80,6 +108,11 @@ where
 /// The exit code, once known; polls it until then.
 pub(crate) fn code() -> Option<u32> {
     RESULT.0.get().expect("setup returned the exit code").poll()
+}
+
+/// The exit code, if known when it was last polled.
+pub(crate) fn known() -> Option<u32> {
+    RESULT.0.get().expect("setup returned the exit code").code()
 }
 
 struct Slot(Cell<Option<&'static dyn Goal>>);

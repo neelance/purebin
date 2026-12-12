@@ -48,7 +48,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
             b.executions()
         );
     };
-    purebin_run::task(async move {
+    async move {
         for &(path, bytes, edit) in EDITS {
             purebin_run::wait(all).await;
             show();
@@ -58,7 +58,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
         let status = purebin_run::wait(all).await;
         show();
         status
-    })
+    }
 }
 
 /// The edits, one after another: the path, its new contents, and what

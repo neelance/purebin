@@ -39,7 +39,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
         codes[4 + i] = free.run(&[name], &[]);
     }
     let all = graph::first_failure(&codes);
-    purebin_run::task(async move {
+    async move {
         let status = purebin_run::wait(all).await;
         println!(
             "limited to 2: ran {}x, at most {} at once",
@@ -67,7 +67,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
         );
         println!("exit {status}");
         status
-    })
+    }
 }
 
 /// What `nap` (musl, stdio) calls.

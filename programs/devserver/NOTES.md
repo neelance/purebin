@@ -39,8 +39,8 @@ trying it by hand).
   before.
 
 The app is a `Source`, and its versions are declared up front, each a
-tree made from the last by one edit; the task sets the source to one at
-a time. Each version is observed (`purebin_run::task`) once the
+tree made from the last by one edit; setup's `async` block sets the
+source to one at a time. Each version is observed there once the
 client has its answer and the server serves the version the source
 holds (npm done, the server's execution cancelled and started again if
 what it read changed, listening): a standing or cached answer doesn't
@@ -50,7 +50,7 @@ runs), the observation does. The harness prints the client's response
 executed), and sets the source to the next version (`app.set(tree)`).
 After the last version, a second run of the client asks the file tree
 program (`net.serving(7401, files)`) about `/node_modules/is-odd`
-(`purebin_run::task`). The edits, version by version:
+(in the same block). The edits, version by version:
 
 1. `lib/greet.js` (read by the server): the server restarts.
 2. `README.md` (read by nobody): nothing restarts.

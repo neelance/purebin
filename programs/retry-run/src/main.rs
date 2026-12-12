@@ -85,7 +85,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let refused = refused.run(&[], &[]);
     let thrice: &'static Thrice = Box::leak(Box::new(Thrice(run, refused)));
     let start = clock::uptime_ns();
-    purebin_run::task(async move {
+    async move {
         let status = purebin_run::wait(thrice).await;
         // Two waits, 50 and 100 ms: at least 150 ms in all.
         let waited = (clock::uptime_ns() - start) / 1_000_000 >= 150;
@@ -101,7 +101,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
             refused.status()
         );
         status
-    })
+    }
 }
 
 extern crate alloc;

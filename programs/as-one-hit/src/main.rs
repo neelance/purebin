@@ -51,7 +51,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     );
     let out = fs::cache_as_one(make.output().at("/out"));
     let sum = sum.run(&[], &[out.into(), input.into()]);
-    purebin_run::task(async move {
+    async move {
         let mut edits = edits.into_iter();
         let mut step = 0;
         loop {
@@ -74,7 +74,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
             println!("-- {label}");
             step += 1;
         }
-    })
+    }
 }
 
 /// What `make` and `sum` (musl, stdio) call.

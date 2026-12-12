@@ -59,7 +59,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
         ),
     );
     let run = tool.run(&[], &[input.into()]);
-    purebin_run::task(async move {
+    async move {
         let mut edits = edits.into_iter();
         let mut step = 0;
         loop {
@@ -92,7 +92,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
             println!("-- {label}");
             step += 1;
         }
-    })
+    }
 }
 
 /// What the program here (musl) calls.

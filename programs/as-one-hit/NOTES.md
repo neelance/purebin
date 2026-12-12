@@ -8,7 +8,7 @@ does.
 and `/out/small.txt`; `sum` (`cache-trees`' binary, linked) reads
 `make`'s output's `/out`, cached as one (`fs::cache_as_one`), at `/in`,
 and the input at `/in/src`. The input moves through three versions
-(a `Source` the task sets to each):
+(a `Source` setup's `async` block sets to each):
 
 1. both execute. `make`'s output is over 1 MiB: its record holds its
    hash, and its contents are stored when `sum` executes over it

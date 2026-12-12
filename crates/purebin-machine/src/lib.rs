@@ -77,8 +77,8 @@
 //! A program crate configures a [`Kernel`] in its setup function: the
 //! [`Process`] to run, that program's syscall handlers, and its exit code
 //! (what `setup` returns). The exit code is a process's status or a
-//! graph's code (`purebin_run::wait`, `purebin_run::task`), a future the
-//! kernel polls; see [`exit_code`].
+//! graph's code (`purebin_run::wait`), or an `async` block of steps, a
+//! future the kernel polls; see [`exit_code`].
 //!
 //! ```ignore
 //! purebin_machine::entry!(setup);
@@ -236,8 +236,8 @@ macro_rules! include_aligned {
 /// `fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32>`. It runs
 /// after boot, and what it returns is the kernel's exit code
 /// ([`exit_code`]): a process (`p`), a graph's code
-/// (`purebin_run::wait(run)`), the harness's steps
-/// (`purebin_run::task(..)`), `core::future::ready(0)` for a kernel that
+/// (`purebin_run::wait(run)`), the harness's steps (an `async` block),
+/// `core::future::ready(0)` for a kernel that
 /// checks things in setup, `core::future::pending()` for one that only
 /// serves.
 #[macro_export]

@@ -1,18 +1,19 @@
 //! The graph a kernel evaluates, glued to the machine (its types, `Node`,
-//! `Step`, `ExitCode`, are `purebin_graph`'s, named there): one evaluator per kernel, a
-//! [`Subsystem`] that takes the scheduler's step whenever the kernel is
-//! idle, and a graph's code as the kernel's exit code ([`wait`](crate::wait)).
+//! `Step`, `ExitCode`, are `purebin_graph`'s, named there): one evaluator
+//! per kernel, stepped by the futures that wait for its nodes
+//! ([`wait`](crate::wait)).
 //!
 //! ```ignore
 //! purebin_run::wait(tool.run(&[], &[src.into()]))  // returned by setup: a run's code
 //! purebin_run::wait(purebin_run::graph::first_failure(&[a, b]))   // 0 once both are
-//! purebin_run::task(async move { purebin_run::wait(a).await })    // the harness's steps
+//! async move { purebin_run::wait(a).await }        // the harness's steps
 //! ```
 //!
-//! The machine knows none of this: it asks its subsystems to act while
-//! no thread can run ([`Subsystem::idle`]: one step), whether one waits
-//! for the outside ([`Subsystem::keeps_alive`]: a node said
-//! [`Step::WaitsOutside`]), and what failed when it can't go on
+//! The machine knows none of this: it polls the futures it was given
+//! while no thread can run, and a pending wait takes a step. The
+//! evaluator is a [`Subsystem`] only for the kernel's decision to go on:
+//! whether a node waits for the outside ([`Subsystem::keeps_alive`]: it
+//! said [`Step::WaitsOutside`]), and what failed when it can't
 //! ([`Subsystem::failed`]: the nodes behind a failure, exit code 105).
 
 use alloc::boxed::Box;
@@ -24,33 +25,36 @@ use purebin_machine::{Subsystem, clock, cores, subsystem};
 
 /// The kernel's evaluator: the goals, and the scheduler's state between
 /// steps.
-pub(crate) struct Graph(Evaluator);
+struct Graph(Evaluator);
+
+/// One step of the scheduler over what the goals need: the first needed
+/// node that isn't ready while its inputs are and makes progress (a run
+/// executes or is answered from the cache, a fetch starts). True if it
+/// moved, or was cut short: a step over a big graph is cut after
+/// [`SLICE_NS`] and goes on at the next call ([`Evaluator::step_for`]), so
+/// the kernel polls its devices meanwhile. A pending [`wait`](crate::wait)
+/// takes it, each time the kernel polls it.
+pub(crate) fn step() -> bool {
+    // From the first node asked: the walk before it isn't cut. The yield
+    // to a waiting core counts from the last node that moved: a run
+    // started takes about that long, and the step goes on to start the
+    // runs after it (another goal's, beside a map's).
+    let first = Cell::new(None);
+    let moved = Cell::new(None);
+    let step = graph().step_for(subsystem::changes(), &|went_on| {
+        let now = clock::uptime_ns();
+        let start = first.get().unwrap_or(now);
+        first.set(Some(start));
+        if went_on {
+            moved.set(Some(now));
+        }
+        let since_move = now - moved.get().unwrap_or(start);
+        now - start >= SLICE_NS || (since_move >= YIELD_NS && cores::contended())
+    });
+    !matches!(step, Some(Step::Waits | Step::WaitsOutside))
+}
 
 impl Subsystem for Graph {
-    /// One step of the scheduler: the first needed node that isn't ready
-    /// while its inputs are and makes progress (a run executes or is
-    /// answered from the cache, a fetch starts). A step over a big graph is
-    /// cut after [`SLICE_NS`] and goes on at the next call
-    /// ([`Evaluator::step_for`]), so the kernel polls its devices meanwhile.
-    fn idle(&self) -> bool {
-        // From the first node asked: the walk before it isn't cut. The
-        // yield to a waiting core counts from the last node that moved: a
-        // run started takes about that long, and the step goes on to start
-        // the runs after it (another goal's, beside a map's).
-        let first = Cell::new(None);
-        let moved = Cell::new(None);
-        let step = self.0.step_for(subsystem::changes(), &|went_on| {
-            let now = clock::uptime_ns();
-            let start = first.get().unwrap_or(now);
-            first.set(Some(start));
-            if went_on {
-                moved.set(Some(now));
-            }
-            let since_move = now - moved.get().unwrap_or(start);
-            now - start >= SLICE_NS || (since_move >= YIELD_NS && cores::contended())
-        });
-        !matches!(step, Some(Step::Waits | Step::WaitsOutside))
-    }
     /// A needed node waits for something outside (the last step that
     /// moved nothing): a download waiting for DNS, a store path fetched.
     fn keeps_alive(&self) -> bool {
@@ -88,28 +92,30 @@ unsafe impl Sync for Slot {}
 
 static GRAPH: Slot = Slot(Cell::new(None));
 
-/// The kernel's evaluator, made and registered (in setup) the first time
-/// something is waited for, made a goal or a task.
-pub(crate) fn graph() -> &'static Graph {
+/// The kernel's evaluator, made and registered in setup with the first
+/// tool or node of the graph made there ([`Tool::new`](crate::Tool::new),
+/// [`first_failure`], [`goal`], [`wait`](crate::wait)): a wait in the
+/// `async` block setup returns is made after setup.
+pub(crate) fn graph() -> &'static Evaluator {
     if let Some(g) = GRAPH.0.get() {
-        return g;
+        return &g.0;
     }
     assert!(
         subsystem::setting_up().is_none(),
-        "the graph's first goal is made in setup, not in a process's"
+        "the graph's first node is made in setup, not in a process's"
     );
     let g: &'static Graph = Box::leak(Box::new(Graph(Evaluator::new())));
     purebin_machine::register_subsystem(g);
     GRAPH.0.set(Some(g));
-    g
+    &g.0
 }
 
-/// Makes `node` a goal: it's kept ready whatever the exit code needs.
+/// Makes `node` a goal for good: it's kept ready whatever the waits need.
 /// For library nodes that must stay ready on their own: the downloads
-/// and git, which serve whoever asks. Harnesses name their goals with
+/// and git, which serve whoever asks. Harnesses name what they need with
 /// [`wait`](crate::wait) (returned by setup, `k.serve`).
 pub fn goal(node: &'static dyn Node) {
-    graph().0.goal(node);
+    graph().goal(node);
 }
 
 /// Tells `each` every node the kernel's goals need, inputs first: what a
@@ -136,11 +142,13 @@ pub fn in_pass<R>(f: impl FnOnce() -> R) -> R {
 /// [`EXIT_BEHIND_FAILURE`](purebin_machine::thread::EXIT_BEHIND_FAILURE)
 /// ([`purebin_graph::FirstFailure`]).
 pub fn first_failure(codes: &[&'static dyn ExitCode]) -> &'static dyn ExitCode {
+    graph();
     Box::leak(Box::new(FirstFailure::new(codes)))
 }
 
 /// [`first_failure`] of `codes`, a step named `name` made of them: a
 /// dashboard shows them as one group ([`Node::group`]), as a map's runs.
 pub fn group(name: &'static str, codes: &[&'static dyn ExitCode]) -> &'static dyn ExitCode {
+    graph();
     Box::leak(Box::new(FirstFailure::named(name, codes)))
 }

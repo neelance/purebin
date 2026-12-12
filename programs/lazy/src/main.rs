@@ -68,7 +68,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
 
     // Both runs' codes combined; once known, a report of what ran.
     let ran = graph::first_failure(&[hello, fails]);
-    purebin_run::task(async move {
+    async move {
         let status = purebin_run::wait(ran).await;
         println!(
             "map: gen ran {}x; hello's store path here: {}",
@@ -76,7 +76,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
             closure.ready()
         );
         status
-    })
+    }
 }
 
 /// The tool "say" (`user/say.rs`) prints its first argument and exits with

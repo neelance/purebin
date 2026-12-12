@@ -1,7 +1,7 @@
 # bench-node
 
 Node 26 (`purebin_node`, V8) running `files/bench.js` twice, one run
-after the other (`purebin_run::task`: the second starts once the
+after the other (setup's `async` block: the second starts once the
 first ended, so they don't share the CPU): with V8's JIT, then with
 `--jitless` (V8's interpreter only). Three workloads, timed with
 `performance.now()`: recursive calls (`fib(27)`), sorting 200,000

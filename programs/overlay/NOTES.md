@@ -7,8 +7,8 @@ follows the link) and makes the directory again (empty: nothing of the
 one below shows through), renames a file, maps one shared and writes the
 mapping, and tries to write the read-only mount at `/store`. It prints
 what it sees after each change. Everything goes into its layer
-(`fs/overlay.rs`): the second run (`again`, after the first:
-`purebin_run::task`) sees the inputs as they were and nothing
+(`fs/overlay.rs`): the second run (`again`, after the first, in
+setup's `async` block) sees the inputs as they were and nothing
 of the first run's files. `/store` is mounted read-only
 (`tool.read_only`).
 

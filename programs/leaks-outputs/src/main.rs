@@ -59,7 +59,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let run = writer.run(&[], &[input.into()]);
     let out = run.output();
     let first: &'static Cell<(usize, usize)> = Box::leak(Box::new(Cell::new((0, 0))));
-    purebin_run::task(async move {
+    async move {
         for n in 0..99 {
             purebin_run::wait(run).await;
             if n == 9 {
@@ -80,5 +80,5 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
             now.1 as isize - ram as isize
         );
         status
-    })
+    }
 }

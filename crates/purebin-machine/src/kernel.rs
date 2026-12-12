@@ -201,8 +201,8 @@ impl Kernel {
     /// file system).
     ///
     /// It runs only if something polls it: the kernel's exit
-    /// code comes from it ([`exit_code`](Self::exit_code), at boot or when
-    /// a task awaits it), or the harness serves it
+    /// code comes from it (setup returns it, or a block it returns awaits
+    /// it), or the harness serves it
     /// ([`serve`](Self::serve)). What it mounts must be ready when it
     /// starts ([`exit_code`](crate::exit_code)). It runs once: a program to
     /// run again with other arguments is a tool's run each time.
