@@ -521,7 +521,7 @@ impl Fds {
     pub fn new(process: &'static Process) -> &'static Fds {
         let terminal = Rc::new(Terminal::default());
         let fds = Box::leak(Box::new(Fds {
-            table: RefCell::new(stdio(&[], None, &terminal)),
+            table: RefCell::default(),
             stdin_data: Cell::new(&[]),
             process: Cell::new(Some(process)),
             stdout_file: RefCell::new(None),
@@ -530,6 +530,7 @@ impl Fds {
             writes_back: Cell::new(false),
             terminal,
         }));
+        fds.reset();
         subsystem::register_subsystem_for(process, fds);
         fds
     }
@@ -557,12 +558,10 @@ impl Fds {
     }
 
     /// What the program reads from fd 0. Default: nothing (end of file).
+    /// It stays for the next process of a pooled image.
     pub fn stdin(&self, data: &'static [u8]) -> &Self {
         self.stdin_data.set(data);
-        self.table.borrow_mut()[0] = Some(Entry {
-            file: Open::new(Rc::new(Stdin(data)), O_RDONLY),
-            cloexec: false,
-        });
+        self.refresh(0);
         self
     }
 
@@ -570,15 +569,53 @@ impl Fds {
     /// a file the kernel reads afterwards. It stays for the next process of
     /// a pooled image; set it again for a fresh file.
     pub fn stdout(&self, file: Rc<Open>) -> &Self {
-        // An exited process has no table: the next one's sets fd 1.
-        if let Some(slot) = self.table.borrow_mut().get_mut(1) {
-            *slot = Some(Entry {
-                file: file.clone(),
-                cloexec: false,
-            });
-        }
         *self.stdout_file.borrow_mut() = Some(file);
+        self.refresh(1);
         self
+    }
+
+    /// What fd `n` (0 to 2) is in a fresh table, the one place that
+    /// decides it: from the kept settings ([`stdin`](Self::stdin),
+    /// [`stdout`](Self::stdout)), else the console.
+    fn standard(&self, n: usize) -> Rc<Open> {
+        match n {
+            0 => Open::new(Rc::new(Stdin(self.stdin_data.get())), O_RDONLY),
+            1 => self.stdout_file.borrow().clone().unwrap_or_else(|| {
+                Open::new(Rc::new(Stdout(self.terminal.clone())), O_WRONLY)
+            }),
+            _ => Open::new(Rc::new(Stderr(self.terminal.clone())), O_WRONLY),
+        }
+    }
+
+    /// Makes the table a fresh one: fd 0 to 2 ([`standard`](Self::standard))
+    /// and nothing else, closing what was open.
+    fn reset(&self) {
+        let fresh = (0..3)
+            .map(|n| {
+                Some(Entry {
+                    file: self.standard(n),
+                    cloexec: false,
+                })
+            })
+            .collect();
+        let old = core::mem::replace(&mut *self.table.borrow_mut(), fresh);
+        drop(old); // outside the borrow: dropping a file may run code
+    }
+
+    /// A setter changed what fd `n` is: puts it there now, if the table
+    /// has that slot. A table between two processes of a pooled image
+    /// (after an inherited table's exit, or a release) is empty: the
+    /// next process's [`reset`](Self::reset) puts it there.
+    fn refresh(&self, n: usize) {
+        let file = self.standard(n);
+        let old = match self.table.borrow_mut().get_mut(n) {
+            Some(slot) => slot.replace(Entry {
+                file,
+                cloexec: false,
+            }),
+            None => None,
+        };
+        drop(old);
     }
 
     /// fd 1 writes to stderr (the kernel log, QEMU stderr), for a program's
@@ -716,10 +753,10 @@ impl Subsystem for Fds {
     /// gets stdin (from the start), stdout and stderr again.
     fn process_exited(&self, _process: &'static Process) {
         self.shared.borrow_mut().clear(); // not written back: its memory is gone
-        self.close_all();
-        if !self.inherited.get() {
-            let stdout = self.stdout_file.borrow().clone();
-            *self.table.borrow_mut() = stdio(self.stdin_data.get(), stdout, &self.terminal);
+        if self.inherited.get() {
+            self.close_all();
+        } else {
+            self.reset();
         }
     }
 
@@ -738,37 +775,8 @@ impl Subsystem for Fds {
         self.process.set(Some(process));
         self.shared.borrow_mut().clear();
         self.inherited.set(false);
-        let stdout = self.stdout_file.borrow().clone();
-        let old = core::mem::replace(
-            &mut *self.table.borrow_mut(),
-            stdio(self.stdin_data.get(), stdout, &self.terminal),
-        );
-        drop(old);
+        self.reset();
     }
-}
-
-/// A table with stdin (reading `input`), stdout (`stdout`, else the
-/// console) and stderr, echoing to `terminal`.
-fn stdio(
-    input: &'static [u8],
-    stdout: Option<Rc<Open>>,
-    terminal: &Rc<Terminal>,
-) -> Vec<Option<Entry>> {
-    let stdout = stdout.unwrap_or_else(|| Open::new(Rc::new(Stdout(terminal.clone())), O_WRONLY));
-    let files = [
-        Open::new(Rc::new(Stdin(input)), O_RDONLY),
-        stdout,
-        Open::new(Rc::new(Stderr(terminal.clone())), O_WRONLY),
-    ];
-    files
-        .into_iter()
-        .map(|file| {
-            Some(Entry {
-                file,
-                cloexec: false,
-            })
-        })
-        .collect()
 }
 
 /// The handlers behind [`Fds`]' methods. Like Linux, each checks the
