@@ -28,7 +28,7 @@ the input at `/in/src`. The input moves through four versions
    with that tree, and only `sum` executes.
 
 `make`'s output is over 1 MiB: its record holds its hash, and its
-contents are stored when `sum` first executes over it (`Var::used`);
+contents are stored once `sum` first reads it (`Var::used`);
 in the third phase `make`'s hit is known by its hash alone, and `sum`
 waits while its manifest is read (`Tree::stored`) before it decides.
 

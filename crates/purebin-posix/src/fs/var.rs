@@ -65,7 +65,9 @@ pub trait Var: Node {
     }
 
     /// Called when a run uses the tree at `at` (a normalized path, `b""`
-    /// for all of it) of `tree`, a tree it held, which a run was given.
+    /// for all of it) of `tree`, a tree it held, which a run was given:
+    /// at the run's first read of it, inside the syscall, so it's quick
+    /// (a run's output only notes it for the engine).
     /// What made that part keeps its contents where a later execution
     /// can have them; for a run's output, the engine stores it if it
     /// hasn't. A wrapper says which part of which of its parts' trees

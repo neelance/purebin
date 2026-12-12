@@ -7,8 +7,8 @@
 //! its hash. `sum`'s first result holds by the identity of `make`'s
 //! output's `/out` (a `(hash, path)` record), without reading `make`'s
 //! contents. Then `sum.txt` changes, also forgotten: `sum` executes, over
-//! the part of `make`'s output it used, which alone was stored. See
-//! NOTES.md.
+//! the part of `make`'s output it used, which alone was stored: another
+//! run given all of it didn't read it. See NOTES.md.
 
 #![no_std]
 #![no_main]
@@ -38,14 +38,15 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
         ("/make.txt back; this boot's results forgotten", v0),
         ("/sum.txt edited; this boot's results forgotten", v2),
     ];
-    let make = Tool::new(k, "/bin/make", &["/src"], c_syscalls).files(
-        "/bin",
-        Tree::empty().file(
-            "/make",
-            purebin_machine::include_aligned!("../../lost-blob/bin/make"),
-        ),
+    let bin = Tree::empty().file(
+        "/make",
+        purebin_machine::include_aligned!("../../lost-blob/bin/make"),
     );
+    let make = Tool::new(k, "/bin/make", &["/src"], c_syscalls).files("/bin", bin.clone());
     let make = make.run(&[], &[input.into()]);
+    // `make` again, given all of the first's output, which it doesn't read.
+    let again = Tool::new(k, "/bin/make", &["/src", "/given"], c_syscalls).files("/bin", bin);
+    let again = again.run(&[], &[input.into(), make.output().into()]);
     let sum = Tool::new(k, "/in/bin/sum", &["/in", "/in/src"], c_syscalls).files(
         "/in/bin",
         Tree::empty().file(
@@ -69,8 +70,11 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
                 cache.contents_read()
             );
             if step == 0 {
-                // Only the part `sum` used is stored, not all of `make`'s
-                // output.
+                // Only the part `sum` read is stored, not all of `make`'s
+                // output, which `again` was given but didn't read.
+                if purebin_run::wait(again).await != 0 {
+                    return 1;
+                }
                 let all = make.output().tree();
                 println!(
                     "make's output stored: all of it {}, its /out {}",

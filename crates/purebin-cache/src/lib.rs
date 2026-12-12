@@ -59,9 +59,10 @@
 //!     <sha256> <size>` (its manifest). It's written when the tree is
 //!     used, unless the host has it: a small output (up to 1 MiB of files)
 //!     when it's stored, else the part of an output an execution has as
-//!     an input (`Engine::keep`), all of it or the tree at a path of it
-//!     (`purebin_posix::fs::at`), under that part's own hash. What nobody
-//!     uses isn't written.
+//!     an input and reads (`Engine::keep`, from the first read: `Var::used`),
+//!     all of it or the tree at a path of it (`purebin_posix::fs::at`),
+//!     under that part's own hash, once the cache is next polled. What
+//!     nobody reads isn't written.
 //!   - A tree's hash and a path give the key of a record holding the hash
 //!     of the tree at that path, written with that part's contents. A
 //!     later boot then knows the part's identity without its contents
@@ -161,8 +162,9 @@
 //! - A blob is read when first opened, one wait each; nothing reads ahead.
 //! - A small output (up to 1 MiB of files) is stored with its result,
 //!   used or not, since a hit reads it whole.
-//! - An output counts as used once an execution starts with it as an
-//!   input, whether or not it reads it.
+//! - The harness's reads of an output (`Tree::read`, an export) don't
+//!   count as its use: a tree doesn't know what made it, so that would
+//!   take an API that reads through the variable.
 
 #![no_std]
 
@@ -326,6 +328,9 @@ pub struct Cache {
     loads: RefCell<BTreeMap<[u8; 32], Rc<TreeLoad>>>,
     /// The `(hash, path)` records the host has ([`keep`](Engine::keep)).
     kept_at: RefCell<BTreeSet<Vec<u8>>>,
+    /// Parts of outputs used, to keep ([`keep`](Engine::keep)): stored
+    /// when the cache is next polled, not in the read that used them.
+    to_keep: RefCell<Vec<(Tree, Vec<u8>)>>,
     loaded: Cell<usize>,
 }
 
@@ -464,6 +469,7 @@ pub fn open(k: &mut Kernel, net: &'static Net, _rec: &'static HostCache) -> &'st
         kept: RefCell::default(),
         loads: RefCell::default(),
         kept_at: RefCell::default(),
+        to_keep: RefCell::default(),
         loaded: Cell::new(0),
     }));
     purebin_machine::register_subsystem(c);
@@ -1182,18 +1188,22 @@ impl Cache {
 /// What a run stored is on the host before the kernel exits.
 impl Subsystem for Cache {
     fn poll(&self) -> bool {
-        self.serve_remote(&self.remote)
+        let kept = self.keep_used();
+        self.serve_remote(&self.remote) | kept
     }
     fn idle(&self) -> bool {
-        self.serve_remote(&self.remote)
+        let kept = self.keep_used();
+        self.serve_remote(&self.remote) | kept
     }
     fn keeps_alive(&self) -> bool {
         !self.writes.borrow().is_empty()
+            || !self.to_keep.borrow().is_empty()
             || !self.lookups.borrow().is_empty()
             || self.cycle.borrow().is_some()
     }
     fn holds_exit(&self) -> bool {
         !self.writes.borrow().is_empty()
+            || !self.to_keep.borrow().is_empty()
             || self.cycle.borrow().as_ref().is_some_and(|c| c.writing())
     }
     fn summary(&self) {
@@ -1271,7 +1281,26 @@ impl Engine for Cache {
     /// the part's identity without its contents (`TreeLoad::hash_at`), and
     /// its contents without the rest (`TreeLoad::load_at`). If they can't
     /// be had, a later boot's execution using them makes them again.
+    /// Called in the read that used it, it only notes it: storing walks
+    /// the tree, and is done when the cache is next polled.
     fn keep(&'static self, output: &Tree, path: &[u8]) {
+        self.to_keep.borrow_mut().push((output.clone(), path.to_vec()));
+    }
+}
+
+impl Cache {
+    /// Stores the parts used since it last did ([`keep`](Engine::keep)).
+    /// True if there were any.
+    fn keep_used(&self) -> bool {
+        let used = mem::take(&mut *self.to_keep.borrow_mut());
+        for (output, path) in &used {
+            self.keep_part(output, path);
+        }
+        !used.is_empty()
+    }
+
+    /// Stores the part at `path` of `output` ([`keep`](Engine::keep)).
+    fn keep_part(&self, output: &Tree, path: &[u8]) {
         let part = match path {
             [] => output.clone(),
             _ => output.at(&String::from_utf8_lossy(path)),

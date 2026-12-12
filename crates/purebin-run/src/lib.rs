@@ -625,9 +625,6 @@ impl Run {
             self.started_ms.set(now_ms());
             let me = *self.me.get().expect("a run knows itself");
             *self.started_with.borrow_mut() = self.hashes();
-            for i in inputs {
-                i.var().used(&i.var().tree(), b"");
-            }
             let w = self.tool.spawn(me, inputs);
             started = Some(w);
             w as &'static dyn Node

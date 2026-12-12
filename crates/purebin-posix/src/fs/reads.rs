@@ -111,6 +111,8 @@ pub struct Reads {
     /// `var`'s tree when everything was last found as observed; at a run's
     /// start, the one the run was given.
     verified: RefCell<Option<Tree>>,
+    /// The run read something of it: `var` was told ([`reading`](Self::reading)).
+    used: Cell<bool>,
 }
 
 impl Reads {
@@ -142,6 +144,7 @@ impl Reads {
             rereads: Cell::new(0),
             var,
             verified: RefCell::new(None),
+            used: Cell::new(false),
         }));
         reads.clear();
         reads
@@ -200,6 +203,22 @@ impl Reads {
         }
     }
 
+    /// Called at each read: the first of a run tells the variable that
+    /// the run used the tree it was given, all of it ([`Var::used`]), so
+    /// what made it keeps it. A tree a run is given but doesn't read isn't
+    /// kept for it. A live mount's reads tell nothing: no run was given a
+    /// tree.
+    ///
+    /// [`Var::used`]: super::Var::used
+    fn reading(&self) {
+        if self.used.replace(true) {
+            return;
+        }
+        if let (Some(var), Some(tree)) = (self.var, self.shows.and_then(|s| s.bound_tree())) {
+            var.used(&tree, b"");
+        }
+    }
+
     /// True if its variable is cached as one
     /// ([`cache_as_one`](super::cache_as_one)). Then anything read of it
     /// counts as a read of all of it: a digest of its tree's identity,
@@ -228,6 +247,7 @@ impl Reads {
 
     /// A lookup of `path` and what it found.
     pub(super) fn looked_up(&self, path: &[u8], result: Result<usize, Errno>) {
+        self.reading();
         if self.as_one() || self.identified(path) {
             return;
         }
@@ -238,6 +258,7 @@ impl Reads {
 
     /// A `stat` of `path`.
     pub(super) fn stated(&self, path: &[u8], st: &Stat) {
+        self.reading();
         if self.as_one() || self.identified(path) {
             return;
         }
@@ -246,6 +267,7 @@ impl Reads {
 
     /// `path` opened as `file`, node `node`.
     pub(super) fn opened(&self, path: &[u8], node: usize, file: &Rc<dyn OpenFile>) {
+        self.reading();
         if self.as_one() || self.identified(path) {
             return;
         }
@@ -262,6 +284,7 @@ impl Reads {
 
     /// The target of link `path`.
     pub(super) fn read_link(&self, path: &[u8], target: &[u8]) {
+        self.reading();
         if self.as_one() || self.identified(path) {
             return;
         }
@@ -325,6 +348,7 @@ impl Reads {
 
     /// Forgets everything, for a new run of the program.
     pub fn clear(&self) {
+        self.used.set(false);
         self.seen.borrow_mut().clear();
         *self.base.borrow_mut() = None;
         *self.inconsistent.borrow_mut() = None;
@@ -338,6 +362,9 @@ impl Reads {
     /// a snapshot depends on what was read before it.
     #[doc(hidden)]
     pub fn import(&self, set: &ReadSet) {
+        if !set.0.seen.is_empty() {
+            self.reading(); // its reads are this run's
+        }
         // What the run observed itself stays over it (a named tree's
         // identity, noted at the start).
         if self.base.borrow().is_none() {

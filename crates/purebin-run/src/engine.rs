@@ -100,7 +100,8 @@ pub trait Engine {
         terminal: &[u8],
     ) -> Result<(), Errno>;
     /// The tree at `path` (normalized; `b""` for all of it) of `output`,
-    /// a run's output (its result's), is used by an execution: kept where
+    /// a run's output (its result's), is read by an execution (called in
+    /// its first read: note it, and store it later): kept where
     /// a later boot's executions can have its contents (stored if it
     /// wasn't), under that part's own hash, and its identity under
     /// `output`'s and `path`, for a later boot to have without the

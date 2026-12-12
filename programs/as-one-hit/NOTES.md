@@ -11,11 +11,12 @@ and the input at `/in/src`. The input moves through three versions
 (a `Source` setup's `async` block sets to each):
 
 1. both execute. `make`'s output is over 1 MiB: its record holds its
-   hash. When `sum` executes over its `/out` (`Var::used`), that part's
+   hash. Once `sum` reads its `/out` (`Var::used`), that part's
    contents are stored under its own hash, and its hash under the
    output's hash and the path (`Engine::keep`, a `(hash, path)`
-   record); the rest of the output isn't (the harness checks:
-   `Cache::contents_kept`);
+   record). The rest of the output isn't, though a run of `make` given
+   all of it (`again`, at `/given`) executes first: it doesn't read it
+   (the harness checks: `Cache::contents_kept`);
 2. `/make.txt` edited: both execute again;
 3. `/make.txt` back, and this boot's results forgotten (`Cache::evict`
    of a blob nobody has: results are read from the host again). `make`'s
