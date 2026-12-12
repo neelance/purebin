@@ -1,7 +1,7 @@
 //! Kernel for a map whose runs are a chain per item: `gen` (codegen's
 //! tool) turns each `.def` into a `.h`, then a second step (`size`) reads that
 //! `.h` from gen's output and writes `<name>.size`. Only the sizes are
-//! merged into the result. The input is a source set to one edit after another; which runs go
+//! the map's layers. The input is a source set to one edit after another; which runs go
 //! again is the test. See NOTES.md.
 
 #![no_std]
@@ -53,7 +53,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
             v5,
         ),
         (
-            "remove b.def (its chain isn't merged: both runs let go of their results)",
+            "remove b.def (its chain isn't a layer: both runs let go of their results)",
             v6,
         ),
         (
@@ -87,13 +87,16 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     );
 
     // Per .def, gen on the input, then size on gen's output.
-    let step = Map::new("chain", input, move |tree, g| {
-        for path in files(tree).iter().filter(|p| p.ends_with(".def")) {
-            let a = generate.run(&[path], &[input.into()]);
-            let h = alloc::format!("{}.h", path.trim_end_matches(".def"));
-            let b = size.run(&[&h], &[a.output().into()]);
-            g.merge(b);
-        }
+    let step = Map::new("chain", input, move |tree| {
+        files(tree)
+            .iter()
+            .filter(|p| p.ends_with(".def"))
+            .map(|path| {
+                let a = generate.run(&[path], &[input.into()]);
+                let h = alloc::format!("{}.h", path.trim_end_matches(".def"));
+                size.run(&[&h], &[a.output().into()]).into()
+            })
+            .collect()
     });
 
     async move {

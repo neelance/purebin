@@ -51,7 +51,7 @@ fn in_mapping() -> bool {
 }
 
 /// Runs a map's `mapping`: the runs it asks for are the map's to hold
-/// (it holds those it merges), not the harness's, which holds every run
+/// (it holds its layers), not the harness's, which holds every run
 /// it asks for itself for good ([`Tool::run`]).
 #[doc(hidden)]
 pub fn mapping<R>(mapping: impl FnOnce() -> R) -> R {

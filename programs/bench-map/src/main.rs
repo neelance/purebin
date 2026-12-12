@@ -56,14 +56,13 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
         .max_executions(AT_ONCE);
     let inputs = [node.store().into(), items.into()];
     let warmup = render.run(&["warmup"], &inputs);
-    let map = Map::new("items", items, move |tree, g| {
-        for path in purebin_map::files(tree) {
-            let name = path.trim_start_matches('/').trim_end_matches(".json");
-            if name != "warmup" {
-                let run = render.run(&[name], &inputs);
-                g.merge(run);
-            }
-        }
+    let map = Map::new("items", items, move |tree| {
+        purebin_map::files(tree)
+            .iter()
+            .map(|path| path.trim_start_matches('/').trim_end_matches(".json"))
+            .filter(|&name| name != "warmup")
+            .map(|name| render.run(&[name], &inputs).into())
+            .collect()
     });
 
     async move {

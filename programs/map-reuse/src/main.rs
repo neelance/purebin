@@ -39,8 +39,8 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
             purebin_machine::include_aligned!("../bin/slowcopy"),
         ),
     );
-    // The scheduler advances the first run that can go, in the order the
-    // map merges them, each after its input (slow, on_slow, quick,
+    // The scheduler advances the first run that can go, in the order of the
+    // map's layers, each after its input (slow, on_slow, quick,
     // on_quick):
     // - slow (300 ms) and quick (50 ms) run at once; quick ends first.
     // - on_quick runs (its input is quick), in quick's released image.
@@ -50,13 +50,13 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     //   input (slow's x.txt, not quick's) and runs in the image on_quick
     //   just released, before on_quick has taken its result.
     // on_quick's y.txt must still come from quick's x.txt.
-    let step = Map::new("reuse", input, move |_, g| {
+    let step = Map::new("reuse", input, move |_| {
         let slow = copy.run(&["1", "300", "/a.txt", "/x.txt"], &[input.into()]);
         let quick = copy.run(&["2", "50", "/b.txt", "/x.txt"], &[input.into()]);
         let on_slow = copy.run(&["3", "400", "/x.txt", "/y.txt"], &[slow.output().into()]);
         let on_quick = copy.run(&["3", "400", "/x.txt", "/y.txt"], &[quick.output().into()]);
-        g.merge(on_slow);
-        g.merge(on_quick); // merged last: its y.txt wins
+        // on_quick's output last: its y.txt wins.
+        [on_slow.into(), on_quick.into()].into()
     });
     async move {
         let status = purebin_run::wait(step).await;

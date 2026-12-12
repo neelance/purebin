@@ -73,8 +73,8 @@ pub trait Held {
 /// A hold on what makes a tree, counted as an `Rc` is: cloned, it's one
 /// more; dropped, one less. A run whose last hold goes lets go of its
 /// result and releases its inputs' holds; asked for again, it decides
-/// again. A run's consumers hold it ([`Var::hold`]), a map holds the runs
-/// it merges, and the harness holds the runs it makes.
+/// again. A run's consumers hold it ([`Var::hold`]), a map holds its
+/// layers, and the harness holds the runs it makes.
 pub struct Hold(&'static dyn Held);
 
 impl Hold {

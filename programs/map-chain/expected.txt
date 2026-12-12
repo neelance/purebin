@@ -19,7 +19,7 @@
    [gen ran 6x, 1 hits; size ran 4x, 0 hits; published 5x, exit 0]
    /a.size: 62 bytes, first field FOUR
    /b.size: 75 bytes, first field TWO
--- remove b.def (its chain isn't merged: both runs let go of their results)
+-- remove b.def (its chain isn't a layer: both runs let go of their results)
    [gen ran 6x, 1 hits; size ran 4x, 0 hits; published 6x, exit 0]
    /a.size: 62 bytes, first field FOUR
 -- put back b.def unchanged (both decide again: cache hits)

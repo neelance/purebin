@@ -1,6 +1,6 @@
 //! Kernel for a mapped build step (`purebin_map`): `bin/gen`, a stand-in
 //! code generator, runs once per `.def` file of an input tree. Each run is
-//! cached on its own, and the outputs are merged. A script then edits the
+//! cached on its own, and the outputs are overlaid. A script then edits the
 //! input step by step and prints what ran, came from the cache and was
 //! published. See NOTES.md.
 
@@ -80,14 +80,12 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
         "/bin",
         Tree::empty().file("/codegen", purebin_machine::include_aligned!("../bin/gen")),
     );
-    let step = Map::new("codegen", input, move |tree, g| {
-        for path in purebin_map::files(tree)
+    let step = Map::new("codegen", input, move |tree| {
+        purebin_map::files(tree)
             .iter()
             .filter(|p| p.ends_with(".def"))
-        {
-            let run = generate.run(&[path], &[input.into()]);
-            g.merge(run);
-        }
+            .map(|path| generate.run(&[path], &[input.into()]).into())
+            .collect()
     });
 
     // The step's status, observed for each version of the input: what ran,

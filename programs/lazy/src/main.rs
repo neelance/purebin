@@ -52,14 +52,12 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
             purebin_machine::include_aligned!("../../codegen/bin/gen"),
         ),
     );
-    let _step = Map::new("gen", input, move |tree, g| {
-        for path in purebin_map::files(tree)
+    let _step = Map::new("gen", input, move |tree| {
+        purebin_map::files(tree)
             .iter()
             .filter(|p| p.ends_with(".def"))
-        {
-            let run = generate.run(&[path], &[input.into()]);
-            g.merge(run);
-        }
+            .map(|path| generate.run(&[path], &[input.into()]).into())
+            .collect()
     });
 
     // A store path nobody mounts.

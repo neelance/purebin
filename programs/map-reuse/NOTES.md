@@ -7,8 +7,8 @@ take steps while runs are in flight.
 
 Four runs: `slow` (300 ms) and `quick` (50 ms) copy a.txt and b.txt to
 x.txt; `on_slow` and `on_quick` copy their input's x.txt to y.txt, with
-the same arguments (one cache key), 400 ms each. The map merges `on_slow`,
-then `on_quick` (the later merge wins y.txt), so the scheduler asks them
+the same arguments (one cache key), 400 ms each. The mapping returns `on_slow`,
+then `on_quick` as layers (the later layer wins y.txt), so the scheduler asks them
 in that order, each after its input: `slow`, `on_slow`, `quick`,
 `on_quick`.
 

@@ -4,8 +4,8 @@ Kernel for a mapped build step (`purebin_map`): `bin/gen`, a stand-in code
 generator (a static musl program, `user/gen.rs`, built by xtask),
 runs once per `.def` file of an input tree in RAM (`files/`). A run reads
 its `.def` file and the files its `include` lines name, and writes
-`<name>.h` and `<name>.count` next to it, in its own layer. The step merges every
-run's output (not the input) and publishes the result.
+`<name>.h` and `<name>.count` next to it, in its own layer. The mapping returns every
+run's output as a layer (not the input); the map overlays them and publishes the result.
 
 The input is a `Source` set to versions, each the last one with one edit.
 The step is observed for each (setup's `async` block): once it has settled

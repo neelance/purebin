@@ -35,7 +35,7 @@
 //!
 //! **Holding a result.** A run keeps its result while it's held
 //! ([`Hold`]): by the harness, which holds every run it asks for for good,
-//! by a map that merges it, or by a held run that reads it, so a chain is
+//! by a map whose layer it is, or by a held run that reads it, so a chain is
 //! held as a whole. With its last hold gone (a map's evaluation no longer
 //! needs it), it lets go of its result and of its inputs; asked for again,
 //! it decides again.
@@ -100,7 +100,10 @@ pub(crate) fn now_ms() -> u64 {
 pub struct In(&'static dyn Var);
 
 impl In {
-    fn var(self) -> &'static dyn Var {
+    /// The variable it is: for a map, which overlays the variables its
+    /// mapping returns.
+    #[doc(hidden)]
+    pub fn var(self) -> &'static dyn Var {
         self.0
     }
 
@@ -194,8 +197,8 @@ pub struct Run {
     /// Its readiness, cached for one graph pass: (pass, ready, and
     /// whether it failed once asked).
     pub(crate) ready_in: Cell<Option<(u64, bool, Option<bool>)>>,
-    /// How many holds it has ([`Hold`]): its consumers', a map's that
-    /// merges it, the harness's. With none, it drops its result and asks
+    /// How many holds it has ([`Hold`]): its consumers', a map's whose
+    /// layer it is, the harness's. With none, it drops its result and asks
     /// the engine again when asked for again.
     holds: Cell<u32>,
     /// While held: the holds on its inputs, so they keep their results.
