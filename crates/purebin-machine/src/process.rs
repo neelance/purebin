@@ -42,6 +42,20 @@ pub(crate) struct Guarded<T> {
     pub(crate) in_use: AtomicBool,
 }
 
+// SAFETY: the value is reached only through a borrow that holds its lock
+// and its in-use flag (`borrow`), so by one core at a time. With this,
+// what holds a `Guarded` is `Sync` only if its other fields are: a
+// process is (atomics), with no `unsafe impl` that could cover a field
+// read without the lock.
+unsafe impl<T: Send> Sync for Guarded<T> {}
+
+// A process is read on every core: `Sync` from its fields, checked here
+// (nothing else asks, the process list being `Sync` by its own impl).
+const _: () = {
+    const fn sync<T: Sync>() {}
+    sync::<Process>();
+};
+
 impl<T> Guarded<T> {
     /// Borrows the value, holding `lock` (taken by the caller) until the
     /// borrow ends.
@@ -205,9 +219,6 @@ impl<T: ?Sized> Drop for StateRef<'_, T> {
     }
 }
 
-// SAFETY: its state is behind its domain's lock (`state()`); its program
-// and ids are atomics.
-unsafe impl Sync for Process {}
 
 /// Strings a process owns, copied for it at run time: a spawn's or an
 /// `execve`'s arguments and environment, a working directory. They're
@@ -256,7 +267,7 @@ pub(crate) struct ProcessState {
     /// glue, so a kernel that never copies a string doesn't link the heap,
     /// which a program's vtables would reach.
     pub(crate) owned: ManuallyDrop<Owned>,
-    /// Null while released.
+    /// Null while released. The process's own (`Send` below).
     pub(crate) image: *mut Image,
     /// Made at run time.
     pub(crate) spawned: bool,
@@ -277,6 +288,11 @@ pub(crate) struct ProcessState {
     /// keeps it. `Files` made in the process's setup start there.
     pub(crate) cwd: &'static [u8],
 }
+
+// SAFETY: its image is its own, reached only through the state (under its
+// domain's lock, on whichever core holds that), never shared with another
+// process; everything else in it is `Send` already.
+unsafe impl Send for ProcessState {}
 
 impl ProcessState {
     /// Its image, which it has while it isn't released.
@@ -435,7 +451,8 @@ impl Process {
     }
 
     /// Names its program in reports, for every process of it, e.g. `npm`
-    /// for `node .../npm-cli.js`. Default: `argv[0]`'s file name.
+    /// for `node .../npm-cli.js`. Default: `argv[0]`'s file name. Only in
+    /// setup: other cores read the name without a lock once it's done.
     pub fn named(&self, name: &'static str) -> &Self {
         self.program().name.set(name);
         self

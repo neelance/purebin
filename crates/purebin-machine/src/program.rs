@@ -36,9 +36,9 @@ pub struct Program {
     pub(crate) name: Cell<&'static str>,
 }
 
-// SAFETY: its state is used under the kernel lock (the guard catches two
-// uses at once), its counts are atomics, and its name is set while only
-// setup runs.
+// SAFETY: for its name, the one field that isn't `Sync` by itself: it's
+// set only while setup runs, before any other core does (its state is
+// `Guarded`, its counts atomics).
 unsafe impl Sync for Program {}
 
 /// Calls handled per syscall number, and how many of them were
