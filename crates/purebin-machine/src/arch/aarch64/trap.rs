@@ -5,9 +5,8 @@ use core::fmt;
 
 use crate::cores;
 use crate::process::{Addr, Label};
-use crate::simd::FpState;
 use crate::line::Line;
-use crate::{domain, exit, irq, klog, kstack, mmu, process, simd, syscall, thread};
+use crate::{domain, exit, irq, klog, kstack, mmu, process, syscall, thread};
 
 /// The signals a program's fault kills it with, as Linux's.
 const SIGILL: u32 = 4;
@@ -177,32 +176,12 @@ __purebin_trap_entry:
     str     x10, [sp, #248]
     str     x11, [sp, #256]
     str     x12, [sp, #264]
-.if {every_trap}
-    // fp_every_trap: the program's FP/SIMD registers too, in the core's
-    // area (simd.rs).
-    mov     x20, x0
-    mrs     x1, tpidr_el1
-    mov     x2, #{fp_size}
-    adrp    x0, {trap_fp}
-    add     x0, x0, :lo12:{trap_fp}
-    madd    x0, x1, x2, x0
-    bl      __purebin_fp_save
-    mov     x0, x20
-.endif
     mov     x1, sp
     bl      __purebin_trap
 
 // Expects sp to point at a TrapFrame; restores it and returns from the exception.
 .global __purebin_restore
 __purebin_restore:
-.if {every_trap}
-    mrs     x1, tpidr_el1
-    mov     x2, #{fp_size}
-    adrp    x0, {trap_fp}
-    add     x0, x0, :lo12:{trap_fp}
-    madd    x0, x1, x2, x0
-    bl      __purebin_fp_load
-.endif
     ldr     x10, [sp, #248]
     ldr     x11, [sp, #256]
     ldr     x12, [sp, #264]
@@ -227,10 +206,7 @@ __purebin_restore:
     ldp     x0, x1, [sp, #0]
     add     sp, sp, #272
     eret
-"#,
-    every_trap = const simd::EVERY_TRAP as u8,
-    trap_fp = sym simd::__purebin_trap_fp,
-    fp_size = const size_of::<FpState>(),
+"#
 );
 
 /// What a core starting with PSCI `CPU_ON` gets in x0 (`boot`): its

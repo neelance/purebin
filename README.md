@@ -184,8 +184,7 @@ bin/<file>.<arch>` (in `$(rustc --print sysroot)/lib/rustlib/<host>/bin/`).
   one (HVF on a Mac with Apple Silicon, KVM on arm64 Linux), else they
   emulate the CPU. `--emulate` asks for emulation (instruction tracing,
   a second check), `--accel` insists on the hypervisor;
-  `--release` builds with the release profile (the default is debug);
-  `--fp-save-always` is a diagnostic build (the `simd` module docs).
+  `--release` builds with the release profile (the default is debug).
 - `--arch=aarch64|x86_64` builds the kernel and its programs' binaries
   for that architecture; the default is the host's, and `test` without
   it covers only that one. x86_64 kernels run on QEMU's `microvm`,
@@ -432,7 +431,7 @@ consumer.
 
 - The kernel never touches FP/SIMD registers, and traps don't save them.
   Code that uses them runs inside `simd::with`, and `xtask test` rejects
-  any other; `--fp-save-always` is the diagnostic (`simd` module docs).
+  any other (`simd` module docs).
 - Never make a `virtio-drivers` transport just to look at a device:
   dropping one resets it (`virtio::devices`, `Slot::transport`).
 - A device's interrupt only makes the devices due a poll; the idle

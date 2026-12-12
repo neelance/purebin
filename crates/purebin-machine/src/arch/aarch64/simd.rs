@@ -8,13 +8,6 @@
 //! the functions allowed to have them (`FP_ALLOWED` in xtask). A
 //! dependency that picks a SIMD backend at run time is set to its software
 //! one in `.cargo/config.toml` (`sha2`'s).
-//!
-//! With the cargo feature `fp_every_trap` (`cargo xtask run --fp-save-always`),
-//! every trap saves and restores them instead and [`with`] does nothing: a
-//! diagnostic. If a crash goes away with it, kernel code clobbering a
-//! program's registers is the suspect.
-
-use crate::cores::{self, MAX_CORES};
 
 /// The layout the assembly below writes: q0..q31, then FPCR and FPSR.
 #[repr(C, align(16))]
@@ -32,14 +25,6 @@ impl FpState {
         fpsr: 0,
     };
 }
-
-/// True if every trap saves the program's FP/SIMD registers.
-pub const EVERY_TRAP: bool = cfg!(feature = "fp_every_trap");
-
-/// With `fp_every_trap`: the running program's registers, saved at trap
-/// entry and restored at return (`trap.rs`), one area per core.
-#[unsafe(no_mangle)]
-pub(crate) static mut __purebin_trap_fp: [FpState; MAX_CORES] = [FpState::ZERO; MAX_CORES];
 
 // While a trap is handled, the FP/SIMD registers still hold the program's
 // values. Thread switches and `with` save and restore them here.
@@ -109,9 +94,6 @@ unsafe extern "C" {
 /// `f` must not block or switch threads: it runs between a trap and the
 /// return to the program.
 pub fn with<R>(f: impl FnOnce() -> R) -> R {
-    if EVERY_TRAP {
-        return f(); // saved at trap entry already
-    }
     let mut saved = FpState::ZERO;
     // SAFETY: `saved` is an `FpState`, the area the assembly writes.
     unsafe { __purebin_fp_save(&mut saved) };
@@ -123,24 +105,12 @@ pub fn with<R>(f: impl FnOnce() -> R) -> R {
 
 /// The running program's FP/SIMD registers into `to` (thread switch).
 pub(crate) fn save_program(to: &mut FpState) {
-    if EVERY_TRAP {
-        // SAFETY: the calling core's area: its trap entry wrote the
-        // registers there, and nothing writes them while this reads.
-        *to = unsafe { (*core::ptr::addr_of!(__purebin_trap_fp))[cores::index()] };
-    } else {
-        // SAFETY: `to` is an `FpState`, the area the assembly writes.
-        unsafe { __purebin_fp_save(to) };
-    }
+    // SAFETY: `to` is an `FpState`, the area the assembly writes.
+    unsafe { __purebin_fp_save(to) };
 }
 
 /// `from` as the running program's FP/SIMD registers (thread switch).
 pub(crate) fn load_program(from: &FpState) {
-    if EVERY_TRAP {
-        // SAFETY: the calling core's area: its trap exit reads them from
-        // there, not while this writes.
-        unsafe { (*core::ptr::addr_of_mut!(__purebin_trap_fp))[cores::index()] = *from };
-    } else {
-        // SAFETY: `from` is an `FpState`, the area the assembly reads.
-        unsafe { __purebin_fp_load(from) };
-    }
+    // SAFETY: `from` is an `FpState`, the area the assembly reads.
+    unsafe { __purebin_fp_load(from) };
 }

@@ -163,7 +163,6 @@ fn main() -> ExitCode {
     let opts = Options {
         release: has("--release"),
         accel,
-        fp_save_always: has("--fp-save-always"),
         only: args
             .iter()
             .find_map(|a| a.strip_prefix("--only="))
@@ -176,7 +175,7 @@ fn main() -> ExitCode {
         ["trace", name] => run(name, true, &opts),
         ["test", names @ ..] => test(names, &opts),
         _ => {
-            let flags = "[--arch=aarch64|x86_64] [--release] [--accel|--emulate] [--fp-save-always]";
+            let flags = "[--arch=aarch64|x86_64] [--release] [--accel|--emulate]";
             eprintln!(
                 "usage: cargo xtask new <program> <source.rs>\n       \
                  cargo xtask run <program|path> [name=value...] {flags}\n       \
@@ -193,7 +192,7 @@ fn main() -> ExitCode {
 /// The flags that choose how to build and run a kernel, never what it does
 /// (the `purebin-machine` crate docs, "Code, not configuration"). All take
 /// `--arch=` too (`arch.rs`); `trace` also takes `--only=`.
-const FLAGS: [&str; 4] = ["--release", "--accel", "--emulate", "--fp-save-always"];
+const FLAGS: [&str; 3] = ["--release", "--accel", "--emulate"];
 
 /// The command line's choices: [`FLAGS`] and kernel arguments.
 struct Options {
@@ -202,10 +201,6 @@ struct Options {
     /// one, unless `--emulate`; always with `--accel`.
     /// The hypervisor QEMU uses (`-accel`), or none: emulation.
     accel: Option<&'static str>,
-    /// Build the kernel to save the programs' FP/SIMD registers on every
-    /// trap (`purebin_machine::simd`). A diagnostic: if a crash goes away
-    /// with it, kernel code clobbering them is the suspect.
-    fp_save_always: bool,
     /// `trace --only=a,b`: the syscalls whose trace lines are shown.
     only: Option<Vec<String>>,
     /// `name=value` arguments for the kernel (`purebin_machine::kernel_arg!`),
@@ -299,15 +294,8 @@ fn build(program: &Program, trace: bool, opts: &Options) -> Result<PathBuf, Stri
     if opts.release {
         cmd.arg("--release");
     }
-    let mut features = Vec::new();
     if trace {
-        features.push("purebin-machine/trace");
-    }
-    if opts.fp_save_always {
-        features.push("purebin-machine/fp_every_trap");
-    }
-    if !features.is_empty() {
-        cmd.args(["--features", &features.join(",")]);
+        cmd.args(["--features", "purebin-machine/trace"]);
     }
     let ok = cmd.status().map_err(|e| e.to_string())?.success();
     if !ok {

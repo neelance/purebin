@@ -19,7 +19,7 @@ use super::{PER_CORE, PerCore, cpuid, rdmsr, wrmsr};
 use crate::cores::{self, MAX_CORES};
 use crate::line::Line;
 use crate::process::{Addr, Label};
-use crate::{domain, exit, irq, klog, kstack, mmu, process, simd, syscall, thread};
+use crate::{domain, exit, irq, klog, kstack, mmu, process, syscall, thread};
 
 /// The signals a program's fault kills it with, as Linux's.
 const SIGTRAP: u32 = 5;
@@ -460,9 +460,6 @@ pub fn enter_user(frame: TrapFrame) -> ! {
         let top = kstack::stack_top(cores::index());
         let slot = (top - FRAME_SIZE) as *mut TrapFrame;
         slot.write(frame);
-        if simd::EVERY_TRAP {
-            simd::load_trap(); // the first thread's, as a trap's return would
-        }
         asm!("mov rsp, {}", "jmp __purebin_restore", in(reg) slot, options(noreturn));
     }
 }
@@ -485,13 +482,7 @@ extern "C" fn __purebin_trap(frame: &mut TrapFrame) {
     if (32..256).contains(&v) {
         irq::eoi();
     }
-    if simd::EVERY_TRAP {
-        simd::save_trap();
-    }
     program_trap(frame);
-    if simd::EVERY_TRAP {
-        simd::load_trap();
-    }
 }
 
 /// An interrupt taken while the kernel waited
