@@ -119,6 +119,27 @@ fn walk_rejects_a_zero_sized_node() {
 }
 
 #[test]
+fn walk_takes_a_long_chain_in_its_stride() {
+    // Each node the input of the next: deeper than a recursive walk's
+    // stack takes, and quadratic if each node moved past those under it.
+    // Each also takes the first: met again at every depth, it mustn't be
+    // looked for along the path.
+    let l = log();
+    let first = node("0", l, &[]);
+    let mut last = first;
+    for _ in 1..200_000 {
+        last = node("n", l, &[last, first]);
+    }
+    let start = std::time::Instant::now();
+    let mut list = List::new();
+    walk(&[last], &mut list);
+    assert!(start.elapsed().as_secs() < 1, "took {:?}", start.elapsed());
+    assert_eq!(list.len(), 200_000);
+    assert_eq!(address(list[0]), address(first));
+    assert_eq!(address(list[199_999]), address(last));
+}
+
+#[test]
 fn walk_lists_a_shared_input_once() {
     let l = log();
     let a = node("a", l, &[]);

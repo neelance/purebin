@@ -201,51 +201,57 @@ impl ExitCode for FirstFailure {
 }
 
 /// Where [`walk`] puts the nodes it finds, a slice of them, indexed by
-/// address: a walk asks whether it has listed every node it meets, and a
-/// map's runs are thousands. The scheduler walks before each step, so the
-/// index is a hash set kept between walks: no allocation once grown.
-/// The third field is the walk's path: the addresses of the nodes whose
-/// inputs it is visiting.
+/// address: a walk asks whether it has met every node it meets again, and
+/// a map's runs are thousands. The scheduler walks before each step, so
+/// the index (a hash set) and the walk's own stacks are kept between
+/// walks: no allocation once grown.
 #[derive(Default)]
-pub struct List(Vec<&'static dyn Node>, Addresses, Vec<usize>);
+pub struct List {
+    nodes: Vec<&'static dyn Node>,
+    /// The nodes met so far: listed, or on the path.
+    met: Met,
+    /// The walk's path: each node whose inputs it is visiting, where its
+    /// inputs start in `inputs`, and how many of them are visited.
+    path: Vec<(&'static dyn Node, usize, usize)>,
+    /// The inputs of the nodes on the path, each node's after the last's.
+    inputs: Vec<&'static dyn Node>,
+}
 
 impl List {
     pub const fn new() -> List {
-        List(Vec::new(), Addresses::new(), Vec::new())
+        List {
+            nodes: Vec::new(),
+            met: Met::new(),
+            path: Vec::new(),
+            inputs: Vec::new(),
+        }
     }
     fn clear(&mut self) {
-        self.0.clear();
-        self.1.clear();
-        self.2.clear();
-    }
-    /// Adds `node` at the end and returns its index.
-    fn push(&mut self, node: &'static dyn Node) -> usize {
-        self.0.push(node);
-        self.1.insert(address(node));
-        self.0.len() - 1
-    }
-    fn contains(&self, node: &'static dyn Node) -> bool {
-        self.1.contains(address(node))
+        self.nodes.clear();
+        self.met.clear();
+        self.path.clear();
+        self.inputs.clear();
     }
 }
 
-/// A set of nodes' addresses (never 0): open addressing, linear probing,
-/// at most half full.
+/// The nodes a walk met, by address (never 0), each with whether it's
+/// listed yet (else it's on the walk's path): open addressing, linear
+/// probing, at most half full.
 #[derive(Default)]
-struct Addresses {
-    slots: Vec<usize>,
+struct Met {
+    slots: Vec<(usize, bool)>,
     len: usize,
 }
 
-impl Addresses {
-    const fn new() -> Addresses {
-        Addresses {
+impl Met {
+    const fn new() -> Met {
+        Met {
             slots: Vec::new(),
             len: 0,
         }
     }
     fn clear(&mut self) {
-        self.slots.fill(0);
+        self.slots.fill((0, false));
         self.len = 0;
     }
     /// Where `a` is, or the empty slot where it goes. The table isn't
@@ -254,35 +260,46 @@ impl Addresses {
         let mask = self.slots.len() - 1;
         // Fibonacci hashing: addresses differ mostly in their middle bits.
         let mut i = (a.wrapping_mul(0x9e37_79b9_7f4a_7c15_u64 as usize) >> 16) & mask;
-        while self.slots[i] != 0 && self.slots[i] != a {
+        while self.slots[i].0 != 0 && self.slots[i].0 != a {
             i = (i + 1) & mask;
         }
         i
     }
-    fn contains(&self, a: usize) -> bool {
-        !self.slots.is_empty() && self.slots[self.slot(a)] == a
+    /// `Some(listed)` if `a` was met.
+    fn get(&self, a: usize) -> Option<bool> {
+        if self.slots.is_empty() {
+            return None;
+        }
+        let (at, listed) = self.slots[self.slot(a)];
+        (at == a).then_some(listed)
     }
+    /// Notes `a` as met, not listed yet.
     fn insert(&mut self, a: usize) {
         if (self.len + 1) * 2 > self.slots.len() {
             let size = (self.slots.len() * 2).max(64);
-            let old = core::mem::replace(&mut self.slots, alloc::vec![0; size]);
-            for a in old.into_iter().filter(|&a| a != 0) {
-                let i = self.slot(a);
-                self.slots[i] = a;
+            let old = core::mem::replace(&mut self.slots, alloc::vec![(0, false); size]);
+            for e in old.into_iter().filter(|e| e.0 != 0) {
+                let i = self.slot(e.0);
+                self.slots[i] = e;
             }
         }
         let i = self.slot(a);
-        if self.slots[i] == 0 {
-            self.slots[i] = a;
+        if self.slots[i].0 == 0 {
+            self.slots[i] = (a, false);
             self.len += 1;
         }
+    }
+    /// Notes `a`, met, as listed.
+    fn list(&mut self, a: usize) {
+        let i = self.slot(a);
+        self.slots[i].1 = true;
     }
 }
 
 impl Deref for List {
     type Target = [&'static dyn Node];
     fn deref(&self) -> &[&'static dyn Node] {
-        &self.0
+        &self.nodes
     }
 }
 
@@ -315,22 +332,48 @@ pub fn walk(goals: &[&'static dyn Node], list: &mut List) {
     }
 }
 
+/// Lists `node` after its inputs, depth first, unless it was met. Not
+/// recursive: a chain of runs can be thousands deep, and the kernel's
+/// stack is small. Each node is listed once its inputs are, so nothing
+/// moves.
 fn visit(node: &'static dyn Node, list: &mut List) {
-    if list.contains(node) {
-        if let Some(at) = list.2.iter().position(|&a| a == address(node)) {
-            panic!(
-                "graph: a cycle of {} nodes: a node is among its own inputs",
-                list.2.len() - at
-            );
+    let mut next = Some(node);
+    loop {
+        if let Some(node) = next.take() {
+            let a = address(node);
+            match list.met.get(a) {
+                Some(true) => {}
+                // Met, not listed: on the path, so among its own inputs.
+                Some(false) => {
+                    let at = list.path.iter().position(|&(n, ..)| address(n) == a);
+                    panic!(
+                        "graph: a cycle of {} nodes: a node is among its own inputs",
+                        list.path.len() - at.unwrap()
+                    );
+                }
+                None => {
+                    list.met.insert(a);
+                    let start = list.inputs.len();
+                    let inputs = &mut list.inputs;
+                    node.inputs(&mut |i| inputs.push(i));
+                    list.path.push((node, start, 0));
+                }
+            }
         }
-        return;
+        let Some(top) = list.path.last_mut() else {
+            return;
+        };
+        let (node, start, done) = *top;
+        if start + done < list.inputs.len() {
+            top.2 += 1;
+            next = Some(list.inputs[start + done]);
+        } else {
+            list.path.pop();
+            list.inputs.truncate(start);
+            list.met.list(address(node));
+            list.nodes.push(node);
+        }
     }
-    // Listed before its inputs, moved after them.
-    let at = list.push(node);
-    list.2.push(address(node));
-    node.inputs(&mut |i| visit(i, list));
-    list.2.pop();
-    list.0[at..].rotate_left(1);
 }
 
 /// True if every input of `node` is ready.
