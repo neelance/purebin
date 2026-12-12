@@ -107,8 +107,9 @@ enum How {
     Stored([u8; 32], Rc<dyn Load>),
     /// The tree at a path of one that comes later.
     At(Tree, Rc<[u8]>),
-    /// An overlay ([`Tree::overlay`]) one of whose layers comes later.
-    Overlay(Rc<[Tree]>),
+    /// An overlay ([`Tree::overlay`]) one of whose layers comes later: its
+    /// layers are its id's.
+    Overlay,
 }
 
 impl Later {
@@ -127,9 +128,6 @@ impl Later {
             || match (&self.how, &other.how) {
                 (How::Stored(a, _), How::Stored(b, _)) => a == b,
                 (How::At(a, p), How::At(b, q)) => p == q && a.is(b),
-                (How::Overlay(a), How::Overlay(b)) => {
-                    a.len() == b.len() && a.iter().zip(b.iter()).all(|(a, b)| a.is(b))
-                }
                 _ => false,
             }
     }
@@ -609,11 +607,11 @@ impl Tree {
                 t.here()?;
                 t.entry(p)
             }
-            How::Overlay(layers) => {
-                for l in layers.iter() {
+            How::Overlay => {
+                for l in self.layers() {
                     l.here()?;
                 }
-                merged_root(layers)
+                merged_root(self.layers())
             }
         };
         let _ = l.got.set(root);
@@ -641,7 +639,7 @@ impl Tree {
                 Some(How::Stored(_, load)) => load.hash_at(p)?,
                 _ => return self.here(),
             },
-            How::Overlay(..) => return self.here(),
+            How::Overlay => return self.here(),
         };
         let _ = l.hash.set(hash);
         Ok(())
@@ -662,11 +660,11 @@ impl Tree {
                 }
                 t.entry(p)
             }
-            How::Overlay(layers) => {
-                if !layers.iter().all(Tree::settle) {
+            How::Overlay => {
+                if !self.layers().iter().all(Tree::settle) {
                     return false;
                 }
-                merged_root(layers)
+                merged_root(self.layers())
             }
         };
         let _ = l.got.set(root);
@@ -681,6 +679,14 @@ impl Tree {
 
     fn pending(&self) -> bool {
         !self.settle()
+    }
+
+    /// Its layers if it's an overlay, bottom first; else none.
+    fn layers(&self) -> &[Tree] {
+        match &self.id {
+            Id::Overlay(o) => &o.layers,
+            _ => &[],
+        }
     }
 
     /// What it holds; nothing while its contents are to come.
@@ -703,7 +709,7 @@ impl Tree {
         let Some(l) = self
             .later
             .as_ref()
-            .filter(|l| matches!(l.how, How::At(..) | How::Overlay(..)))
+            .filter(|l| matches!(l.how, How::At(..) | How::Overlay))
         else {
             return self.hash();
         };
@@ -715,9 +721,9 @@ impl Tree {
                     h.update(&t.version());
                     h.update(p);
                 }
-                How::Overlay(layers) => {
+                How::Overlay => {
                     h.update(b"overlay\0");
-                    for l in layers.iter() {
+                    for l in self.layers() {
                         h.update(&l.version());
                     }
                 }
@@ -832,9 +838,7 @@ impl Tree {
         } else {
             root.unwrap_or_else(|| merged_root(&layers))
         };
-        let later = pending
-            .then(|| Later::new(How::Overlay(layers.clone())))
-            .flatten();
+        let later = pending.then(|| Later::new(How::Overlay)).flatten();
         Tree {
             root,
             id: Id::Overlay(Rc::new(Overlay {
@@ -904,39 +908,24 @@ impl Tree {
         if p.is_empty() {
             return self.clone();
         }
-        // An overlay goes by its layers from the top, as far as they're
-        // here.
-        if let Id::Overlay(o) = &self.id
-            && let Some(supply) = supplying(&o.layers, p)
-        {
-            return match supply {
-                Supply::Hidden => Tree::nothing(),
-                Supply::Nothing => o.layers[0].at_bytes(p),
-                Supply::Layers(found) if found.len() == 1 => o.layers[found[0].0].at_bytes(p),
-                Supply::Layers(found) => Tree::layered(
+        match &self.id {
+            // An overlay goes by its layers from the top, as far as they're
+            // here.
+            Id::Overlay(o) => match supplying(&o.layers, p) {
+                None => self.later_at(p),
+                Some(Supply::Hidden) => Tree::nothing(),
+                Some(Supply::Nothing) => o.layers[0].at_bytes(p),
+                Some(Supply::Layers(found)) if found.len() == 1 => o.layers[found[0].0].at_bytes(p),
+                Some(Supply::Layers(found)) => Tree::layered(
                     found
                         .iter()
                         .map(|(i, _)| o.layers[*i].at_bytes(p))
                         .collect(),
                     (!self.pending()).then(|| self.entry(p)),
                 ),
-            };
-        }
-        match &self.id {
-            // Its contents come later (or came), so does the tree at the
-            // path, an unnamed one (a named tree never comes later).
-            _ if self.later.is_some() => {
-                let (from, path) = match self.later.as_ref().map(|l| &l.how) {
-                    Some(How::At(t, q)) => (t.clone(), Rc::from([&q[..], b"/", p].concat())),
-                    _ => (self.clone(), Rc::from(p)),
-                };
-                Tree {
-                    root: None,
-                    id: Id::Merkle,
-                    later: Later::new(How::At(from, path)),
-                }
-            }
-            Id::Merkle | Id::Overlay(_) => Tree {
+            },
+            _ if self.later.is_some() => self.later_at(p),
+            Id::Merkle => Tree {
                 root: self.entry(p),
                 id: Id::Merkle,
                 later: None,
@@ -950,6 +939,20 @@ impl Tree {
                 ))),
                 later: None,
             },
+        }
+    }
+
+    /// The tree at `p` of it, whose contents come later (or came) since its
+    /// own do: an unnamed one (a named tree never comes later).
+    fn later_at(&self, p: &[u8]) -> Tree {
+        let (from, path) = match self.later.as_ref().map(|l| &l.how) {
+            Some(How::At(t, q)) => (t.clone(), Rc::from([&q[..], b"/", p].concat())),
+            _ => (self.clone(), Rc::from(p)),
+        };
+        Tree {
+            root: None,
+            id: Id::Merkle,
+            later: Later::new(How::At(from, path)),
         }
     }
 
@@ -1032,8 +1035,14 @@ impl Tree {
     }
 
     /// True if it is `other`: the same root and name, not merely equal
-    /// contents. Trees to come are the same if they come the same way.
+    /// contents. Trees to come are the same if they come the same way;
+    /// overlays if their layers are the same.
     pub fn is(&self, other: &Tree) -> bool {
+        if let (Id::Overlay(a), Id::Overlay(b)) = (&self.id, &other.id) {
+            return Rc::ptr_eq(a, b)
+                || (a.layers.len() == b.layers.len()
+                    && a.layers.iter().zip(b.layers.iter()).all(|(a, b)| a.is(b)));
+        }
         let same = match (&self.later, &other.later) {
             (Some(a), Some(b)) => a.same(b),
             (None, None) => match (&self.root, &other.root) {
