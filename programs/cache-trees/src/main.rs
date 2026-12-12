@@ -100,7 +100,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
         again.say();
         let code = purebin_run::wait(wrote).await;
         let out = wrote.outcome().map_or_else(Tree::empty, |(_, t)| t);
-        let same = again.tree.overlay(&out.at("/in")).hash() == expected;
+        let same = Tree::overlay(&[again.tree.clone(), out.at("/in")]).hash() == expected;
         println!(
             "a file written, overlaid on unwritten ones (exit {code}): the rest {}",
             if same { "kept as they were" } else { "changed" }

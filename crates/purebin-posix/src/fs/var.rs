@@ -541,10 +541,10 @@ impl Var for Overlaid {
             {
                 return out.clone();
             }
-            let mut layers = trees.iter();
-            let out = match layers.next() {
-                None => Tree::empty(),
-                Some(first) => layers.fold(first.clone(), |lower, upper| lower.overlay(upper)),
+            let out = if trees.is_empty() {
+                Tree::empty()
+            } else {
+                Tree::overlay(&trees)
             };
             *self.last.borrow_mut() = Some((trees, out.clone()));
             out

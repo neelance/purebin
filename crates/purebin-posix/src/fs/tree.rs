@@ -22,7 +22,7 @@
 //! Every tree has an [`identity`](Tree::identity), which says what it
 //! holds: its hash, or for a *named* tree ([`Tree::named`]) its name, and
 //! the name and the path for the tree at a path of it. An
-//! [`overlay`](Tree::overlay)'s is made of its two trees' identities, so
+//! [`overlay`](Tree::overlay)'s is made of its layers' identities, so
 //! it's the same whether the runs behind them executed or hit. A named
 //! tree's identities are known before its contents are here (a store
 //! path's tree, before it's fetched), and an empty named tree can stand
@@ -107,8 +107,8 @@ enum How {
     Stored([u8; 32], Rc<dyn Load>),
     /// The tree at a path of one that comes later.
     At(Tree, Rc<[u8]>),
-    /// An overlay of two trees, one of which comes later.
-    Overlay(Tree, Tree),
+    /// An overlay ([`Tree::overlay`]) one of whose layers comes later.
+    Overlay(Rc<[Tree]>),
 }
 
 impl Later {
@@ -127,7 +127,9 @@ impl Later {
             || match (&self.how, &other.how) {
                 (How::Stored(a, _), How::Stored(b, _)) => a == b,
                 (How::At(a, p), How::At(b, q)) => p == q && a.is(b),
-                (How::Overlay(a, b), How::Overlay(c, d)) => a.is(c) && b.is(d),
+                (How::Overlay(a), How::Overlay(b)) => {
+                    a.len() == b.len() && a.iter().zip(b.iter()).all(|(a, b)| a.is(b))
+                }
                 _ => false,
             }
     }
@@ -138,7 +140,7 @@ enum Id {
     /// Its hash.
     Merkle,
     Named(Rc<Named>),
-    /// The two trees an [`overlay`](Tree::overlay) put together.
+    /// The layers an [`overlay`](Tree::overlay) put together.
     Overlay(Rc<Overlay>),
 }
 
@@ -158,38 +160,9 @@ impl Named {
 }
 
 struct Overlay {
-    lower: Tree,
-    upper: Tree,
+    /// Bottom first; none is an overlay itself.
+    layers: Rc<[Tree]>,
     id: OnceCell<String>,
-}
-
-/// Takes apart the trees it was made of without recursing: a map's
-/// result is an overlay per run over the last, thousands deep, and
-/// dropping that one level per call would overflow the kernel's stack.
-impl Drop for Overlay {
-    fn drop(&mut self) {
-        let mut trees = Vec::from([
-            core::mem::replace(&mut self.lower, Tree::nothing()),
-            core::mem::replace(&mut self.upper, Tree::nothing()),
-        ]);
-        while let Some(mut t) = trees.pop() {
-            if let Id::Overlay(o) = core::mem::replace(&mut t.id, Id::Merkle)
-                && let Ok(mut o) = Rc::try_unwrap(o)
-            {
-                trees.push(core::mem::replace(&mut o.lower, Tree::nothing()));
-                trees.push(core::mem::replace(&mut o.upper, Tree::nothing()));
-            }
-            if let Some(l) = t.later.take()
-                && let Ok(l) = Rc::try_unwrap(l)
-            {
-                match l.how {
-                    How::Overlay(a, b) => trees.extend([a, b]),
-                    How::At(a, _) => trees.push(a),
-                    How::Stored(..) => {}
-                }
-            }
-        }
-    }
 }
 
 #[derive(Default)]
@@ -442,6 +415,108 @@ fn hash_entries(entries: &BTreeMap<Rc<[u8]>, Entry>) -> [u8; 32] {
     h.finish()
 }
 
+/// The root of `layers` (bottom first, all here) overlaid ([`merge`]).
+fn merged_root(layers: &[Tree]) -> Option<Entry> {
+    let roots: Vec<Entry> = layers.iter().filter_map(Tree::root).collect();
+    (!roots.is_empty()).then(|| merge(&roots))
+}
+
+/// `entries` (bottom first, at least one) overlaid: the topmost file or
+/// link wins, and hides what's below it; the directories above it are
+/// overlaid name by name. An entry only one of them has is shared. Goes
+/// as deep as the directories, however many entries there are.
+fn merge(entries: &[Entry]) -> Entry {
+    let start = entries
+        .iter()
+        .rposition(|e| !matches!(e, Entry::Dir(_)))
+        .map_or(0, |i| i + 1);
+    let dirs = &entries[start..];
+    match dirs {
+        [] => entries[entries.len() - 1].clone(),
+        [one] => one.clone(),
+        _ => {
+            let mut by_name: BTreeMap<Rc<[u8]>, Vec<Entry>> = BTreeMap::new();
+            for d in dirs {
+                let Entry::Dir(d) = d else { unreachable!() };
+                for (name, e) in d.entries().iter() {
+                    by_name.entry(name.clone()).or_default().push(e.clone());
+                }
+            }
+            let entries = by_name
+                .into_iter()
+                .map(|(name, es)| {
+                    let e = match &es[..] {
+                        [one] => one.clone(),
+                        _ => merge(&es),
+                    };
+                    (name, e)
+                })
+                .collect();
+            Entry::Dir(Rc::new(Dir {
+                entries,
+                ..Dir::default()
+            }))
+        }
+    }
+}
+
+/// Which layers of an overlay supply a path ([`supplying`]).
+enum Supply {
+    /// A layer has a file or a link above it, before any has something
+    /// at it.
+    Hidden,
+    /// No layer has anything there.
+    Nothing,
+    /// These layers (bottom first) and what each has there: one with a
+    /// file or a link, or those with directories.
+    Layers(Vec<(usize, Entry)>),
+}
+
+/// Which of `layers` (bottom first) supply `path`, looked at from the top:
+/// a layer with nothing there is skipped; one with a file or a link
+/// supplies it unless a directory above does, and hides the layers below,
+/// as one with a file or a link above the path does. `None` if a layer
+/// whose contents are still to come is reached first.
+fn supplying(layers: &[Tree], path: &[u8]) -> Option<Supply> {
+    let names = components(path);
+    let mut found: Vec<(usize, Entry)> = Vec::new();
+    let mut hidden = false;
+    'layers: for (i, t) in layers.iter().enumerate().rev() {
+        if t.pending() {
+            return None;
+        }
+        let mut cur = t.root();
+        for name in &names {
+            cur = match cur {
+                Some(Entry::Dir(d)) => d.get(name),
+                Some(_) => {
+                    hidden = true; // by a file or link above
+                    break 'layers;
+                }
+                None => continue 'layers,
+            };
+        }
+        match cur {
+            None => {}
+            Some(e @ Entry::Dir(_)) => found.push((i, e)),
+            Some(e) => {
+                if found.is_empty() {
+                    found.push((i, e));
+                }
+                break;
+            }
+        }
+    }
+    found.reverse();
+    Some(if !found.is_empty() {
+        Supply::Layers(found)
+    } else if hidden {
+        Supply::Hidden
+    } else {
+        Supply::Nothing
+    })
+}
+
 /// `path`'s components, normalized. Panics on a bad path: it's a
 /// harness's.
 fn components(path: &[u8]) -> Vec<Rc<[u8]>> {
@@ -534,10 +609,11 @@ impl Tree {
                 t.here()?;
                 t.entry(p)
             }
-            How::Overlay(lower, upper) => {
-                lower.here()?;
-                upper.here()?;
-                lower.overlay(upper).root()
+            How::Overlay(layers) => {
+                for l in layers.iter() {
+                    l.here()?;
+                }
+                merged_root(layers)
             }
         };
         let _ = l.got.set(root);
@@ -547,11 +623,13 @@ impl Tree {
     /// `Ok` if its [`identity`](Self::identity) is known, else asks for
     /// it, answering as [`here`](Self::here) does. The tree at a path of a
     /// stored one is identified by its store's record ([`Load::hash_at`]),
-    /// without its contents; an overlay once its two trees are.
+    /// without its contents; an overlay once its layers are.
     pub fn identified(&self) -> Result<(), Option<u64>> {
         if let Id::Overlay(o) = &self.id {
-            o.lower.identified()?;
-            return o.upper.identified();
+            for l in o.layers.iter() {
+                l.identified()?;
+            }
+            return Ok(());
         }
         let Some(l) = &self.later else { return Ok(()) };
         if l.hash.get().is_some() || self.settle() {
@@ -584,11 +662,11 @@ impl Tree {
                 }
                 t.entry(p)
             }
-            How::Overlay(lower, upper) => {
-                if !(lower.settle() && upper.settle()) {
+            How::Overlay(layers) => {
+                if !layers.iter().all(Tree::settle) {
                     return false;
                 }
-                lower.overlay(upper).root()
+                merged_root(layers)
             }
         };
         let _ = l.got.set(root);
@@ -637,10 +715,11 @@ impl Tree {
                     h.update(&t.version());
                     h.update(p);
                 }
-                How::Overlay(a, b) => {
+                How::Overlay(layers) => {
                     h.update(b"overlay\0");
-                    h.update(&a.version());
-                    h.update(&b.version());
+                    for l in layers.iter() {
+                        h.update(&l.version());
+                    }
                 }
                 How::Stored(..) => unreachable!(),
             }
@@ -688,8 +767,9 @@ impl Tree {
     }
 
     /// What it holds, as a value. A named tree's is `name:<name>`. An
-    /// overlay's is `overlay:<hex>`, a SHA-256 over its two trees'
-    /// identities. Neither needs contents. Any other tree's is
+    /// overlay's is `overlay:<hex>`, a SHA-256 over its layers' identities
+    /// in order, the same however they were grouped. Neither needs
+    /// contents. Any other tree's is
     /// `sha256:<hex>`, its [`hash`](Self::hash).
     pub fn identity(&self) -> String {
         match &self.id {
@@ -699,9 +779,12 @@ impl Tree {
                 o.id.get_or_init(|| {
                     let mut h = Sha256::new();
                     h.update(b"o\0");
-                    h.update(o.lower.identity().as_bytes());
-                    h.update(b"\0");
-                    h.update(o.upper.identity().as_bytes());
+                    for (i, l) in o.layers.iter().enumerate() {
+                        if i > 0 {
+                            h.update(b"\0");
+                        }
+                        h.update(l.identity().as_bytes());
+                    }
                     alloc::format!("overlay:{}", hash::hex(&h.finish()))
                 })
                 .clone()
@@ -709,30 +792,53 @@ impl Tree {
         }
     }
 
-    /// `root`, which [`overlay`](Self::overlay) made of `lower` and
-    /// `upper`, as their overlay. It's `lower` itself if `upper` is an
-    /// unnamed tree that is nothing, or an unnamed empty directory over a
-    /// directory.
-    fn overlaid(lower: Tree, upper: Tree, root: Option<Entry>) -> Tree {
-        let empty = |e: &Entry| {
-            !lower.pending()
-                && matches!(lower.root(), Some(Entry::Dir(_)))
-                && e.hash() == Tree::empty().hash()
-        };
-        if matches!(upper.id, Id::Merkle)
-            && !upper.pending()
-            && upper.root().as_ref().is_none_or(empty)
-        {
-            return lower;
+    /// The overlay of `layers` (bottom first, none an overlay), whose root
+    /// is `root` if known. Layers that add nothing go: an unnamed one that
+    /// is nothing, and an unnamed empty directory under another layer, or
+    /// right over a directory.
+    /// Shortcut: a layer whose contents are to come counts as a directory
+    /// (they're a run's output, or a stored tree), so which layers go
+    /// doesn't change when they come, nor does the identity. Of none left
+    /// it's nothing, of one that layer itself.
+    fn layered(layers: Vec<Tree>, root: Option<Option<Entry>>) -> Tree {
+        let something = |t: &Tree| t.pending() || t.root().is_some();
+        let dir = |t: &Tree| t.pending() || matches!(t.root(), Some(Entry::Dir(_)));
+        let mut kept: Vec<Tree> = Vec::new(); // top first
+        for (i, t) in layers.iter().enumerate().rev() {
+            if matches!(t.id, Id::Merkle) && !t.pending() {
+                match t.root() {
+                    None => continue,
+                    Some(e @ Entry::Dir(_)) if e.hash() == Tree::empty().hash() => {
+                        let below = layers[..i].iter().rev().find(|b| something(b));
+                        if !kept.is_empty() || below.is_some_and(dir) {
+                            continue;
+                        }
+                    }
+                    Some(_) => {}
+                }
+            }
+            kept.push(t.clone());
         }
-        let later = (lower.pending() || upper.pending())
-            .then(|| Later::new(How::Overlay(lower.clone(), upper.clone())))
+        kept.reverse();
+        match kept.len() {
+            0 => return Tree::nothing(),
+            1 => return kept.pop().expect("one layer"),
+            _ => {}
+        }
+        let layers: Rc<[Tree]> = kept.into();
+        let pending = layers.iter().any(Tree::pending);
+        let root = if pending {
+            None
+        } else {
+            root.unwrap_or_else(|| merged_root(&layers))
+        };
+        let later = pending
+            .then(|| Later::new(How::Overlay(layers.clone())))
             .flatten();
         Tree {
             root,
             id: Id::Overlay(Rc::new(Overlay {
-                lower,
-                upper,
+                layers,
                 id: OnceCell::new(),
             })),
             later,
@@ -745,63 +851,49 @@ impl Tree {
     ///
     /// Of a named tree, it's named by the name and the path
     /// (`<name>/<path>`), whether its contents are here or not. Of an
-    /// overlay, it's decided by the upper tree along the path. If the upper
-    /// tree has a file or a link above `path`, it's nothing. If it has
-    /// nothing there, it's the lower's tree at `path`, identity and all. If
-    /// it has a file or a link there, it's the upper's. If it has a
-    /// directory there, it's the overlay of both trees at `path`.
+    /// overlay, it's decided by its layers from the top ([`supplying`]):
+    /// nothing if one has a file or a link above `path` before any has
+    /// something at it; the one layer's tree at `path`, identity and all,
+    /// if one supplies it (a file, a link, the only directory), or the
+    /// bottom layer's if none has anything there; else the overlay of the
+    /// directories there.
     pub fn at(&self, path: &str) -> Tree {
         self.at_bytes(path.as_bytes())
     }
 
     /// The identity of the tree at `path` (bytes) if that tree is named:
     /// as `self.at_bytes(path)`'s, without making it. Through an overlay
-    /// that makes a tree per layer with the path, thousands for a map's
-    /// outputs; this goes down one layer at each, the one that supplies
-    /// the path, as read tracking asks at every lookup.
+    /// of thousands of layers (a map's outputs) it makes no tree per
+    /// layer, as read tracking asks at every lookup.
     pub(super) fn named_at(&self, path: &[u8]) -> Option<String> {
         let path = Path::parse(path).unwrap_or_else(|_| panic!("tree: path too long"));
         let p = path.as_bytes();
         match &self.id {
             Id::Named(n) if p.is_empty() => Some(alloc::format!("name:{}", n.name)),
             _ if p.is_empty() => None,
-            // As `at_bytes`: what comes later is unnamed.
-            _ if self.later.is_some()
-                && !matches!(&self.id, Id::Overlay(o) if !o.upper.pending()) =>
-            {
-                None
-            }
+            // What comes later is unnamed (as `at_bytes`).
+            Id::Overlay(o) => match supplying(&o.layers, p)? {
+                Supply::Hidden => None,
+                Supply::Nothing => o.layers[0].named_at(p),
+                Supply::Layers(found) => {
+                    // Unnamed empty directories go (`layered`).
+                    let mut named = found.iter().filter(|(i, e)| {
+                        !matches!(o.layers[*i].id, Id::Merkle) || e.hash() != Tree::empty().hash()
+                    });
+                    match (named.next(), named.next(), found.len()) {
+                        (_, _, 1) => o.layers[found[0].0].named_at(p),
+                        (Some((i, _)), None, _) => o.layers[*i].named_at(p),
+                        _ => None,
+                    }
+                }
+            },
+            _ if self.later.is_some() => None,
             Id::Merkle => None,
             Id::Named(n) => Some(alloc::format!(
                 "name:{}/{}",
                 n.name,
                 String::from_utf8_lossy(p)
             )),
-            Id::Overlay(o) => {
-                let mut cur = o.upper.root();
-                for name in components(p) {
-                    cur = match cur {
-                        Some(Entry::Dir(d)) => d.get(&name),
-                        Some(_) => return None, // hidden by a file or link above
-                        None => break,
-                    };
-                }
-                match cur {
-                    None => o.lower.named_at(p),
-                    // Both layers' directories, overlaid: unnamed, unless an
-                    // empty one over a directory is the lower one itself
-                    // (`Tree::overlaid`).
-                    Some(Entry::Dir(d))
-                        if matches!(o.upper.id, Id::Merkle)
-                            && Entry::Dir(d.clone()).hash() == Tree::empty().hash() =>
-                    {
-                        let at = self.at_bytes(p);
-                        at.name().is_some().then(|| at.identity())
-                    }
-                    Some(Entry::Dir(_)) => None,
-                    Some(_) => o.upper.named_at(p),
-                }
-            }
         }
     }
 
@@ -809,15 +901,31 @@ impl Tree {
     pub(super) fn at_bytes(&self, path: &[u8]) -> Tree {
         let path = Path::parse(path).unwrap_or_else(|_| panic!("tree: path too long"));
         let p = path.as_bytes();
+        if p.is_empty() {
+            return self.clone();
+        }
+        // An overlay goes by its layers from the top, as far as they're
+        // here.
+        if let Id::Overlay(o) = &self.id
+            && let Some(supply) = supplying(&o.layers, p)
+        {
+            return match supply {
+                Supply::Hidden => Tree::nothing(),
+                Supply::Nothing => o.layers[0].at_bytes(p),
+                Supply::Layers(found) if found.len() == 1 => o.layers[found[0].0].at_bytes(p),
+                Supply::Layers(found) => Tree::layered(
+                    found
+                        .iter()
+                        .map(|(i, _)| o.layers[*i].at_bytes(p))
+                        .collect(),
+                    (!self.pending()).then(|| self.entry(p)),
+                ),
+            };
+        }
         match &self.id {
-            _ if p.is_empty() => self.clone(),
             // Its contents come later (or came), so does the tree at the
-            // path, an unnamed one (a named tree never comes later). An
-            // overlay whose upper tree is here goes by the upper tree
-            // (below).
-            _ if self.later.is_some()
-                && !matches!(&self.id, Id::Overlay(o) if !o.upper.pending()) =>
-            {
+            // path, an unnamed one (a named tree never comes later).
+            _ if self.later.is_some() => {
                 let (from, path) = match self.later.as_ref().map(|l| &l.how) {
                     Some(How::At(t, q)) => (t.clone(), Rc::from([&q[..], b"/", p].concat())),
                     _ => (self.clone(), Rc::from(p)),
@@ -828,7 +936,7 @@ impl Tree {
                     later: Later::new(How::At(from, path)),
                 }
             }
-            Id::Merkle => Tree {
+            Id::Merkle | Id::Overlay(_) => Tree {
                 root: self.entry(p),
                 id: Id::Merkle,
                 later: None,
@@ -842,29 +950,6 @@ impl Tree {
                 ))),
                 later: None,
             },
-            Id::Overlay(o) => {
-                let mut cur = o.upper.root();
-                for name in components(p) {
-                    cur = match cur {
-                        Some(Entry::Dir(d)) => d.get(&name),
-                        Some(_) => return Tree::nothing(), // hidden by a file or link above
-                        None => break,
-                    };
-                }
-                match cur {
-                    None => o.lower.at_bytes(p),
-                    Some(Entry::Dir(_)) => Tree::overlaid(
-                        o.lower.at_bytes(p),
-                        o.upper.at_bytes(p),
-                        if self.later.is_some() {
-                            None
-                        } else {
-                            self.entry(p)
-                        },
-                    ),
-                    Some(_) => o.upper.at_bytes(p),
-                }
-            }
         }
     }
 
@@ -1116,36 +1201,26 @@ impl Tree {
         self.entry(path.as_bytes()).is_some()
     }
 
-    /// `upper` over this tree, path by path, with nothing fetched. Where
-    /// both have a directory, the two are overlaid; anything else in both
-    /// is `upper`'s, whole. The rest is shared. Its identity is made of the
-    /// two trees' ([`identity`](Self::identity)), but with an empty
-    /// directory or nothing as `upper` it's this tree itself.
-    pub fn overlay(&self, upper: &Tree) -> Tree {
-        if self.pending() || upper.pending() {
-            return Tree::overlaid(self.clone(), upper.clone(), None);
-        }
-        let (Some(Entry::Dir(lower)), Some(Entry::Dir(over))) = (&self.root(), &upper.root())
-        else {
-            let root = upper.root().or_else(|| self.root());
-            return Tree::overlaid(self.clone(), upper.clone(), root);
-        };
-        fn go(lower: &Dir, upper: &Dir) -> Rc<Dir> {
-            let mut entries = lower.entries().into_owned();
-            for (name, e) in upper.entries().iter() {
-                let over = match (entries.get(name), e) {
-                    (Some(Entry::Dir(a)), Entry::Dir(b)) => Entry::Dir(go(a, b)),
-                    _ => e.clone(),
-                };
-                entries.insert(name.clone(), over);
+    /// `layers` overlaid, each over the ones before it, path by path, with
+    /// nothing fetched. Of a path, the topmost layer with a file or a link
+    /// there or above it wins, and hides the layers below; the directories
+    /// above it there are overlaid. The rest is shared. A layer that is an
+    /// overlay counts as its layers, so overlays never nest. Its identity
+    /// is made of its layers' ([`identity`](Self::identity)); a layer that
+    /// adds nothing (an unnamed empty directory over a directory, or
+    /// nothing) goes, and of one layer left it's that layer itself.
+    pub fn overlay(layers: &[Tree]) -> Tree {
+        let mut flat = Vec::with_capacity(layers.len());
+        for t in layers {
+            match &t.id {
+                Id::Overlay(o) => flat.extend(o.layers.iter().cloned()),
+                _ => flat.push(t.clone()),
             }
-            Rc::new(Dir {
-                entries,
-                ..Dir::default()
-            })
         }
-        let root = Some(Entry::Dir(go(lower, over)));
-        Tree::overlaid(self.clone(), upper.clone(), root)
+        // The given trees' roots, an overlay's already merged: folding one
+        // layer at a time merges only what's new.
+        let root = (!layers.iter().any(Tree::pending)).then(|| merged_root(layers));
+        Tree::layered(flat, root)
     }
 
     /// The paths of its regular files (absolute, sorted). Unlike

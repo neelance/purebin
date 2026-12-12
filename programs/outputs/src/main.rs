@@ -64,7 +64,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
         let mut step = 0;
         loop {
             let status = purebin_run::wait(run).await;
-            let overlaid = input.tree().overlay(&run.output().tree());
+            let overlaid = Tree::overlay(&[input.tree(), run.output().tree()]);
             if step == 0 {
                 show(
                     &alloc::format!("its output (status {:?})", run.status()),

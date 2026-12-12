@@ -226,7 +226,11 @@ impl Map {
         }
         let result = if why.is_empty() {
             let trees: Vec<Tree> = layers.iter().map(|l| l.tree()).collect();
-            Ok(merge(&trees))
+            Ok(if trees.is_empty() {
+                Tree::empty()
+            } else {
+                Tree::overlay(&trees)
+            })
         } else {
             Err(why.join("; "))
         };
@@ -264,23 +268,6 @@ fn parts(node: &'static dyn Node, parts_: &mut Vec<&'static dyn Node>) {
         }
     } else {
         node.inputs(&mut |i| parts(i, parts_));
-    }
-}
-
-/// The layers' trees in one tree, each overlaid on the ones before
-/// ([`Tree::overlay`]). Their files are shared, not fetched. Merged in
-/// halves, each half's over the one before: overlaying is associative, so
-/// the files are the same as one after the other, but the overlays nest
-/// only log₂ n deep. Looking into an overlay by path goes through each one
-/// below it, and a chain of a thousand layers overflows the kernel's stack.
-fn merge(outputs: &[Tree]) -> Tree {
-    match outputs {
-        [] => Tree::empty(),
-        [one] => Tree::empty().overlay(one),
-        _ => {
-            let (lower, upper) = outputs.split_at(outputs.len() / 2);
-            merge(lower).overlay(&merge(upper))
-        }
     }
 }
 

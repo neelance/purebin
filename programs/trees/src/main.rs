@@ -59,7 +59,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
         .file("/src/a.txt", b"ALPHA\n")
         .file("/src/c.txt", b"gamma\n")
         .file("/doc", b"a file now\n");
-    let o = t2.overlay(&upper);
+    let o = Tree::overlay(&[t2.clone(), upper.clone()]);
     println!(
         "t2 overlaid: {:?}, /src/a.txt the upper's: {}, /doc a file: {}",
         o.files(),
@@ -68,7 +68,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     );
     println!(
         "overlaid with nothing, hashes as t2: {}",
-        t2.overlay(&Tree::empty()).hash() == t2.hash()
+        Tree::overlay(&[t2.clone(), Tree::empty()]).hash() == t2.hash()
     );
     // The tree at a path, whatever is there; identities.
     let (dir, file, none) = (t2.at("/src"), t2.at("/src/b.txt"), t2.at("/src/x"));
@@ -96,19 +96,19 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     println!(
         "overlay: {}, over an empty directory itself: {}",
         o.identity().starts_with("overlay:"),
-        id(t2.overlay(&Tree::empty())) == id(t2.clone())
+        id(Tree::overlay(&[t2.clone(), Tree::empty()])) == id(t2.clone())
     );
     println!(
         "at /doc the upper's: {}, at /link the lower's: {}, at /src both overlaid: {}, at /doc/readme hidden: {}",
         id(o.at("/doc")) == id(upper.at("/doc")),
         id(o.at("/link")) == id(t2.at("/link")),
-        id(o.at("/src")) == id(t2.at("/src").overlay(&upper.at("/src"))),
+        id(o.at("/src")) == id(Tree::overlay(&[t2.at("/src"), upper.at("/src")])),
         o.at("/doc/readme").get("").is_none()
     );
     let store = Tree::empty().named("store/abc-x");
     println!(
         "over a named tree, where the upper has nothing: {}",
-        id(store.overlay(&upper).at("/bin/x"))
+        id(Tree::overlay(&[store.clone(), upper.clone()]).at("/bin/x"))
     );
 
     // A tree whose contents come later, as an action cache's do. The tree
@@ -116,7 +116,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     // values until then; once here, they are what they'd have been.
     let late = Rc::new(Late(Cell::new(false), t2.clone()));
     let t = Tree::stored(t2.hash(), late.clone());
-    let (src, over) = (t.at("/src"), t.overlay(&upper));
+    let (src, over) = (t.at("/src"), Tree::overlay(&[t.clone(), upper.clone()]));
     println!(
         "to come: /src nothing yet {}, the same value again {}, still to come: {}",
         src.get("").is_none(),
@@ -131,6 +131,63 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
         over.hash() == o.hash(),
         over.identity() == o.identity()
     );
+
+    // Several layers at once. A file in the middle layer hides the bottom
+    // one's directory; the top one's directory there hides that file.
+    let bottom = Tree::empty().file("/a/x", b"x\n").file("/keep", b"k\n");
+    let middle = Tree::empty().file("/a", b"a file\n");
+    let top = Tree::empty().file("/a/y", b"y\n");
+    let three = Tree::overlay(&[bottom.clone(), middle.clone(), top.clone()]);
+    println!(
+        "three layers: {:?}; grouped either way, the same identity: {}",
+        three.files(),
+        [
+            Tree::overlay(&[
+                bottom.clone(),
+                Tree::overlay(&[middle.clone(), top.clone()])
+            ]),
+            Tree::overlay(&[
+                Tree::overlay(&[bottom.clone(), middle.clone()]),
+                top.clone()
+            ]),
+        ]
+        .iter()
+        .all(|t| t.identity() == three.identity())
+    );
+
+    // A middle layer to come: a path the top layer supplies is here; one
+    // it doesn't comes later, then is what it'd have been.
+    let late_mid = Rc::new(Late(Cell::new(false), middle.clone()));
+    let mid = Tree::stored(middle.hash(), late_mid.clone());
+    let waiting = Tree::overlay(&[bottom.clone(), mid, top.clone()]);
+    let (y, keep) = (waiting.at("/a/y"), waiting.at("/keep"));
+    println!(
+        "middle to come: /a/y here {}, /keep to come {}",
+        y.read("").as_deref() == Some(&b"y\n"[..]),
+        keep.here().is_err()
+    );
+    late_mid.0.set(true);
+    println!(
+        "middle here: {}, /keep the bottom's {}, the whole as three's {}",
+        waiting.here().is_ok() && keep.here().is_ok(),
+        keep.read("").as_deref() == Some(&b"k\n"[..]),
+        waiting.hash() == three.hash()
+    );
+
+    // Two thousand layers, folded one at a time as a chain of runs does:
+    // a flat overlay, looked into and dropped without going deep (nested,
+    // they overflowed the kernel's stack).
+    let mut deep = bottom.clone();
+    for i in 0..2000u32 {
+        let layer = Tree::empty().file("/x", if i % 2 == 0 { b"even\n" } else { b"odd\n" });
+        deep = Tree::overlay(&[deep, layer]);
+    }
+    println!(
+        "2000 layers: /keep the bottom's {}, /x the last's {}",
+        deep.at("/keep").read("").as_deref() == Some(&b"k\n"[..]),
+        deep.at("/x").read("").as_deref() == Some(&b"odd\n"[..])
+    );
+    drop(deep);
 
     // `user/show.rs`: prints files of /data, then /src/a.txt twice.
     let p = k.process(purebin_machine::include_aligned!("../bin/show"), &["show"]);
