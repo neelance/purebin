@@ -117,10 +117,12 @@ unsafe extern "C" fn main(argc: c_int, argv: *const *const c_char) -> c_int {
                 return 0; // no DIT to keep
             }
             signal(SIGUSR1, nothing);
-            asm!("msr dit, #1");
+            // DIT by its encoding: the assembler knows the name only with
+            // the feature enabled.
+            asm!("msr s3_3_c4_c2_5, {}", in(reg) 1u64 << 24);
             kill(0, SIGUSR1);
             let dit: u64;
-            asm!("mrs {}, dit", out(reg) dit);
+            asm!("mrs {}, s3_3_c4_c2_5", out(reg) dit);
             return if dit & (1 << 24) != 0 { 0 } else { 1 };
         }
         if is(arg, c"sp0") {
