@@ -84,10 +84,11 @@ pub(crate) struct PerCore {
     /// That thread ended while it ran (its process's end, on any core):
     /// set under its domain's lock, cleared when the core takes another.
     pub(crate) gone: AtomicBool,
-    /// The index of the process whose code it runs or ran last
-    /// (`process::switch_process`).
+    /// The index of the process whose code it runs
+    /// (`process::switch_process`); [`NONE`] while it runs none (parked).
     pub(crate) process: AtomicUsize,
-    /// Its address space (`mmu::switch_space`).
+    /// Its address space (`mmu::switch_space`); [`NONE`] while it has the
+    /// kernel's table alone loaded (`mmu::park`).
     pub(crate) space: AtomicUsize,
     /// The root table it has loaded; other cores look (`mmu`'s
     /// `loaded_elsewhere`).
@@ -101,14 +102,18 @@ pub(crate) struct PerCore {
     pub(crate) scratch_busy: AtomicBool,
 }
 
+/// No process, no address space: a core's `process` and `space` while it
+/// runs none.
+pub(crate) const NONE: usize = usize::MAX;
+
 static PER_CORE: [PerCore; MAX_CORES] = [const {
     PerCore {
         entered: AtomicU32::new(0),
         domain: AtomicU32::new(0),
         tid: AtomicU64::new(0),
         gone: AtomicBool::new(false),
-        process: AtomicUsize::new(0),
-        space: AtomicUsize::new(0),
+        process: AtomicUsize::new(NONE),
+        space: AtomicUsize::new(NONE),
         root: AtomicUsize::new(0),
         timer_kept: AtomicBool::new(false),
         after_fn: AtomicUsize::new(0),

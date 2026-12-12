@@ -1196,7 +1196,7 @@ fn switch_if_needed(frame: &mut TrapFrame) -> bool {
     // would wait for this core's next switch (`mmu::free_space`), and its
     // pages count as used meanwhile, after the kernel was idle.
     if ended {
-        mmu::park();
+        process::park();
     }
     // Another core may take the thread once it lets go of its lock.
     domain::leave();
@@ -1378,7 +1378,7 @@ fn wait(until: u64) {
     } else {
         until
     };
-    mmu::park();
+    process::park();
     let seen = cores::work();
     // A thread offered before `seen` was read wakes nothing: it is looked
     // for instead. One made runnable while this core looked elsewhere (the

@@ -663,9 +663,12 @@ fn with_lazy<R>(idx: usize, f: impl FnOnce(&mut LazyRegions) -> R) -> R {
     f(unsafe { &mut *SPACES[idx].lazy.get() })
 }
 
-/// The calling core's current address space.
+/// The calling core's current address space. Only while it has one: a
+/// parked core's user pages are nobody's.
 fn current_space() -> usize {
-    cores::mine().space.load(Ordering::Relaxed)
+    let space = cores::mine().space.load(Ordering::Relaxed);
+    assert!(space != cores::NONE, "user memory used by a core in no address space");
+    space
 }
 
 /// True if another core has address space `idx` loaded: a thread of it
@@ -714,6 +717,7 @@ fn invalidate_all(everywhere: bool) {
 /// The calling core loads the kernel's table alone, while it has nothing
 /// to run, so other cores may run what it ran.
 pub fn park() {
+    cores::mine().space.store(cores::NONE, Ordering::Relaxed);
     let template = TEMPLATE.load(Ordering::Relaxed);
     if loaded_root() != template {
         switch_to_table(template);
@@ -865,6 +869,7 @@ pub fn free_space(idx: usize) {
         return;
     }
     if loaded_root() == root {
+        cores::mine().space.store(cores::NONE, Ordering::Relaxed);
         switch_with(TEMPLATE.load(Ordering::Relaxed), &mem);
     }
     release_space(idx);
@@ -984,10 +989,13 @@ pub fn switch_space(idx: usize) {
 /// same checks as the kernel's own writes: demand-zero pages are mapped,
 /// shared ones copied. False if `va` isn't mapped there.
 pub fn write_user_u32(space: usize, va: usize, value: u32) -> bool {
-    let previous = current_space();
+    let previous = cores::mine().space.load(Ordering::Relaxed);
     switch_space(space);
     let ok = put_user_u32(UserAddr::new(va as u64), value);
-    switch_space(previous);
+    match previous {
+        cores::NONE => park(),
+        p => switch_space(p),
+    }
     ok
 }
 
@@ -1116,6 +1124,15 @@ fn is_user_va(va: usize) -> bool {
     va < VA_LIMIT && !KERNEL_REGION.contains(&va) && !DEVICE_REGION.contains(&va)
 }
 
+/// Asserts the calling core has an address space loaded, not the
+/// kernel's table, which every new space copies.
+fn in_a_space() {
+    assert!(
+        loaded_root() != TEMPLATE.load(Ordering::Relaxed),
+        "user pages mapped with the kernel's table loaded"
+    );
+}
+
 /// Maps a zeroed page at user address `va` (rounded down to a page) with
 /// read/write/execute access for the program. Does nothing if already mapped.
 ///
@@ -1126,6 +1143,7 @@ pub fn map_user_page(va: usize) {
         is_user_va(va),
         "cannot map user page at {va:#x}: reserved for the kernel or out of range"
     );
+    in_a_space();
     let entry = &mut table(l3_table_made(va))[index(va, 3)];
     if !desc::is_valid(*entry) {
         *entry = alloc_frame() as u64 | USER_PAGE;
@@ -1148,6 +1166,7 @@ pub fn map_user_shared(va: usize, pa: usize) {
         holders(pa) > 0,
         "a shared mapping of a frame nobody holds ({pa:#x})"
     );
+    in_a_space();
     hold_frame(pa);
     set_pte(va, desc::read_only(pa as u64 | USER_PAGE) | SHARED);
     SHARED_PAGES.fetch_add(1, Ordering::Relaxed);

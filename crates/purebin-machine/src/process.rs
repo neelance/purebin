@@ -530,15 +530,17 @@ impl Process {
             // files change (not on a backoff: the same file fails again).
             Err(why) => self.launch_failed(why, false),
         }
-        // Back to the caller's address space, if it was another process.
-        if let Some(c) = caller.filter(|&c| {
-            c != index
-                && get().processes.get(c).is_some_and(|p| {
-                    p.try_state()
-                        .is_some_and(|s| s.life == Life::Running && !s.released)
-                })
+        // Back to the caller's address space, if it was another process;
+        // else none (the idle duty's core, a process gone meanwhile).
+        match caller.filter(|&c| {
+            get().processes.get(c).is_some_and(|p| {
+                p.try_state()
+                    .is_some_and(|s| s.life == Life::Running && !s.released)
+            })
         }) {
-            switch_process(c);
+            Some(c) if c == index => {}
+            Some(c) => switch_process(c),
+            None => park(),
         }
     }
 
@@ -801,6 +803,13 @@ pub(crate) fn programs() -> impl Iterator<Item = &'static Program> {
 /// True if the kernel has more than one process: reports then name them.
 pub(crate) fn several_processes() -> bool {
     get().processes.len() > 1
+}
+
+/// Leaves the current process: the core runs none and loads the kernel's
+/// table alone ([`mmu::park`]), so [`try_current_process`] is `None`.
+pub(crate) fn park() {
+    cores::mine().process.store(cores::NONE, Relaxed);
+    mmu::park();
 }
 
 /// Switches to process `index`: its address space, and what
