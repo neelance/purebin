@@ -1,10 +1,11 @@
 //! Starts a child with posix_spawn (vfork + exec), its stdout a pipe;
 //! reads what it wrote, waits for it. Then an exec the harness refuses,
 //! and fork: the child changes its copy of memory, talks with the parent
-//! over a socketpair, then execs; the parent waits with waitid. Last, a
-//! SIGCHLD handler that writes to a pipe (as libuv's does): a forked child
-//! killed, the parent's read of that pipe answered by the handler. And a
-//! forked child that crashes: killed by SIGSEGV, the parent goes on.
+//! over a socketpair, then execs; the parent waits with waitid. An orphan,
+//! which a later child must not take for its own. Last, a SIGCHLD handler
+//! that writes to a pipe (as libuv's does): a forked child killed, the
+//! parent's read of that pipe answered by the handler. And a forked child
+//! that crashes: killed by SIGSEGV, the parent goes on.
 
 #![no_std]
 #![no_main]
@@ -108,6 +109,7 @@ const SIGCHLD: c_int = 17;
 const SA_RESTART: c_int = 0x10000000;
 const P_ALL: c_int = 0;
 const P_PID: c_int = 1;
+const WNOHANG: c_int = 1;
 const WEXITED: c_int = 4;
 const WNOWAIT: c_int = 0x1000000;
 const CLD_EXITED: c_int = 1;
@@ -313,6 +315,39 @@ unsafe extern "C" fn main() -> c_int {
             c"fork: my copy is still %d\n".as_ptr(),
             read_volatile(&raw const SHARED),
         );
+
+        // An orphan: a child forks a grandchild and exits unreaped. Once
+        // reaped, the child's process may be reused by the next fork,
+        // which must not see the grandchild as its own.
+        let mut hold: [c_int; 2] = [0; 2];
+        if pipe2(hold.as_mut_ptr(), 0) != 0 {
+            perror(c"pipe2".as_ptr());
+            return 1;
+        }
+        pid = fork();
+        if pid == 0 {
+            if fork() == 0 {
+                // Waits until the parent closes its end, then ends unreaped.
+                close(hold[1]);
+                let mut c: c_char = 0;
+                read(hold[0], &mut c, 1);
+                _exit(0);
+            }
+            _exit(0);
+        }
+        waitpid(pid, &mut st, 0);
+        pid = fork();
+        if pid == 0 {
+            let r = waitpid(-1, &mut st, WNOHANG);
+            _exit(if r < 0 && errno() == ECHILD { 0 } else { 1 });
+        }
+        waitpid(pid, &mut st, 0);
+        printf(
+            c"a later child sees an orphan as its own: %s\n".as_ptr(),
+            if wexitstatus(st) == 0 { c"no".as_ptr() } else { c"yes".as_ptr() },
+        );
+        close(hold[0]);
+        close(hold[1]);
 
         if pipe2((&raw mut SIGPIPE).cast(), O_CLOEXEC) != 0 {
             perror(c"pipe2".as_ptr());

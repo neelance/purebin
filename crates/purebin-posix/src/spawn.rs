@@ -78,10 +78,11 @@
 //! else nothing. `kill` ends a child.
 //!
 //! Shortcuts: a child's exit signal is always `SIGCHLD`. `kill` takes no
-//! other process. `wait4`'s rusage is zeroed. Children whose parent exited
-//! stay unreaped. Process groups and sessions are stubs (`setpgid` and
-//! `setsid` do nothing). There are no credentials, setuid, per-process
-//! rlimits, `/proc/<pid>` or `ptrace`.
+//! other process. `wait4`'s rusage is zeroed. A child whose parent exited
+//! is reaped when it ends (as by Linux's init), and its `getppid` is 1.
+//! Process groups and sessions are stubs (`setpgid` and `setsid` do
+//! nothing). There are no credentials, setuid, per-process rlimits,
+//! `/proc/<pid>` or `ptrace`.
 
 use alloc::boxed::Box;
 use alloc::rc::Rc;
@@ -187,11 +188,30 @@ struct Kind {
 
 struct Proc {
     process: &'static Process,
-    parent: Option<&'static Process>,
+    parent: Parent,
     /// Shared with its parent.
     files: &'static Files,
     /// A `vfork` child that hasn't exec'd or exited: its parent waits.
     vfork: bool,
+}
+
+/// Who waits for a process, and who releases it.
+#[derive(Clone, Copy)]
+enum Parent {
+    /// A first process, or a tool's: whoever made it releases it.
+    None,
+    /// A child: this process reaps it. Never one that exited: its
+    /// children become [`Orphan`](Parent::Orphan)s then, as its process
+    /// may be reused.
+    Of(&'static Process),
+    /// A child whose parent exited: released once it ends.
+    Orphan,
+}
+
+impl Parent {
+    fn is(self, p: &Process) -> bool {
+        matches!(self, Parent::Of(q) if ptr::eq(q, p))
+    }
 }
 
 /// The programs, and the processes, of processes that start others.
@@ -243,7 +263,7 @@ impl Processes {
         });
         self.procs.borrow_mut().push(Proc {
             process: p,
-            parent: None,
+            parent: Parent::None,
             files,
             vfork: false,
         });
@@ -448,7 +468,7 @@ pub mod handlers {
             if flags & CLONE_PARENT_SETTID != 0 && !parent_tid.is_null() {
                 parent_tid.write(ctx, pid as u32)?;
             }
-            this.procs.borrow_mut().push(Proc { process: child, parent: Some(parent), files, vfork });
+            this.procs.borrow_mut().push(Proc { process: child, parent: Parent::Of(parent), files, vfork });
             if vfork {
                 ctx.block(vfork_key(child), None, OnWake::Return(pid));
             }
@@ -517,7 +537,7 @@ pub mod handlers {
                     // A tool's process, found through its image's table
                     // until now: the new image's isn't one of those.
                     None => {
-                        procs.push(Proc { process: me, parent: None, files, vfork: false });
+                        procs.push(Proc { process: me, parent: Parent::None, files, vfork: false });
                         false
                     }
                 }
@@ -629,7 +649,7 @@ pub mod handlers {
                 return Err(Errno::EINVAL);
             }
             let me = ctx.caller();
-            let child = this.procs.borrow().iter().find(|q| q.parent.is_some_and(|p| ptr::eq(p, me)) && q.process.pid() == pid as u64).map(|q| q.process);
+            let child = this.procs.borrow().iter().find(|q| q.parent.is(me) && q.process.pid() == pid as u64).map(|q| q.process);
             let Some(child) = child.filter(|c| c.is_running()) else { return Err(Errno::ESRCH) };
             if sig != 0 {
                 child.kill(sig);
@@ -639,10 +659,15 @@ pub mod handlers {
     }
 
     handler! {
-        /// `getppid()`: the parent's pid; 0 for a program started at boot.
+        /// `getppid()`: the parent's pid; 0 for a program started at boot,
+        /// 1 once the parent exited (Linux's init, which adopts orphans).
         pub fn getppid(this: &Processes, ctx) -> SysResult {
             let me = ctx.caller();
-            Ok(this.procs.borrow().iter().find(|q| ptr::eq(q.process, me)).and_then(|q| q.parent).map_or(0, |p| p.pid()))
+            Ok(match this.procs.borrow().iter().find(|q| ptr::eq(q.process, me)).map(|q| q.parent) {
+                Some(Parent::Of(p)) => p.pid(),
+                Some(Parent::Orphan) => 1,
+                Some(Parent::None) | None => 0,
+            })
         }
     }
 }
@@ -659,7 +684,7 @@ impl Processes {
         let mine: Vec<&Proc> = procs
             .iter()
             .filter(|q| {
-                q.parent.is_some_and(|p| ptr::eq(p, me))
+                q.parent.is(me)
                     && pid.is_none_or(|pid| q.process.pid() == pid)
             })
             .collect();
@@ -682,16 +707,30 @@ impl Processes {
 
 impl Subsystem for Processes {
     /// A child exited: its parent's `wait4` goes on, and, if it hadn't
-    /// exec'd, its parent's `vfork`.
+    /// exec'd, its parent's `vfork`. Its own children become orphans,
+    /// released once they end: its process may be reused, and must not
+    /// find them as its own.
     fn process_exited(&self, process: &'static Process) {
         let (parent, vfork) = {
             let mut procs = self.procs.borrow_mut();
+            for q in procs.iter_mut().filter(|q| q.parent.is(process)) {
+                q.parent = Parent::Orphan;
+            }
+            // An orphan that ended already, or this one if it is one.
+            procs.retain(|q| {
+                let gone = matches!(q.parent, Parent::Orphan) && q.process.ended().is_some();
+                if gone {
+                    // From its own exit's hooks too, which still use it.
+                    q.process.release_when_idle();
+                }
+                !gone
+            });
             let Some(i) = procs.iter().position(|q| ptr::eq(q.process, process)) else {
                 return;
             };
             let q = &mut procs[i];
             let ended = (q.parent, mem::take(&mut q.vfork));
-            if q.parent.is_none() {
+            if matches!(q.parent, Parent::None) {
                 // Nobody waits for it, and its process may be reused.
                 procs.remove(i);
             }
@@ -700,7 +739,7 @@ impl Subsystem for Processes {
         if vfork {
             purebin_machine::thread::wake(vfork_key(process), 1);
         }
-        if let Some(parent) = parent {
+        if let Parent::Of(parent) = parent {
             purebin_machine::thread::wake(wait_key(parent), usize::MAX);
             parent.raise(SIGCHLD as u32);
         }

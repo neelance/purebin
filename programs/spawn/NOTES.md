@@ -18,6 +18,12 @@ pair from `purebin_net`, in no `Net`); its end closes at the exec
 (`SOCK_CLOEXEC`), so the parent reads to end of file. The parent waits
 with `waitid`: once with `WNOWAIT` (the child stays), then reaping it.
 
+An orphan: a forked child forks a grandchild and exits; the parent reaps
+it, so its process is reused by the next fork. That child's `waitpid(-1,
+WNOHANG)` must fail with `ECHILD`: the grandchild became an orphan when its
+parent exited, not a child of whatever process comes next at that address.
+It ends once the parent closes a pipe it reads, and is released then.
+
 Last, a `SIGCHLD` handler (musl's `sigaction`, kept by
 `signal::rt_sigaction`) that writes to a pipe, as libuv's does: the parent
 forks a child, kills it (`SIGKILL`) and reads the pipe; the child's end
