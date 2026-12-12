@@ -60,15 +60,6 @@ impl Timeline {
         }))
     }
 
-    pub fn len(&self) -> usize {
-        self.versions.len()
-    }
-
-    /// Never true: [`new`](Timeline::new) takes at least one version.
-    pub fn is_empty(&self) -> bool {
-        self.versions.is_empty()
-    }
-
     /// The version it holds: 0 for the first.
     pub fn at(&self) -> usize {
         self.at.get()

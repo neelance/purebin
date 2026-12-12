@@ -29,7 +29,7 @@ use purebin_net::Net;
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{Files, Tree, TreeBuilder, Var};
 use purebin_posix::{fd, mem, process};
-use purebin_run::{Run, Tool, graph};
+use purebin_run::{Tool, graph};
 
 purebin_machine::entry!(setup);
 
@@ -88,12 +88,6 @@ fn setup(k: &mut Kernel) {
     let writer = Tool::new(k, "/in/bin/sum", &["/in"], c_syscalls);
     let wrote = writer.run(&["/in/pkg-03/lib/new.txt"], &[again.into()]);
     let expected = again.tree.file("/pkg-03/lib/new.txt", b"written\n").hash();
-    let kept: &'static Kept = Box::leak(Box::new(Kept {
-        run: wrote,
-        input: again.tree.clone(),
-        expected,
-        status: RefCell::new(None),
-    }));
     let codes: Vec<&'static dyn ExitCode> =
         read.iter().map(|r| *r as &'static dyn ExitCode).collect();
     // The two trees are read back together, and each says what it found
@@ -104,7 +98,13 @@ fn setup(k: &mut Kernel) {
         read.iter().for_each(|r| r.say());
         purebin_run::wait(again).await;
         again.say();
-        purebin_run::wait(kept).await;
+        let code = purebin_run::wait(wrote).await;
+        let out = wrote.outcome().map_or_else(Tree::empty, |(_, t)| t);
+        let same = again.tree.overlay(&out.at("/in")).hash() == expected;
+        println!(
+            "a file written, overlaid on unwritten ones (exit {code}): the rest {}",
+            if same { "kept as they were" } else { "changed" }
+        );
         purebin_run::wait(sum).await
     }));
 }
@@ -146,42 +146,6 @@ fn tree() -> Tree {
     );
     b.symlink("/pkg-01/link", b"lib/f0001.js");
     b.finish()
-}
-
-/// Whether `input` with a run's output at `/in` overlaid hashes as
-/// `expected`, reported once it's there.
-struct Kept {
-    run: &'static Run,
-    input: Tree,
-    expected: [u8; 32],
-    status: RefCell<Option<u32>>,
-}
-
-impl Node for Kept {
-    fn ready(&self) -> bool {
-        self.status.borrow().is_some()
-    }
-    fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
-        each(self.run);
-    }
-    fn advance(&self) -> Step {
-        let Some((code, out)) = self.run.outcome() else {
-            return Step::Waits;
-        };
-        let same = self.input.overlay(&out.at("/in")).hash() == self.expected;
-        println!(
-            "a file written, overlaid on unwritten ones (exit {code}): the rest {}",
-            if same { "kept as they were" } else { "changed" }
-        );
-        *self.status.borrow_mut() = Some(if code == 0 && same { 0 } else { 1 });
-        Step::Moved
-    }
-}
-
-impl ExitCode for Kept {
-    fn status(&self) -> Option<u32> {
-        *self.status.borrow()
-    }
 }
 
 /// A stored tree read back under its key, reported once read: the same

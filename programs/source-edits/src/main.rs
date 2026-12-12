@@ -39,36 +39,35 @@ fn setup(k: &mut Kernel) {
     let a = copy.run(&["/a.txt"], &[src.into()]);
     let b = copy.run(&["/b.txt"], &[src.into()]);
     let all = graph::first_failure(&[a, b]);
+    let show = move || {
+        println!(
+            "   a: {} (executed {}x), b: {} (executed {}x)",
+            out(a),
+            a.executions(),
+            out(b),
+            b.executions()
+        );
+    };
     k.exit_code(purebin_run::task(async move {
-        for step in 0.. {
-            let status = purebin_run::wait(all).await;
-            println!(
-                "   a: {} (executed {}x), b: {} (executed {}x)",
-                out(a),
-                a.executions(),
-                out(b),
-                b.executions()
-            );
-            let edit = match step {
-                0 => {
-                    src.file("/a.txt", b"a2\n");
-                    "a.txt edited"
-                }
-                1 => {
-                    src.file("/c.txt", b"c\n");
-                    "c.txt added (nothing listed /)"
-                }
-                2 => {
-                    src.file("/b.txt", b"b2\n");
-                    "b.txt edited"
-                }
-                _ => return status,
-            };
+        for &(path, bytes, edit) in EDITS {
+            purebin_run::wait(all).await;
+            show();
+            src.file(path, bytes);
             println!("-- {edit}");
         }
-        unreachable!()
+        let status = purebin_run::wait(all).await;
+        show();
+        status
     }));
 }
+
+/// The edits, one after another: the path, its new contents, and what
+/// changed.
+const EDITS: &[(&str, &[u8], &str)] = &[
+    ("/a.txt", b"a2\n", "a.txt edited"),
+    ("/c.txt", b"c\n", "c.txt added (nothing listed /)"),
+    ("/b.txt", b"b2\n", "b.txt edited"),
+];
 
 /// What the program here (musl, stdio) calls.
 fn c_syscalls(p: &'static Process, fds: &'static Fds, files: &'static Files) {

@@ -22,6 +22,16 @@ use purebin_run::Tool;
 purebin_machine::entry!(setup);
 
 /// Heap bytes and RAM bytes in use.
+/// What the output holds: `/data`'s size and where `/link` points.
+fn shown(out: &'static dyn Var) -> (usize, String) {
+    let size = out.tree().read("/data").map_or(0, |d| d.len());
+    let link = match out.tree().get("/link") {
+        Some(Item::Link(t)) => String::from_utf8_lossy(&t).into_owned(),
+        _ => String::from("(none)"),
+    };
+    (size, link)
+}
+
 fn in_use() -> (usize, usize) {
     (heap::stats().in_use, mmu::RAM_SIZE - mmu::free_memory())
 }
@@ -50,26 +60,21 @@ fn setup(k: &mut Kernel) {
     let out = run.output();
     let first: &'static Cell<(usize, usize)> = Box::leak(Box::new(Cell::new((0, 0))));
     k.exit_code(purebin_run::task(async move {
-        for n in 0.. {
-            let status = purebin_run::wait(run).await;
-            let size = out.tree().read("/data").map_or(0, |d| d.len());
-            let link = match out.tree().get("/link") {
-                Some(Item::Link(t)) => String::from_utf8_lossy(&t).into_owned(),
-                _ => String::from("(none)"),
-            };
-            match n {
-                9 => first.set(in_use()),
-                99 => {
-                    let (heap, ram) = first.get();
-                    let now = in_use();
-                    println!("90 more executions (/data: {size} bytes, /link -> {link}): the heap grew by {} bytes, RAM by {} bytes", now.0 as isize - heap as isize, now.1 as isize - ram as isize);
-                    return status;
-                }
-                _ => {}
+        for n in 0..99 {
+            purebin_run::wait(run).await;
+            if n == 9 {
+                // Measured with what's shown alive, as it is at the end.
+                let _shown = shown(out);
+                first.set(in_use());
             }
             // The run reads it, so a new value executes it again.
             input.file("/n", if n % 2 == 0 { b"odd" } else { b"even" });
         }
-        unreachable!()
+        let status = purebin_run::wait(run).await;
+        let (size, link) = shown(out);
+        let (heap, ram) = first.get();
+        let now = in_use();
+        println!("90 more executions (/data: {size} bytes, /link -> {link}): the heap grew by {} bytes, RAM by {} bytes", now.0 as isize - heap as isize, now.1 as isize - ram as isize);
+        status
     }));
 }

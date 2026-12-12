@@ -89,9 +89,8 @@ fn setup(k: &mut Kernel) {
         ("put back package.json (a cache hit)", v8),
         (
             "the same package.json without semver pinned again (the failure from the cache)",
-            v9.clone(),
+            v9,
         ),
-        (FILE_TREE, v9),
     ]);
     // Node and npm from the Nix binary cache the first time, then from the
     // action cache.
@@ -132,10 +131,10 @@ fn setup(k: &mut Kernel) {
         server: s.server,
         npm: s.npm,
     }));
-    let last = app.len() - 1;
     k.exit_code(purebin_run::task(async move {
-        for step in 0..last {
+        loop {
             purebin_run::wait(observed).await;
+            let step = app.at();
             print!("{}", response(get));
             let npm = s.npm.last_execution();
             let npm_last = match npm.state {
@@ -157,10 +156,12 @@ fn setup(k: &mut Kernel) {
             if step == SEMVER {
                 fs::export_tree_from(&Var::tree(s.npm.output()), "/app/node_modules");
             }
-            if let Some(next) = app.advance() {
-                println!("-- {next}");
-            }
+            let Some(next) = app.advance() else {
+                break;
+            };
+            println!("-- {next}");
         }
+        println!("-- {FILE_TREE}");
         let status = purebin_run::wait(tree).await;
         print!("{}", response(tree));
         println!("-- done");
@@ -217,6 +218,6 @@ const LISTENING: &[u8] = b"server: listening";
 /// package.json and package-lock.json.
 const SEMVER: usize = 4;
 
-/// The last version: the app unchanged, the client asking the file tree
-/// program instead.
+/// The step after the last version: the client asking the file tree
+/// program.
 const FILE_TREE: &str = "the file tree's view of /node_modules/is-odd";

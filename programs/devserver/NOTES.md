@@ -48,8 +48,8 @@ wait for the server or npm (the server's answer may not change while npm
 runs), the observation does. The harness prints the client's response
 (from its output), the run counts (`fetch ran Nx`: how often the client
 executed), and moves the timeline to the next version (`app.advance()`).
-The last version is observed by a second run of the client, against the
-file tree program (`net.serving(7401, files)`), after the others
+After the last version, a second run of the client asks the file tree
+program (`net.serving(7401, files)`) about `/node_modules/is-odd`
 (`purebin_run::task`). The edits, version by version:
 
 1. `lib/greet.js` (read by the server): the server restarts.
