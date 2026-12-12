@@ -159,6 +159,19 @@ Reference paths are relative to the upstream repositories:
   `Run`'s own (`RETRY_*`) and the fetchers'.
 - **Durability** (Salsa's): skip verifying groups of inputs that rarely
   change (the store, embedded files) when only others moved.
+- **Waiting outside known to the subsystems only**: a node says
+  `Step::WaitsOutside`, and the graph's subsystem keeps the kernel up
+  while the last step that moved nothing found one. If each subsystem
+  reported its own requests in flight (`keeps_alive`), `Step` would lose
+  the variant, `Evaluator` its `waits_outside`, and the kernel would stay
+  up only for a request actually in flight: a node couldn't claim one
+  with nothing pending (a hang), and a subsystem that forgets one would
+  report a deadlock instead (loud). Needs: the network's DNS lookups (no
+  `keeps_alive` covers them), git's checkout split by what it waits for
+  (store paths, DNS, the remote), and a check that the cache counts blob
+  reads (a run's contents and binary), not just record lookups. The
+  cache's lookups and the Nix closures are covered already. About even
+  in code: the graph loses ~40 lines, the subsystems gain about as much.
 
 ## Action cache
 

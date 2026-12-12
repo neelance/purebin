@@ -532,11 +532,13 @@ impl Node for Downloads {
 
     /// When a run ended, checks and stores what it fetched. When files are
     /// missing and a pass asked for no new ones, starts a run. Until then
-    /// they wait outside the kernel: for DNS (the fetcher's hosts), for the
-    /// fetcher's store paths, or for the round in which every layer has
-    /// asked (the store's idle work asks for more).
+    /// they wait outside the kernel, for DNS (the fetcher's hosts) or for
+    /// the fetcher's store paths; or, when more were asked for since the
+    /// last step, for a round in which every layer has asked (the store's
+    /// idle work asks for more): that's a move ([`Step::MovedOn`]), so the
+    /// kernel takes another round, and nothing is in flight to claim.
     fn advance(&self) -> Step {
-        use purebin_graph::Step::{Moved, Waits, WaitsOutside};
+        use purebin_graph::Step::{Moved, MovedOn, Waits, WaitsOutside};
         if self.running.get() {
             let Some((status, ran)) = self.run().outcome() else {
                 return Waits;
@@ -558,7 +560,7 @@ impl Node for Downloads {
         }
         if missing != self.seen.get() {
             self.seen.set(missing); // more may be asked for this round
-            return WaitsOutside;
+            return MovedOn;
         }
         if !self.net.outbound_resolved() {
             return WaitsOutside;
