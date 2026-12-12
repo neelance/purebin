@@ -74,7 +74,10 @@
 //!     (`purebin_git`).
 //!
 //! A record is replaced when written again. Its key says what it holds,
-//! so it's the same unless an earlier format's. A level-1 key's list is
+//! so it's the same. The cache makes every key one way (its parts each
+//! after its length, `ac_key`), and the version of that encoding and of
+//! the read sets' text is part of the key: a record of an earlier format
+//! is under another key, a miss, never misread. A level-1 key's list is
 //! read, extended and replaced; another kernel's addition at the same
 //! moment may be lost, which is a later miss, never a wrong result. Blobs
 //! are checked when read: one whose content doesn't hash to its name, or
@@ -457,39 +460,31 @@ impl Cache {
     /// ([`keyed`](purebin_machine::kernel_args::keyed)), and the version of
     /// the read sets' text ([`Reads::FORMAT`]).
     fn key(&'static self, run: &RunKey) -> (Vec<u8>, &'static PerKey) {
-        let mut id = Vec::new();
-        if run.identity.is_none() {
-            id.extend_from_slice(format!("tool {}\0", run.tool).as_bytes());
-        }
-        let argv: Vec<&str> = run.argv.iter().map(String::as_str).collect();
-        for part in [&argv[..], run.env] {
-            for s in part {
-                id.extend_from_slice(s.as_bytes());
-                id.push(0);
-            }
-            id.push(0);
-        }
-        for arg in kernel_args::keyed() {
-            id.extend_from_slice(arg.as_bytes());
-            id.push(0);
-        }
+        let tool = (run.tool as u64).to_le_bytes();
+        let keyed = kernel_args::keyed();
         // A labelled tool's records stand for any kernel of the same
         // architecture: they're keyed by its label and the architecture
-        // (its programs' binaries) instead of the kernel image, and kept
-        // across tests.
-        let identity = match run.identity {
-            Some(label) => [
-                b"label\0",
-                purebin_machine::arch::PLATFORM.as_bytes(),
-                b"\0",
-                label.as_bytes(),
-            ]
-            .concat(),
-            None => self.identity.clone(),
+        // (its programs' binaries) instead of the kernel image and the
+        // tool's position, and kept across tests.
+        let mut parts: Vec<&[u8]> = match run.identity {
+            Some(label) => {
+                let platform = purebin_machine::arch::PLATFORM;
+                alloc::vec![b"label", platform.as_bytes(), label.as_bytes()]
+            }
+            None => alloc::vec![b"kernel", &self.identity, &tool],
         };
         // The read sets' format too: a record in another is a miss.
-        let shapes = [&b"shapes "[..], Reads::FORMAT.as_bytes(), b"\0"].concat();
-        let l1 = hex(&sha256(&[&shapes[..], &identity, b"\0", &id].concat())).into_bytes();
+        parts.push(Reads::FORMAT.as_bytes());
+        // Each list with its count, so a part can't move between them.
+        let argv: Vec<&[u8]> = run.argv.iter().map(|s| s.as_bytes()).collect();
+        let env: Vec<&[u8]> = run.env.iter().map(|s| s.as_bytes()).collect();
+        let keyed: Vec<&[u8]> = keyed.iter().map(|s| s.as_bytes()).collect();
+        let counts = [argv.len(), env.len(), keyed.len()].map(|n| (n as u64).to_le_bytes());
+        for (count, list) in counts.iter().zip([argv, env, keyed]) {
+            parts.push(count);
+            parts.extend(list);
+        }
+        let l1 = ac_key("shapes", parts);
         let per = *self.keys.borrow_mut().entry(l1.clone()).or_insert_with(|| {
             Box::leak(Box::new(PerKey {
                 flight: Flight {
@@ -573,8 +568,7 @@ impl Cache {
 
     /// The shape `shape` refers to ([`Ref`]): one read set's shape per
     /// input. Each is a blob of its own, listed as `refs` and a reference
-    /// per line, so runs over the same inputs share them. In the older
-    /// format, all are in the shape's blob ([`parse_sets`]).
+    /// per line, so runs over the same inputs share them.
     fn shape_sets(&self, l: &Rc<Lookup>, shape: &[u8]) -> Poll<Option<Rc<[Set]>>> {
         if let Some(sets) = self.shape_sets.borrow().get(shape) {
             return Poll::Ready(Some(sets.clone()));
@@ -588,34 +582,27 @@ impl Cache {
         let Some(blob) = blob else {
             return Poll::Ready(None);
         };
-        let sets = match blob.strip_prefix(b"refs\n") {
-            Some(refs) => {
-                let mut sets = Vec::new();
-                let mut pending = false;
-                for line in refs.split(|&b| b == b'\n').filter(|l| !l.is_empty()) {
-                    let Some(r) = Ref::parse(line) else {
-                        return Poll::Ready(None);
-                    };
-                    match l.shared(&r) {
-                        None => pending = true,
-                        Some(None) => return Poll::Ready(None),
-                        Some(Some(set)) => sets.push(Set {
-                            hash: unhex(&r.hash).expect("a parsed reference's hash"),
-                            text: Rc::from(&set[..]),
-                        }),
-                    }
-                }
-                if pending {
-                    return Poll::Pending;
-                }
-                Some(sets)
-            }
-            None => parse_sets(&blob)
-                .map(|sets| sets.into_iter().map(|s| Set::new(Rc::from(s))).collect()),
-        };
-        let Some(sets) = sets else {
+        let Some(refs) = blob.strip_prefix(b"refs\n") else {
             return Poll::Ready(None);
         };
+        let mut sets = Vec::new();
+        let mut pending = false;
+        for line in refs.split(|&b| b == b'\n').filter(|l| !l.is_empty()) {
+            let Some(r) = Ref::parse(line) else {
+                return Poll::Ready(None);
+            };
+            match l.shared(&r) {
+                None => pending = true,
+                Some(None) => return Poll::Ready(None),
+                Some(Some(set)) => sets.push(Set {
+                    hash: unhex(&r.hash).expect("a parsed reference's hash"),
+                    text: Rc::from(&set[..]),
+                }),
+            }
+        }
+        if pending {
+            return Poll::Pending;
+        }
         let sets: Rc<[Set]> = Rc::from(sets);
         self.shape_sets
             .borrow_mut()
@@ -1349,19 +1336,13 @@ impl Load for TreeLoad {
 /// The key of a `(hash, path)` record in `ac`. The record holds the hash
 /// of the tree at `path` (normalized) of the tree whose hash is `hash`.
 fn at_key(hash: &[u8; 32], path: &[u8]) -> Vec<u8> {
-    hex(&sha256(
-        &[&b"at\0"[..], hex(hash).as_bytes(), b"\0", path].concat(),
-    ))
-    .into_bytes()
+    ac_key("at", [&hash[..], path])
 }
 
 /// The key in `ac` of the record of the contents of the tree whose hash
 /// is `hash`.
 fn contents_key(hash: &[u8; 32]) -> Vec<u8> {
-    hex(&sha256(
-        &[&b"contents\0"[..], hex(hash).as_bytes()].concat(),
-    ))
-    .into_bytes()
+    ac_key("contents", [&hash[..]])
 }
 
 /// How many bytes `tree`'s files hold, counted without fetching them.
@@ -1613,36 +1594,25 @@ fn manifest_lines(
 /// hashes 32 bytes per input however much each read. The hash of a set is
 /// kept with what the run observed ([`Set`]).
 fn level2<'a>(l1: &[u8], shape: &[u8], reads: impl Iterator<Item = &'a [u8; 32]>) -> Vec<u8> {
-    let mut h = Sha256::new();
-    for part in [&b"result\0"[..], l1, b"\0", shape, b"\0"] {
-        h.update(part);
-    }
-    for set in reads {
-        h.update(set);
-    }
-    hex(&h.finish()).into_bytes()
+    ac_key("result", [l1, shape].into_iter().chain(reads.map(|r| &r[..])))
 }
 
-/// Read sets' shapes back from a shape stored whole in its blob, the
-/// older format: one per input, each as `set <i> <len>\n` and its `len`
-/// bytes.
-fn parse_sets(r: &[u8]) -> Option<Vec<Vec<u8>>> {
-    let mut sets = Vec::new();
-    let mut at = 0;
-    while at < r.len() {
-        let end = at + r[at..].iter().position(|&b| b == b'\n')?;
-        let len: usize = str::from_utf8(&r[at..end])
-            .ok()?
-            .strip_prefix("set ")?
-            .split(' ')
-            .nth(1)?
-            .parse()
-            .ok()?;
-        at = end + 1;
-        sets.push(r.get(at..at + len)?.to_vec());
-        at += len;
+/// The version of how [`ac_key`] encodes a key's parts. A key made in
+/// another encoding is another key, so its record is a miss, never
+/// misread.
+const KEYS: &str = "parts with lengths";
+
+/// The key (hex) in `ac` of a record of kind `kind` about `parts`: the
+/// hash of [`KEYS`], the kind and the parts, each after its length, so
+/// two different lists of parts never hash the same bytes. Every key the
+/// cache makes is made here (a fetcher's are its own).
+fn ac_key<'a>(kind: &'a str, parts: impl IntoIterator<Item = &'a [u8]>) -> Vec<u8> {
+    let mut h = Sha256::new();
+    for part in [KEYS.as_bytes(), kind.as_bytes()].into_iter().chain(parts) {
+        h.update(&(part.len() as u64).to_le_bytes());
+        h.update(part);
     }
-    Some(sets)
+    hex(&h.finish()).into_bytes()
 }
 
 /// A stored execution's result: its output tree, exit status and terminal
