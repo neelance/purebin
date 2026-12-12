@@ -159,6 +159,19 @@ Reference paths are relative to the upstream repositories:
   `Run`'s own (`RETRY_*`) and the fetchers'.
 - **Durability** (Salsa's): skip verifying groups of inputs that rarely
   change (the store, embedded files) when only others moved.
+- **Readiness computed by the evaluator**: if a node's `ready()` and
+  `failed()` said only "given my inputs", one sweep over the walk's list
+  (inputs first) would fill a table with every node's state: no recursion
+  through inputs and no readiness caches (`Run`'s, the map's, posix's),
+  so no stale readiness. Every node type changes meaning, and so do the
+  25 places outside the graph crate where one asks another (a lookup in
+  the table, passed through `Var::tree` too). Open: the map, whose
+  inputs depend on its layers' failure (it would need "advance me once
+  my inputs are settled, failed or not"); questions asked outside a step
+  (a file system during a syscall, a tool's slot, `Run::identity`, the
+  dashboard, a wait); and derived variables' trees, still kept per pass
+  (a map's runs share them), so the passes stay unless trees move into
+  the table too.
 - **Waiting outside known to the subsystems only**: a node says
   `Step::WaitsOutside`, and the graph's subsystem keeps the kernel up
   while the last step that moved nothing found one. If each subsystem
