@@ -4,10 +4,11 @@
 //! manifest is larger than a chunk (thousands of files in packs, a large
 //! file, a symbolic link, the binary `sum`), and the same tree without one
 //! directory. The second, read back with none of its files here, is stored
-//! again and read back. A run writing one file over it keeps the files it
-//! didn't write without fetching them. Last, `sum`, run from the first
-//! tree read back, reads every file of it, each fetched when opened. See
-//! NOTES.md.
+//! again and read back, and so is a part of it, kept as a run's output's
+//! part is: both are cut from its manifest, no file's bytes needed. A run
+//! writing one file over it keeps the files it didn't write without
+//! fetching them. Last, `sum`, run from the first tree read back, reads
+//! every file of it, each fetched when opened. See NOTES.md.
 
 #![no_std]
 #![no_main]
@@ -27,9 +28,9 @@ use purebin_graph::{ExitCode, Node, Step};
 use purebin_machine::{Bytes, Kernel, Process, hash, println};
 use purebin_net::Net;
 use purebin_posix::fd::Fds;
-use purebin_posix::fs::{Fetch, Files, Tree, TreeBuilder, Var};
+use purebin_posix::fs::{Files, Tree, TreeBuilder, Var};
 use purebin_posix::{fd, mem, process};
-use purebin_run::{Tool, graph};
+use purebin_run::{Engine, Tool, graph};
 
 purebin_machine::entry!(setup);
 
@@ -46,13 +47,14 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
             &[&b"cache-trees\0"[..], &tree.hash()].concat(),
         ))
         .into_bytes();
-        cache.put_named_tree(&key, &tree.view()).expect("stored");
+        cache.put_named_tree(&key, &tree).expect("stored");
         read.push(Box::leak(Box::new(ReadBack {
             name,
             cache,
             key,
             tree,
             again: None,
+            part: "",
             lookup: RefCell::new(None),
             status: RefCell::new(None),
             got: RefCell::new(None),
@@ -61,8 +63,8 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     }
     // The second tree as read back, stored again under a key of its own
     // and read back. None of its files is here yet (they're fetched when
-    // opened), so it's stored by where the cache has its files, not their
-    // bytes.
+    // opened), so it's stored by its manifest's lines, which say where the
+    // cache has its files, not by their bytes.
     let smaller = read[1].tree.clone();
     let key = hash::hex(&hash::sha256(
         &[&b"cache-trees again\0"[..], &smaller.hash()].concat(),
@@ -72,8 +74,24 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
         name: "read back, stored again",
         cache,
         key,
-        tree: smaller,
+        tree: smaller.clone(),
         again: Some(read[1]),
+        part: "",
+        lookup: RefCell::new(None),
+        status: RefCell::new(None),
+        got: RefCell::new(None),
+        said: RefCell::new(None),
+    }));
+    // A part of it, kept as a run's output's part is once an execution
+    // reads it (`Engine::keep`): its lines of the manifest, under the
+    // part's own hash. Read back by that hash.
+    let part: &'static ReadBack = Box::leak(Box::new(ReadBack {
+        name: "a part of it, kept",
+        cache,
+        key: Vec::new(),
+        tree: smaller.at("/pkg-05"),
+        again: Some(read[1]),
+        part: "pkg-05",
         lookup: RefCell::new(None),
         status: RefCell::new(None),
         got: RefCell::new(None),
@@ -99,6 +117,8 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
         read.iter().for_each(|r| r.say());
         purebin_run::wait(again).await;
         again.say();
+        purebin_run::wait(part).await;
+        part.say();
         let code = purebin_run::wait(wrote).await;
         let out = wrote.outcome().map_or_else(Tree::empty, |(_, t)| t);
         let same = Tree::overlay(&[again.tree.clone(), out.at("/in")]).hash() == expected;
@@ -115,33 +135,28 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     }
 }
 
-/// A tree of one file, `hello\n`, stored with a `p` line that says it's
-/// at the start of `/large.bin`'s blob (`Fetch::stored_at`), where other
-/// bytes are: read back, that slice doesn't have the file's hash, so the
+/// A tree of one file, `hello\n`, stored with a forged manifest: its `p`
+/// line says the file is at the start of `/large.bin`'s blob, where other
+/// bytes are. Read back, that slice doesn't have the file's hash, so the
 /// tree isn't read back (it would be, with `/large.bin`'s bytes as the
 /// file's).
 fn forged(cache: &'static Cache) -> &'static ReadBack {
-    struct Elsewhere;
-    impl Fetch for Elsewhere {
-        fn get(&self) -> Result<Bytes, Option<u64>> {
-            Err(None)
-        }
-        fn stored_at(&self) -> Option<Vec<u8>> {
-            let large = hash::hex(&hash::sha256(&[7; 400 << 10]));
-            Some(format!("{large} {} 0", 400 << 10).into_bytes())
-        }
-    }
-    let mut b = TreeBuilder::new();
-    b.file_fetched("/hello", 6, hash::sha256(b"hello\n"), Rc::new(Elsewhere));
-    let tree = b.finish();
+    let tree = Tree::empty().file("/hello", b"hello\n");
+    let hello = hash::hex(&hash::sha256(b"hello\n"));
+    let large = hash::hex(&hash::sha256(&[7; 400 << 10]));
+    let manifest = format!("p\t{hello} 6\t{large} {} 0\thello\n", 400 << 10);
+    let blob = hash::hex(&hash::sha256(manifest.as_bytes()));
+    let record = format!("tree {blob} {}\n", manifest.len());
+    cache.put(b"cas", blob.as_bytes(), manifest.into_bytes());
     let key = hash::hex(&hash::sha256(&[&b"cache-trees forged\0"[..], &tree.hash()].concat()));
-    cache.put_named_tree(key.as_bytes(), &tree.view()).expect("stored");
+    cache.put(b"ac", key.as_bytes(), record.into_bytes());
     Box::leak(Box::new(ReadBack {
         name: "a file at another's offset",
         cache,
         key: key.into_bytes(),
         tree,
         again: None,
+        part: "",
         lookup: RefCell::new(None),
         status: RefCell::new(None),
         got: RefCell::new(None),
@@ -195,8 +210,10 @@ struct ReadBack {
     cache: &'static Cache,
     key: Vec<u8>,
     tree: Tree,
-    /// A tree read back, to store under `key` first once it's read.
+    /// A tree read back, to store first once it's read: under `key`, or
+    /// its part at `part` kept under its own hash, read back by it.
     again: Option<&'static ReadBack>,
+    part: &'static str,
     lookup: RefCell<Option<Rc<Lookup>>>,
     status: RefCell<Option<u32>>,
     got: RefCell<Option<Tree>>,
@@ -221,7 +238,14 @@ impl Node for ReadBack {
             && self.lookup.borrow().is_none()
         {
             let got = from.got.borrow().clone().expect("read back before");
-            if let Err(e) = self.cache.put_named_tree(&self.key, &got.view()) {
+            let stored = match self.part {
+                "" => self.cache.put_named_tree(&self.key, &got),
+                part => {
+                    self.cache.keep(&got, part.as_bytes()); // stored once polled
+                    Ok(())
+                }
+            };
+            if let Err(e) = stored {
                 *self.said.borrow_mut() =
                     Some(format!("{}: storing failed: errno {}", self.name, e.0));
                 *self.status.borrow_mut() = Some(1);
@@ -233,10 +257,25 @@ impl Node for ReadBack {
             .borrow_mut()
             .get_or_insert_with(|| self.cache.lookup())
             .clone();
-        let Poll::Ready(found) = self.cache.named_tree(&lookup, &self.key) else {
+        // A part is stored when the cache is next polled, before the host
+        // answers this read; the contents read back mark it kept only
+        // once read, after this. So kept here means stored this boot,
+        // and with none of its files' bytes here, cut from the manifest
+        // (an earlier boot's record would be read back the same).
+        let stored = self.part.is_empty() || self.cache.contents_kept(&self.tree.hash());
+        let found = match self.part {
+            "" => self.cache.named_tree(&lookup, &self.key),
+            _ => self.cache.stored_tree(&lookup, &self.tree.hash()),
+        };
+        let Poll::Ready(found) = found else {
             return Step::WaitsOutside;
         };
         *self.lookup.borrow_mut() = None;
+        if !stored {
+            *self.said.borrow_mut() = Some(format!("{}: not stored", self.name));
+            *self.status.borrow_mut() = Some(1);
+            return Step::Moved;
+        }
         let same = found.as_ref().is_some_and(|t| t.hash() == self.tree.hash());
         // Counted without fetching them: none is here before `sum`.
         let files = found.as_ref().map_or(0, |t| t.files().len());

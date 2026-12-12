@@ -147,11 +147,14 @@
 //! files, and the open waits (`purebin_posix::fs::Fetch`). A small hit's
 //! tree (up to 1 MiB of files, its result says) is read whole with the
 //! hit, and any other tree of up to 1 MiB of blobs at once: the harness
-//! reads results' files (`Tree::read`) and can't wait. A tree holding
-//! files of a tree read from the host, such as a checkout cut from a hit's
-//! clone (`purebin_git`), is stored by where they are (`p` lines,
-//! `Fetch::stored_at`), not by their bytes. A run's output holds only what
-//! it wrote, with its bytes, so it has no such lines.
+//! reads results' files (`Tree::read`) and can't wait. A tree read from
+//! the host, or a part of one (a hit's output an execution uses), is
+//! stored again by its manifest's lines under that part's path, which say
+//! where its files are, not by their bytes: the cache keeps the manifests
+//! it read for the boot. Any other tree is stored by its files' bytes: a
+//! run's output holds what it wrote, with its bytes. A tree mixing the
+//! two, such as a checkout cut from a hit's clone (`purebin_git`), isn't
+//! stored (`EIO`).
 //!
 //! Shortcuts:
 //! - The kernel image hash changes with every rebuild of the kernel, so a
@@ -331,6 +334,9 @@ pub struct Cache {
     /// Parts of outputs used, to keep ([`keep`](Engine::keep)): stored
     /// when the cache is next polled, not in the read that used them.
     to_keep: RefCell<Vec<(Tree, Vec<u8>)>>,
+    /// The manifests of the trees read this boot, by the tree's hash
+    /// ([`cut`](Self::cut)). Their blobs are in `shared`.
+    manifests: RefCell<BTreeMap<[u8; 32], Ref>>,
     loaded: Cell<usize>,
 }
 
@@ -470,6 +476,7 @@ pub fn open(k: &mut Kernel, net: &'static Net, _rec: &'static HostCache) -> &'st
         loads: RefCell::default(),
         kept_at: RefCell::default(),
         to_keep: RefCell::default(),
+        manifests: RefCell::default(),
         loaded: Cell::new(0),
     }));
     purebin_machine::register_subsystem(c);
@@ -757,9 +764,10 @@ impl Cache {
         }
     }
 
-    /// Stores `tree`'s contents, its files and manifest, under its hash in
-    /// `ac`, unless the host has them.
-    fn put_contents(&self, tree: &Tree) -> Result<(), Errno> {
+    /// Stores the contents of `tree`, the tree at `path` of `whole`, its
+    /// files and manifest, under its hash in `ac`, unless the host has
+    /// them ([`put_manifest`](Self::put_manifest)).
+    fn put_contents(&self, tree: &Tree, whole: &Tree, path: &[u8]) -> Result<(), Errno> {
         let hash = tree.hash();
         if self
             .kept
@@ -769,14 +777,84 @@ impl Cache {
         {
             return Ok(());
         }
-        let manifest = self.put_tree(&tree.view())?;
+        let (manifest, blobs) = self.put_manifest(tree, whole, path)?;
         self.put(
             b"ac",
             &contents_key(&hash),
             [&b"tree "[..], &manifest.text(), b"\n"].concat(),
         );
-        self.kept.borrow_mut().insert(hash, Vec::new());
+        self.kept.borrow_mut().insert(hash, blobs);
         Ok(())
+    }
+
+    /// Stores `tree`, the tree at `path` of `whole`, and returns its
+    /// manifest's reference and the blobs of the host's its files are in.
+    /// A tree the cache read this boot, or a part of one, is its manifest's
+    /// lines under `path` ([`cut`](Self::cut)): its files are where they
+    /// are, and none of their bytes is needed. Any other tree has its
+    /// files' bytes (an execution's output, the harness's), which are
+    /// stored ([`put_tree`](Self::put_tree)); a file without them can't be
+    /// stored (`EIO`), and nothing is.
+    fn put_manifest(
+        &self,
+        tree: &Tree,
+        whole: &Tree,
+        path: &[u8],
+    ) -> Result<(Ref, Vec<Vec<u8>>), Errno> {
+        match self.cut(&whole.hash(), path) {
+            Some((lines, blobs)) => Ok((self.put_lines(lines, 0), blobs)),
+            None => Ok((self.put_tree(&tree.view())?, Vec::new())),
+        }
+    }
+
+    /// The manifest lines of the tree at `path` (normalized, `""` for all
+    /// of it) of the tree whose hash is `hash`, cut from that tree's
+    /// manifest if the cache read it this boot ([`tree`](Self::tree):
+    /// its blobs are kept for the boot), their paths relative to `path`,
+    /// and the blobs its files are in. `None` if it didn't, if `path`
+    /// isn't a directory there, or if one of those blobs was lost. A part
+    /// of a tree is its lines under the part's path, since a tree's part
+    /// is what's at that path, links not followed (`Tree::at`).
+    fn cut(&self, hash: &[u8; 32], path: &[u8]) -> Option<(Vec<Vec<u8>>, Vec<Vec<u8>>)> {
+        let manifest = self.manifests.borrow().get(hash)?.clone();
+        let kept = |r: &Ref| Some(self.shared.borrow().get(&r.hash).cloned());
+        let mut lines = Vec::new();
+        // Every blob of it is here, so the lines are never pending.
+        if manifest_lines(&kept, kept(&manifest)??, &mut lines)? {
+            return None;
+        }
+        let (mut cut, mut blobs) = (Vec::new(), BTreeSet::new());
+        let mut dir = path.is_empty();
+        for (chunk, range) in &lines {
+            let line = &chunk[range.clone()];
+            let p = line_path(line);
+            let rest = match p.strip_prefix(path) {
+                _ if path.is_empty() => p,
+                Some([]) => {
+                    dir = line.starts_with(b"d\t");
+                    continue;
+                }
+                Some([b'/', rest @ ..]) => rest,
+                _ => continue,
+            };
+            // The blob a file is in: an `f` line's second field, a `p`
+            // line's third, each beginning with the blob's hash.
+            let field = match line.first() {
+                Some(b'f') => 1,
+                Some(b'p') => 2,
+                _ => 0,
+            };
+            if field > 0 {
+                let f = line.splitn(fields(line), |&b| b == b'\t').nth(field)?;
+                blobs.insert(f.get(..64)?.to_vec());
+            }
+            cut.push([&line[..line.len() - p.len()], rest].concat());
+        }
+        // In path order, as stored (a manifest stored before that order
+        // was right has file lines first).
+        cut.sort_by(|a, b| line_path(a).cmp(line_path(b)));
+        let blobs: Vec<Vec<u8>> = blobs.into_iter().collect();
+        (dir && !self.lost_any(&blobs)).then_some((cut, blobs))
     }
 
     /// The blob with SHA-256 `hash` (hex) and `size` bytes, if it's there.
@@ -790,6 +868,14 @@ impl Cache {
             None => Poll::Pending,
             Some(b) => Poll::Ready(b),
         }
+    }
+
+    /// For tests: the tree whose contents are stored under its hash
+    /// `hash` (a stored output, or a part of one an execution used).
+    #[doc(hidden)]
+    pub fn stored_tree(&self, l: &Rc<Lookup>, hash: &[u8; 32]) -> Poll<Option<Tree>> {
+        self.contents(l, hash, Read::BySize)
+            .map(|t| t.map(|(tree, _)| tree))
     }
 
     /// The file stored under `key` ([`put_named_blob`](Self::put_named_blob)).
@@ -819,11 +905,14 @@ impl Cache {
         }
     }
 
-    /// Stores the tree in `fs`, under `key` in `ac`.
+    /// Stores `tree`, under `key` in `ac`: a tree the cache read by where
+    /// its files are, any other by its files' bytes, so a tree with files
+    /// of a tree the cache read but not their bytes (a part of a hit's
+    /// output, cut and changed) can't be stored (`EIO`), and nothing is.
     #[doc(hidden)]
-    pub fn put_named_tree(&self, key: &[u8], fs: &dyn FileSystem) -> Result<(), Errno> {
-        let tree = self.put_tree(fs)?;
-        self.put(b"ac", key, [&b"tree "[..], &tree.text(), b"\n"].concat());
+    pub fn put_named_tree(&self, key: &[u8], tree: &Tree) -> Result<(), Errno> {
+        let (manifest, _) = self.put_manifest(tree, tree, b"")?;
+        self.put(b"ac", key, [&b"tree "[..], &manifest.text(), b"\n"].concat());
         Ok(())
     }
 
@@ -872,7 +961,7 @@ impl Cache {
         // ([`keep`](Engine::keep)).
         let bytes = tree_bytes(output);
         if read_whole(bytes) {
-            self.put_contents(output)?;
+            self.put_contents(output, output, b"")?;
         }
         // Its end, as runs keep it: the record stays within one message
         // (`cycle::RESULT_MAX`) whatever the engine is given.
@@ -933,7 +1022,8 @@ impl Cache {
     }
 
     /// Stores the tree in `fs`, its files and its manifest as blobs, and
-    /// returns the manifest's reference. A file of up to [`PACKED`] bytes
+    /// returns the manifest's reference. Every file's bytes must be here
+    /// (`EIO` for one whose aren't). A file of up to [`PACKED`] bytes
     /// goes into a pack, so a tree of many small files (`node_modules`)
     /// isn't as many writes. A larger file is its own blob, stored once
     /// whichever trees hold it.
@@ -951,16 +1041,6 @@ impl Cache {
                     &path,
                 ]
                 .concat(),
-                _ if let (Some(at), Some(sha)) = (fs.stored_at(node), fs.content_hash(node)) => {
-                    // A file of a tree read from here, such as a hit's
-                    // output in a later run's: where it is already, not its
-                    // bytes.
-                    let file = Ref {
-                        hash: hex(&sha).into_bytes(),
-                        size: st.size as u64,
-                    };
-                    [&b"p\t"[..], &file.text(), b"\t", &at, b"\t", &path].concat()
-                }
                 _ => {
                     // Trees and outputs have their files' bytes in memory,
                     // shared with the write, not copied.
@@ -1068,14 +1148,16 @@ impl Cache {
         let Some(r) = Ref::parse(manifest) else {
             return Poll::Ready(None);
         };
-        let Some(manifest) = l.blob(&r) else {
+        // Kept for the boot, with its chunks: a part of the tree is stored
+        // by its lines ([`cut`](Self::cut)).
+        let Some(manifest) = l.shared(&r) else {
             return Poll::Pending;
         };
         let Some(manifest) = manifest else {
             return Poll::Ready(None);
         };
         let mut lines = Vec::new();
-        match manifest_lines(l, manifest, &mut lines) {
+        match manifest_lines(&|r| l.shared(r), manifest, &mut lines) {
             None => return Poll::Ready(None),
             Some(true) => return Poll::Pending,
             Some(false) => {}
@@ -1174,7 +1256,9 @@ impl Cache {
                 return Poll::Pending;
             }
         }
-        Poll::Ready(Some((tree.finish(), hashes)))
+        let tree = tree.finish();
+        self.manifests.borrow_mut().insert(tree.hash(), r);
+        Poll::Ready(Some((tree, hashes)))
     }
 
     /// True if one of `blobs` (hashes) was found missing this boot.
@@ -1308,7 +1392,7 @@ impl Cache {
         if part.here().is_err() || !part.contains("") {
             return;
         }
-        if let Err(e) = self.put_contents(&part) {
+        if let Err(e) = self.put_contents(&part, output, path) {
             purebin_machine::klog!("cache: an output's contents can't be stored: {e:?}");
             return;
         }
@@ -1681,12 +1765,6 @@ impl Fetch for Part {
             Some(Some(all)) => Ok(all[self.index].clone()),
         }
     }
-
-    /// Its blob and offset, as a manifest's `p` line has them.
-    fn stored_at(&self) -> Option<Vec<u8>> {
-        let at = self.blob.parts.borrow()[self.index].0.start;
-        Some([&self.blob.r.text()[..], format!(" {at}").as_bytes()].concat())
-    }
 }
 
 /// 64 hex digits as 32 bytes.
@@ -1724,10 +1802,11 @@ fn line_path(line: &[u8]) -> &[u8] {
 
 /// The lines of manifest blob `data` into `out`, each as its blob and
 /// where in it, with its chunks' lines in place of their `c` lines
-/// ([`Cache::put_lines`]) as far as they're read. `Some(true)` while a
+/// ([`Cache::put_lines`]) as far as `get` has them (`None` while one is
+/// asked for). `Some(true)` while a
 /// chunk is asked for, `None` if one is missing or a line damaged.
 fn manifest_lines(
-    l: &Rc<Lookup>,
+    get: &dyn Fn(&Ref) -> Option<Option<Rc<Vec<u8>>>>,
     data: Rc<Vec<u8>>,
     out: &mut Vec<(Rc<Vec<u8>>, Range<usize>)>,
 ) -> Option<bool> {
@@ -1744,9 +1823,9 @@ fn manifest_lines(
             continue;
         };
         let r = Ref::parse(rest.split(|&b| b == b'\t').next()?)?;
-        match l.shared(&r) {
+        match get(&r) {
             None => pending = true,
-            Some(chunk) => pending |= manifest_lines(l, chunk?, out)?,
+            Some(chunk) => pending |= manifest_lines(get, chunk?, out)?,
         }
     }
     Some(pending)

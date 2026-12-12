@@ -209,12 +209,6 @@ pub trait FileSystem {
     fn content_hash(&self, _node: usize) -> Option<[u8; 32]> {
         None
     }
-    /// Where a store already holds file `node`'s bytes, if one does
-    /// ([`Fetch::stored_at`]). The action cache stores a tree holding the
-    /// file by this reference instead of the bytes.
-    fn stored_at(&self, _node: usize) -> Option<Vec<u8>> {
-        None
-    }
     /// The target of symbolic link `node`; `None` if it isn't one.
     fn readlink(&self, _node: usize) -> Option<Rc<[u8]>> {
         None
