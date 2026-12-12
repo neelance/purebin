@@ -190,10 +190,12 @@ handler! {
     /// with `PROT_NONE`. Mappings stay [`STACK_GAP`] below the stack.
     /// Shortcuts: the address hint is ignored without `MAP_FIXED`, and
     /// `PROT_NONE` pages are accessible like any other. A file mapping is
-    /// UNSUPPORTED: that needs `fds.mmap()`.
+    /// UNSUPPORTED: that needs `fds.mmap()` (`fds.register_mmap(p)`).
     pub fn mmap(ctx, addr: usize, len: usize, prot: u32, flags: u32, fd: FdNum) -> SysResult {
         if flags & MAP_ANONYMOUS == 0 {
-            return Err(ctx.unsupported(format_args!("file mapping (fd {}): register fds.mmap() instead", fd.0)));
+            let fd = fd.0;
+            let how = "fds.register_mmap(p)";
+            return Err(ctx.unsupported(format_args!("file mapping (fd {fd}): register {how}")));
         }
         Ok(map_anonymous(ctx, addr, len, prot, flags)? as u64)
     }

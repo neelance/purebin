@@ -9,7 +9,7 @@
 
 use purebin_machine::Kernel;
 use purebin_posix::fs::Tree;
-use purebin_posix::{fd, mem, process};
+use purebin_posix::{fd, process};
 use purebin_run::Tool;
 
 purebin_machine::entry!(setup);
@@ -27,6 +27,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let tool = Tool::new(k, "/bin/overlay", &["/in", "/store"], |p, fds, files| {
         process::startup(p);
         fd::io(p, fds);
+        fd::heap(p, fds); // brk (musl's malloc: opendir's buffer), mmap, munmap
         purebin_machine::syscalls!(p, {
             OPENAT     => files.openat(),
             NEWFSTATAT => files.newfstatat(),
@@ -36,10 +37,6 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
             SYMLINKAT  => files.symlinkat(),
             GETDENTS64 => fds.getdents64(),
             FCNTL      => fds.fcntl(),
-            MMAP       => fds.mmap(),
-            MUNMAP     => fds.munmap(),
-            // musl's malloc (opendir's buffer) starts with the break.
-            BRK        => mem::brk,
         });
     })
     .files(

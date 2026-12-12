@@ -174,11 +174,10 @@ fn go_runtime(p: &'static Process, fds: &'static Fds, files: &'static Files) {
     let poll = Poll::new(fds);
     poll.register_epoll(p); // epoll_create1, epoll_ctl, epoll_pwait
     fd::io(p, fds);
+    fds.register_mmap(p); // the linker maps its output shared, unmaps it: written back
     purebin_machine::syscalls!(p, {
         SCHED_GETAFFINITY => process::sched_getaffinity_all_cpus,
         PRLIMIT64         => process::prlimit64,
-        MMAP              => fds.mmap(), // the linker maps its output shared
-        MUNMAP            => fds.munmap(), // ...and unmaps it: written back
         MADVISE           => mem::madvise, // Go's scavenger: MADV_DONTNEED
         PRCTL             => purebin_posix::ignore, // names mappings
         RT_SIGACTION      => signal::rt_sigaction_ignore,

@@ -123,7 +123,7 @@ relies on): a record from before would otherwise stand.
 - Paths relative to a directory descriptor (`os.RemoveAll` of the work
   directory): an open file remembers the path it was opened at.
 - Shared writable file mappings (the linker writes its output through
-  one): a copy written back at `munmap` (`fds.munmap()`) and `msync`.
+  one): a copy written back at `munmap` and `msync` (`fds.register_mmap(p)`).
 - `flock` (`fds.flock()`: always granted).
 
 ### Shortcuts taken by the build

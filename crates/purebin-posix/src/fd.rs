@@ -423,15 +423,12 @@ pub fn io(p: &Process, fds: &'static Fds) {
 }
 
 /// Registers on `p` the memory syscalls of a program that maps files too,
-/// as the dynamic loader maps its libraries: `brk`, `mmap` of anonymous
-/// memory and of files open in `fds`, `munmap`. For one that doesn't,
+/// as the dynamic loader maps its libraries: `brk`, and `mmap`, `munmap`
+/// and `msync` as [`Fds::register_mmap`]. For one that doesn't,
 /// [`mem::heap`] has anonymous `mmap` only.
 pub fn heap(p: &Process, fds: &'static Fds) {
-    purebin_machine::syscalls!(p, {
-        BRK    => mem::brk,
-        MMAP   => fds.mmap(),
-        MUNMAP => mem::munmap,
-    });
+    purebin_machine::syscalls!(p, { BRK => mem::brk });
+    fds.register_mmap(p);
 }
 
 /// A process's file descriptor table. When the process exits, all its
@@ -451,6 +448,9 @@ pub struct Fds {
     /// address, length, file and offset. [`handlers::munmap`] and
     /// [`handlers::msync`] write them back.
     shared: RefCell<Vec<(usize, usize, Rc<Open>, usize)>>,
+    /// Set by [`register_mmap`](Fds::register_mmap): `munmap` and `msync`
+    /// write shared mappings back, so [`handlers::mmap`] may make them.
+    writes_back: Cell<bool>,
     terminal: Rc<Terminal>,
 }
 
@@ -469,6 +469,19 @@ impl Terminal {
 }
 
 impl Fds {
+    /// Registers on `p` the syscalls that map files open here: `mmap`,
+    /// and `munmap` and `msync`, which write shared writable mappings back
+    /// (they keep state with `mmap`, so they are registered together).
+    /// [`fd::heap`](heap) registers them with `brk`.
+    pub fn register_mmap(&'static self, p: &Process) {
+        purebin_machine::syscalls!(p, {
+            MMAP   => self.mmap(),
+            MUNMAP => self.munmap(),
+            MSYNC  => self.msync(),
+        });
+        self.writes_back.set(true);
+    }
+
     /// Makes this table (a child's, or an image's after `execve`) hold
     /// the same open files as `from` at the same numbers. They are shared,
     /// with their offsets and flags, as on Linux. With `exec`, the
@@ -500,6 +513,7 @@ impl Fds {
             stdout_file: RefCell::new(None),
             inherited: Cell::new(false),
             shared: RefCell::default(),
+            writes_back: Cell::new(false),
             terminal,
         }));
         subsystem::register_subsystem_for(process, fds);
@@ -1080,7 +1094,9 @@ pub mod handlers {
         /// writing) is a copy too, which [`munmap`] and [`msync`] write back
         /// to the file. Shortcut: it isn't written back at exit, and other
         /// processes' writes don't show up meanwhile. Go's linker writes its
-        /// output this way and unmaps it before closing.
+        /// output this way and unmaps it before closing. UNSUPPORTED unless
+        /// registered with [`Fds::register_mmap`]: another `munmap` would
+        /// lose the writes.
         ///
         /// Code mapped from a file (`PROT_EXEC`, e.g. a shared library) is
         /// named in reports by the file's name.
@@ -1109,6 +1125,11 @@ pub mod handlers {
             let shared = flags & MAP_SHARED != 0 && prot & PROT_WRITE != 0;
             if shared && f.flags() & O_ACCMODE != O_RDWR {
                 return Err(Errno::EACCES);
+            }
+            if shared && !this.writes_back.get() {
+                let (what, how) = ("MAP_SHARED | PROT_WRITE", "fds.register_mmap(p)");
+                let why = "so that munmap writes it back";
+                return Err(ctx.unsupported(format_args!("{what}: register {how}, {why}")));
             }
             let at = map_anonymous(ctx, addr, len, prot, flags & !MAP_SHARED)?;
             if shared {
