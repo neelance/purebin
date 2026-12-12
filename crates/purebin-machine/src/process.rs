@@ -6,13 +6,13 @@
 use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::cell::{Cell, UnsafeCell};
+use core::cell::UnsafeCell;
 use core::marker::PhantomData;
 use core::mem::ManuallyDrop;
 use core::ops::{Deref, DerefMut};
 use core::ptr::addr_of_mut;
 use core::sync::atomic::Ordering::{Acquire, Relaxed, Release};
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize};
+use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, AtomicUsize};
 use core::{fmt, mem, ptr};
 
 use crate::domain::{self, Domain};
@@ -139,11 +139,13 @@ impl Ended {
 /// only to the most processes that existed at once. A tool's executions
 /// are such processes.
 pub struct Process {
-    pub(crate) program: Cell<&'static Program>,
     /// What the scheduler and reports read on any core, without its
-    /// state's lock. Set while no thread of it runs: its slot in the
+    /// state's lock, so atomics. Set while no thread of it runs: its
+    /// program ([`program`](Self::program); `helper_of` reads it from the
+    /// scheduler while another core makes or execs it), its slot in the
     /// process list, its pid, its domain, its address space
     /// ([`mmu::new_space`], `usize::MAX`: none).
+    program: AtomicPtr<Program>,
     index: AtomicUsize,
     pid: AtomicU64,
     domain: AtomicU32,
@@ -203,9 +205,8 @@ impl<T: ?Sized> Drop for StateRef<'_, T> {
     }
 }
 
-// SAFETY: its state is behind its domain's lock (`state()`), its ids are
-// atomics, and `program` changes only with its image (`exec`, a reuse),
-// while no thread of it runs.
+// SAFETY: its state is behind its domain's lock (`state()`); its program
+// and ids are atomics.
 unsafe impl Sync for Process {}
 
 /// Strings a process owns, copied for it at run time: a spawn's or an
@@ -356,14 +357,20 @@ impl Process {
     /// The program it was made from: its binary, name and default
     /// environment. Not its syscall table, which is the process's own.
     pub fn program(&self) -> &'static Program {
-        self.program.get()
+        // SAFETY: always a `&'static Program` (`set_program`, `alloc`).
+        unsafe { &*self.program.load(Acquire) }
+    }
+
+    /// Sets the program it's made from, while no thread of it runs.
+    pub(crate) fn set_program(&self, program: &'static Program) {
+        self.program.store(ptr::from_ref(program).cast_mut(), Release);
     }
 
     /// Sets environment variables, as `"KEY=value"` strings, on its
     /// program: every process of it starts with them unless `execve` gives
     /// others. Default: none.
     pub fn env(&self, envp: &'static [&'static str]) -> &Self {
-        self.program.get().state().envp = envp;
+        self.program().state().envp = envp;
         self
     }
 
@@ -403,14 +410,14 @@ impl Process {
             );
         }
         self.state().image().syscalls[nr] = Some(r);
-        self.program.get().state().handlers[nr] = Some(r.name);
+        self.program().state().handlers[nr] = Some(r.name);
         self
     }
 
     /// Makes unknown syscalls return `-ENOSYS`, logged, instead of stopping
     /// the kernel. Set on its program, for every process of it.
     pub fn permissive(&self) -> &Self {
-        self.program.get().counts.permissive.store(true, Relaxed);
+        self.program().counts.permissive.store(true, Relaxed);
         self
     }
 
@@ -423,14 +430,14 @@ impl Process {
     /// done or stuck they don't count as left: the kernel exits, stops
     /// behind a failure or reports a deadlock as it would without it.
     pub fn helper(&self) -> &Self {
-        self.program.get().counts.helper.store(true, Relaxed);
+        self.program().counts.helper.store(true, Relaxed);
         self
     }
 
     /// Names its program in reports, for every process of it, e.g. `npm`
     /// for `node .../npm-cli.js`. Default: `argv[0]`'s file name.
     pub fn named(&self, name: &'static str) -> &Self {
-        self.program.get().name.set(name);
+        self.program().name.set(name);
         self
     }
 
@@ -438,7 +445,7 @@ impl Process {
     /// process of it. Default: 8 MiB, like Linux's usual `ulimit -s`. It's
     /// demand-zero, so only the pages the program touches use RAM.
     pub fn stack_size(&self, bytes: usize) -> &Self {
-        self.program.get().state().stack_size = bytes;
+        self.program().state().stack_size = bytes;
         self
     }
 
@@ -450,7 +457,7 @@ impl Process {
     /// is a syscall either way, so which wall clock a program sees is its
     /// handler's.
     pub fn no_vdso(&self) -> &Self {
-        self.program.get().state().vdso = false;
+        self.program().state().vdso = false;
         self
     }
 }
@@ -525,7 +532,7 @@ impl Process {
             let p = alloc_frames::<Process>("a process");
             ProcessState::init(addr_of_mut!((*p).state.value) as *mut ProcessState);
             addr_of_mut!((*p).state.in_use).write(AtomicBool::new(false));
-            addr_of_mut!((*p).program).write(Cell::new(program));
+            addr_of_mut!((*p).program).write(AtomicPtr::new(ptr::from_ref(program).cast_mut()));
             addr_of_mut!((*p).index).write(AtomicUsize::new(0));
             addr_of_mut!((*p).pid).write(AtomicU64::new(0));
             addr_of_mut!((*p).domain).write(AtomicU32::new(Domain::DEFAULT.0));
@@ -691,7 +698,7 @@ impl Process {
     /// with [`named`](Self::named), else `argv[0]` without its directory.
     pub fn name(&self) -> &'static str {
         // Used in reports (also inside a panic): never panics itself.
-        self.program.get().name()
+        self.program().name()
     }
 
     /// `argv[0]` without its directory: the binary's file name, for code
@@ -737,7 +744,7 @@ pub(crate) fn helper_of(index: usize) -> bool {
     get()
         .processes
         .get(index)
-        .is_some_and(|p| p.program.get().counts.helper.load(Relaxed))
+        .is_some_and(|p| p.program().counts.helper.load(Relaxed))
 }
 
 /// The address space of process `index`.
@@ -971,7 +978,7 @@ impl Process {
             }
             mem::replace(&mut s.image, ptr::null_mut())
         };
-        self.program.set(program);
+        self.set_program(program);
         self.take_image(program, set_up_image);
         start(self);
         // The old image's instances go, once the new ones took what they

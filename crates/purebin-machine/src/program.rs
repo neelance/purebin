@@ -261,7 +261,7 @@ impl Program {
                 let index = p.index();
                 // SAFETY: a released process: nothing uses its state now.
                 unsafe { ProcessState::init(p.state.value.get()) };
-                p.program.set(self);
+                p.set_program(self);
                 (p, index)
             }
             None => {
