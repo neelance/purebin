@@ -56,7 +56,7 @@ impl Future for Wait {
     /// step that moved wakes the future: the kernel polls it again soon.
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<u32> {
         if !self.goal {
-            graph::graph().goal(self.code);
+            graph::wait_goal(self.code, true);
             self.goal = true;
             cx.waker().wake_by_ref();
             return Poll::Pending;
@@ -67,7 +67,7 @@ impl Future for Wait {
         }
         match graph::in_pass(|| status_of(self.code)) {
             Some(code) => {
-                graph::graph().drop_goal(self.code);
+                graph::wait_goal(self.code, false);
                 self.goal = false;
                 Poll::Ready(code)
             }
@@ -80,7 +80,7 @@ impl Future for Wait {
 impl Drop for Wait {
     fn drop(&mut self) {
         if self.goal {
-            graph::graph().drop_goal(self.code);
+            graph::wait_goal(self.code, false);
         }
     }
 }

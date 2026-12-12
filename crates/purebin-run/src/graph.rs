@@ -24,8 +24,8 @@ use purebin_graph::{Evaluator, ExitCode, FirstFailure, Node, Step};
 use purebin_machine::{Subsystem, clock, cores, subsystem};
 
 /// The kernel's evaluator: the goals, and the scheduler's state between
-/// steps.
-struct Graph(Evaluator);
+/// steps; and how many waits are pending, which step it.
+struct Graph(Evaluator, Cell<usize>);
 
 /// One step of the scheduler over what the goals need: the first needed
 /// node that isn't ready while its inputs are and makes progress (a run
@@ -57,8 +57,10 @@ pub(crate) fn step() -> bool {
 impl Subsystem for Graph {
     /// A needed node waits for something outside (the last step that
     /// moved nothing): a download waiting for DNS, a store path fetched.
+    /// Only while a wait is pending: the waits step the evaluator, so
+    /// with none, that step's answer is about goals gone.
     fn keeps_alive(&self) -> bool {
-        self.0.waits_outside()
+        self.1.get() > 0 && self.0.waits_outside()
     }
     /// Why each node the goals need failed, where a failure starts
     /// ([`Node::why_failed`]).
@@ -104,10 +106,23 @@ pub(crate) fn graph() -> &'static Evaluator {
         subsystem::setting_up().is_none(),
         "the graph's first node is made in setup, not in a process's"
     );
-    let g: &'static Graph = Box::leak(Box::new(Graph(Evaluator::new())));
+    let g: &'static Graph = Box::leak(Box::new(Graph(Evaluator::new(), Cell::new(0))));
     purebin_machine::register_subsystem(g);
     GRAPH.0.set(Some(g));
     &g.0
+}
+
+/// Makes `code` the goal of a pending [`wait`](crate::wait), or drops
+/// it as one (`pending` false): the waits pending step the evaluator.
+pub(crate) fn wait_goal(code: &'static dyn ExitCode, pending: bool) {
+    let g = GRAPH.0.get().expect("a wait makes the graph");
+    if pending {
+        g.0.goal(code);
+        g.1.set(g.1.get() + 1);
+    } else {
+        g.0.drop_goal(code);
+        g.1.set(g.1.get() - 1);
+    }
 }
 
 /// Makes `node` a goal for good: it's kept ready whatever the waits need.
