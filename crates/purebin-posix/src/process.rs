@@ -225,7 +225,7 @@ handler! {
         const RLIMIT_NOFILE: u32 = 7;
         const RLIM_INFINITY: u64 = u64::MAX;
         if pid != 0 && pid as u64 != process::current_process().pid() {
-            return Err(Errno(3)); // ESRCH
+            return Err(Errno::ESRCH);
         }
         if resource > 15 {
             return Err(Errno::EINVAL);
