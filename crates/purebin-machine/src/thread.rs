@@ -55,6 +55,7 @@ use crate::lock::{Locked, LockedGuard};
 use crate::process::{Label, LabelOf, Process};
 use crate::syscall::Errno;
 use crate::trap::TrapFrame;
+use crate::mmu::UserAddr;
 use crate::{clock, goals, irq, klog, mmu, nr, process, signal, simd, subsystem, syscall};
 
 /// Thread slots the table starts with, in the kernel image; it grows
@@ -124,7 +125,7 @@ struct Thread {
     process: usize,
     state: State,
     /// `CLONE_CHILD_CLEARTID` / `set_tid_address`: zeroed and futex-woken at exit.
-    clear_child_tid: u64,
+    clear_child_tid: UserAddr,
     wait: Option<Wait>,
     /// Set when woken with [`OnWake::Restart`]: the deadline of the wait,
     /// reused if the restarted syscall blocks again.
@@ -164,7 +165,7 @@ const EMPTY: Thread = Thread {
     tid: 0,
     process: 0,
     state: State::Free,
-    clear_child_tid: 0,
+    clear_child_tid: UserAddr::NULL,
     wait: None,
     restart_deadline: None,
     frame_saved: false,
@@ -600,7 +601,7 @@ pub fn spawn(frame: TrapFrame, tls: Option<u64>, clear_child_tid: u64) -> Option
     let (s, r) = new_thread(t, process, tid, frame)?;
     simd::save_program(&mut r.fp); // the creating thread's
     r.tpidr = tls.unwrap_or_else(crate::arch::thread_pointer);
-    s.clear_child_tid = clear_child_tid;
+    s.clear_child_tid = UserAddr::new(clear_child_tid);
     Some(tid)
 }
 
@@ -722,7 +723,7 @@ pub fn set_clear_child_tid(addr: u64) {
     let mut sched = sched();
     let t = &mut *sched;
     let cur = t.current();
-    t.slots[cur].clear_child_tid = addr;
+    t.slots[cur].clear_child_tid = UserAddr::new(addr);
 }
 
 /// Sets the clear-child-tid address of `child`'s main thread: a fork
@@ -737,7 +738,7 @@ pub fn set_clear_child_tid_of(child: &Process, addr: u64) {
         .iter_mut()
         .find(|s| s.process == index && s.tid == pid && s.state != State::Free)
     {
-        s.clear_child_tid = addr;
+        s.clear_child_tid = UserAddr::new(addr);
     }
 }
 
@@ -936,10 +937,9 @@ pub fn exit_current(status: u32) {
         let cur = t.current();
         let process = t.slots[cur].process;
         let ctid = t.slots[cur].clear_child_tid;
-        // The program's address, unchecked until here: aligned, mapped
-        // and writable, or nothing is written or woken.
-        if ctid != 0 && mmu::put_user_u32(ctid as usize, 0) {
-            wake_in(t, ctid, usize::MAX);
+        // Aligned, mapped and writable, or nothing is written or woken.
+        if !ctid.is_null() && mmu::put_user_u32(ctid, 0) {
+            wake_in(t, ctid.get(), usize::MAX);
         }
         ended(&mut t.slots[cur]);
         t.core().reschedule = true;

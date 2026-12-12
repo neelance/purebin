@@ -1,11 +1,11 @@
 //! The AArch64 signal frame (`crate::signal`): as Linux lays it out.
 
 use crate::process::Label;
-use crate::signal::{copy_in, copy_out};
 use crate::simd::{self, FpState};
 use crate::syscall::{Ctx, Errno, SysResult};
 use crate::trap::TrapFrame;
-use crate::{mmu, thread};
+use crate::mmu::{self, UserAddr, copy_in, copy_out};
+use crate::thread;
 
 // The frame, as Linux lays it out:
 // - `siginfo` (128 bytes);
@@ -51,9 +51,7 @@ pub(crate) fn enter_handler(
     handler: u64,
     restorer: Option<u64>,
 ) -> bool {
-    // The program's sp: wrapping, so one near 0 gives an address no
-    // program has, which the copy below refuses.
-    let base = frame.sp.wrapping_sub(FRAME_SIZE as u64) & !15;
+    let base = UserAddr::new(frame.sp).below(FRAME_SIZE).align_down(16);
     let mut buf = [0u8; FRAME_SIZE];
     let f = &mut buf[..];
     f[0..4].copy_from_slice(&sig.to_le_bytes()); // si_signo
@@ -82,20 +80,20 @@ pub(crate) fn enter_handler(
         for (i, insn) in TRAMPOLINE_CODE.iter().enumerate() {
             f[TRAMPOLINE + 4 * i..TRAMPOLINE + 4 * i + 4].copy_from_slice(&insn.to_le_bytes());
         }
-        (base as usize + TRAMPOLINE) as u64
+        base.above(TRAMPOLINE).get()
     };
     if !copy_out(base, f) {
         return false;
     }
-    if restorer == base + TRAMPOLINE as u64 {
+    if restorer == base.above(TRAMPOLINE).get() {
         mmu::sync_icache(restorer as usize, restorer as usize + 8);
     }
     frame.x[0] = sig as u64;
-    frame.x[1] = base;
-    frame.x[2] = base + UC as u64;
-    frame.x[29] = base + FRAME_RECORD as u64;
+    frame.x[1] = base.get();
+    frame.x[2] = base.above(UC).get();
+    frame.x[29] = base.above(FRAME_RECORD).get();
     frame.x[30] = restorer;
-    frame.sp = base;
+    frame.sp = base.get();
     frame.pc = handler;
     true
 }
@@ -104,10 +102,10 @@ pub(crate) fn enter_handler(
 /// pointer. The registers and blocked signals the frame holds come back.
 /// `EFAULT` ends the process (`SIGSEGV`), as Linux would.
 pub fn rt_sigreturn(ctx: &mut Ctx<'_>) -> SysResult {
-    let base = ctx.frame.sp;
+    let base = UserAddr::new(ctx.frame.sp);
     let p = ctx.caller();
     let mut buf = [0u8; FRAME_RECORD];
-    if base & 15 != 0 || !copy_in(base, &mut buf) {
+    if !base.is_aligned(16) || !copy_in(base, &mut buf) {
         crate::klog!(
             "{}rt_sigreturn: no signal frame at sp {:#x}; ending the process",
             Label,

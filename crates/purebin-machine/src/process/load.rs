@@ -348,7 +348,8 @@ pub(crate) fn load_program(p: &'static Process, file: &Bytes) -> TrapFrame {
             add_module(b"[vdso]", VDSO_BASE, VDSO_BASE, loaded.end);
         }
         if let Some(at) = vdso_symbol(b"__purebin_counter_hz") {
-            let written = crate::signal::copy_out(at as u64, &arch::counter().1.to_ne_bytes());
+            let rate = arch::counter().1.to_ne_bytes();
+            let written = mmu::copy_out(mmu::UserAddr::new(at as u64), &rate);
             assert!(written, "the vDSO's counter rate is mapped");
         }
         sigreturn = vdso_symbol(b"__kernel_rt_sigreturn").map_or(0, |a| a as u64);

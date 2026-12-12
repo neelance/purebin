@@ -46,7 +46,7 @@ use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 use core::ops::Range;
 use core::sync::atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering};
-use core::{mem, ptr};
+use core::{fmt, mem, ptr};
 
 use bitmap_allocator::{BitAlloc, BitAlloc16M};
 
@@ -986,22 +986,93 @@ pub fn switch_space(idx: usize) {
 pub fn write_user_u32(space: usize, va: usize, value: u32) -> bool {
     let previous = current_space();
     switch_space(space);
-    let ok = put_user_u32(va, value);
+    let ok = put_user_u32(UserAddr::new(va as u64), value);
     switch_space(previous);
     ok
 }
 
+/// An address a program gave or controls (a register, a field it
+/// wrote), as the kernel holds it. It can't be dereferenced: only the
+/// checked copies below read or write through it. Arithmetic on it
+/// wraps, so a value near 0 or the top gives an address no program has,
+/// which they refuse: a bad value is the program's fault (`EFAULT`,
+/// `SIGSEGV`), never a kernel panic.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct UserAddr(u64);
+
+impl UserAddr {
+    pub(crate) const NULL: UserAddr = UserAddr(0);
+
+    pub(crate) fn new(addr: u64) -> UserAddr {
+        UserAddr(addr)
+    }
+    /// The address as the program sees it: for its registers and the
+    /// frames it reads, never to dereference.
+    pub(crate) fn get(self) -> u64 {
+        self.0
+    }
+    pub(crate) fn is_null(self) -> bool {
+        self.0 == 0
+    }
+    /// `n` bytes lower, wrapping.
+    pub(crate) fn below(self, n: usize) -> UserAddr {
+        UserAddr(self.0.wrapping_sub(n as u64))
+    }
+    /// `n` bytes higher, wrapping.
+    pub(crate) fn above(self, n: usize) -> UserAddr {
+        UserAddr(self.0.wrapping_add(n as u64))
+    }
+    /// Rounded down to a multiple of `align`, a power of two.
+    pub(crate) fn align_down(self, align: u64) -> UserAddr {
+        UserAddr(self.0 & !(align - 1))
+    }
+    pub(crate) fn is_aligned(self, align: u64) -> bool {
+        self.0 & (align - 1) == 0
+    }
+}
+
+impl fmt::LowerHex for UserAddr {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::LowerHex::fmt(&self.0, f)
+    }
+}
+
 /// Writes `value` at the program's `va` in the current space, if it is
-/// aligned, mapped and writable; false otherwise, writing nothing. Every
-/// write of a word at an address a program gave goes through here.
-pub(crate) fn put_user_u32(va: usize, value: u32) -> bool {
-    let ok = va.is_multiple_of(4) && user_range(va, 4, true);
+/// aligned, mapped and writable; false otherwise, writing nothing.
+pub(crate) fn put_user_u32(va: UserAddr, value: u32) -> bool {
+    let ok = va.is_aligned(4) && user_range(va.0 as usize, 4, true);
     if ok {
         // SAFETY: `va` is aligned, mapped and writable in the current
         // space (made so just above).
-        unsafe { ptr::write_volatile(va as *mut u32, value) };
+        unsafe { ptr::write_volatile(va.0 as *mut u32, value) };
     }
     ok
+}
+
+/// Copies `data` to the program's memory at `va` in the current space (a
+/// frame is built in the kernel's memory, then copied: program memory is
+/// never a Rust reference, `Ctx::read_user_bytes`). False if it isn't
+/// mapped and writable, writing nothing.
+pub(crate) fn copy_out(va: UserAddr, data: &[u8]) -> bool {
+    if !user_range(va.0 as usize, data.len(), true) {
+        return false;
+    }
+    // SAFETY: mapped and writable in the current space (made so just
+    // above); `data` is the kernel's.
+    unsafe { ptr::copy_nonoverlapping(data.as_ptr(), va.0 as *mut u8, data.len()) };
+    true
+}
+
+/// Copies the program's memory at `va` in the current space into `out`.
+/// False if it isn't mapped.
+pub(crate) fn copy_in(va: UserAddr, out: &mut [u8]) -> bool {
+    if !user_range(va.0 as usize, out.len(), false) {
+        return false;
+    }
+    // SAFETY: mapped in the current space (made so just above); `out` is
+    // the kernel's.
+    unsafe { ptr::copy_nonoverlapping(va.0 as *const u8, out.as_mut_ptr(), out.len()) };
+    true
 }
 
 /// Returns the next-level table under `parent[idx]`, creating it if needed.

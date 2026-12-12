@@ -29,12 +29,12 @@
 //! Shortcuts: no `sigaltstack` (`SA_ONSTACK` runs on the thread's
 //! stack); the `siginfo` holds the signal's number only.
 
-use core::{fmt, ptr};
+use core::fmt;
 
 use crate::process::{Label, Process};
 use crate::syscall::Errno;
 use crate::trap::TrapFrame;
-use crate::{mmu, process, syscall, thread};
+use crate::{process, syscall, thread};
 
 /// `SA_RESTORER`: `restorer` is where the handler returns.
 pub const SA_RESTORER: u64 = 0x0400_0000;
@@ -125,31 +125,6 @@ impl Process {
             thread::interrupt(index, pid, bit(sig));
         }
     }
-}
-
-/// Copies `data` to user memory at `va` in the running process's space
-/// (a frame is built in the kernel's memory, then copied: program memory
-/// is never a Rust reference, `Ctx::read_user_bytes`). False if it isn't
-/// mapped.
-pub(crate) fn copy_out(va: u64, data: &[u8]) -> bool {
-    if !mmu::user_range(va as usize, data.len(), true) {
-        return false;
-    }
-    // SAFETY: mapped and writable in the current space (made so just
-    // above); `data` is the kernel's.
-    unsafe { ptr::copy_nonoverlapping(data.as_ptr(), va as *mut u8, data.len()) };
-    true
-}
-
-/// Copies user memory at `va` into `out`. False if it isn't mapped.
-pub(crate) fn copy_in(va: u64, out: &mut [u8]) -> bool {
-    if !mmu::user_range(va as usize, out.len(), false) {
-        return false;
-    }
-    // SAFETY: mapped in the current space (made so just above); `out` is
-    // the kernel's.
-    unsafe { ptr::copy_nonoverlapping(va as *const u8, out.as_mut_ptr(), out.len()) };
-    true
 }
 
 /// Runs the handler of signal `sig` on the running thread, whose

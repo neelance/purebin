@@ -22,7 +22,7 @@
 
 use super::trap::TrapFrame;
 use crate::nr;
-use crate::signal::{copy_in, copy_out};
+use crate::mmu::{UserAddr, copy_in, copy_out};
 use crate::syscall::{Errno, Native};
 
 const AT_FDCWD: u64 = -100i64 as u64;
@@ -98,10 +98,10 @@ pub(crate) fn translate(frame: &mut TrapFrame) -> Option<Native> {
         nr::ALARM => {
             let new = scratch(frame);
             let ok = put(new, &[0, 0, a[0] as u32 as u64, 0, 0, 0, 0, 0]);
-            let new = if ok { new } else { BAD };
+            let new = if ok { new } else { UserAddr::new(BAD) };
             Native {
                 nr: nr::SETITIMER,
-                args: [ITIMER_REAL, new, new.wrapping_add(32), 0, 0, 0],
+                args: [ITIMER_REAL, new.get(), new.above(32).get(), 0, 0, 0],
                 finish: Some(alarm),
             }
         }
@@ -119,7 +119,7 @@ pub(crate) fn translate(frame: &mut TrapFrame) -> Option<Native> {
                 0
             } else {
                 let mut tv = [0u8; 16];
-                if copy_in(a[4], &mut tv) {
+                if copy_in(UserAddr::new(a[4]), &mut tv) {
                     let sec = u64::from_ne_bytes(tv[..8].try_into().unwrap());
                     let usec = u64::from_ne_bytes(tv[8..].try_into().unwrap());
                     timespec(frame, sec, usec.saturating_mul(1000))
@@ -147,7 +147,7 @@ fn arch_prctl(code: u32, addr: u64) -> u64 {
             super::set_thread_pointer(addr);
             0
         }
-        ARCH_GET_FS if copy_out(addr, &super::thread_pointer().to_ne_bytes()) => 0,
+        ARCH_GET_FS if copy_out(UserAddr::new(addr), &super::thread_pointer().to_ne_bytes()) => 0,
         ARCH_GET_FS => EFAULT,
         _ => EINVAL,
     }
@@ -160,8 +160,8 @@ fn time(frame: &TrapFrame, _: u64) -> Result<u64, Errno> {
     if !copy_in(scratch(frame), &mut sec) {
         return Err(Errno::EFAULT);
     }
-    let tloc = frame.syscall_args()[0];
-    if tloc != 0 && !copy_out(tloc, &sec) {
+    let tloc = UserAddr::new(frame.syscall_args()[0]);
+    if !tloc.is_null() && !copy_out(tloc, &sec) {
         return Err(Errno::EFAULT);
     }
     Ok(u64::from_ne_bytes(sec))
@@ -171,7 +171,7 @@ fn time(frame: &TrapFrame, _: u64) -> Result<u64, Errno> {
 /// it had left, rounded up (0: none).
 fn alarm(frame: &TrapFrame, _: u64) -> Result<u64, Errno> {
     let mut old = [0u8; 16];
-    if !copy_in(scratch(frame) + 32 + 16, &mut old) {
+    if !copy_in(scratch(frame).above(32 + 16), &mut old) {
         return Err(Errno::EFAULT);
     }
     let sec = u64::from_ne_bytes(old[..8].try_into().unwrap());
@@ -182,13 +182,12 @@ fn alarm(frame: &TrapFrame, _: u64) -> Result<u64, Errno> {
 /// Where a translated call's structures go (64 bytes): below the
 /// program's stack, under its 128-byte red zone, where the thread keeps
 /// nothing.
-fn scratch(frame: &TrapFrame) -> u64 {
-    // Wrapping: an sp near 0 gives an address `put` refuses.
-    frame.sp().wrapping_sub(128 + 64) & !15
+fn scratch(frame: &TrapFrame) -> UserAddr {
+    UserAddr::new(frame.sp()).below(128 + 64).align_down(16)
 }
 
 /// Writes `words` at `at`; false if that faults.
-fn put(at: u64, words: &[u64]) -> bool {
+fn put(at: UserAddr, words: &[u64]) -> bool {
     let mut bytes = [0u8; 64];
     for (b, w) in bytes.chunks_mut(8).zip(words) {
         b.copy_from_slice(&w.to_ne_bytes());
@@ -199,5 +198,5 @@ fn put(at: u64, words: &[u64]) -> bool {
 /// Writes a `timespec` at [`scratch`]: its address, or [`BAD`].
 fn timespec(frame: &TrapFrame, sec: u64, nsec: u64) -> u64 {
     let at = scratch(frame);
-    if put(at, &[sec, nsec]) { at } else { BAD }
+    if put(at, &[sec, nsec]) { at.get() } else { BAD }
 }

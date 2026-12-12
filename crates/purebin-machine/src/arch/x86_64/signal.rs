@@ -14,7 +14,7 @@
 //!   pointer's red zone (128 bytes).
 
 use crate::process::Label;
-use crate::signal::{copy_in, copy_out};
+use crate::mmu::{UserAddr, copy_in, copy_out};
 use crate::simd::{self, FpState};
 use crate::syscall::{Ctx, Errno, SysResult};
 use crate::thread;
@@ -97,12 +97,10 @@ pub(crate) fn enter_handler(
     handler: u64,
     restorer: Option<u64>,
 ) -> bool {
-    // The program's rsp: wrapping, so one near 0 gives an address no
-    // program has, which the copies below refuse.
-    let below_red_zone = frame.rsp.wrapping_sub(128);
-    let fp_at = below_red_zone.wrapping_sub((FP_SIZE + 4) as u64) & !63;
+    let below_red_zone = UserAddr::new(frame.rsp).below(128);
+    let fp_at = below_red_zone.below(FP_SIZE + 4).align_down(64);
     // At the handler's entry, rsp + 8 is 16-byte aligned, as after a call.
-    let base = (fp_at.wrapping_sub(FRAME_SIZE as u64) & !15).wrapping_sub(8);
+    let base = fp_at.below(FRAME_SIZE).align_down(16).below(8);
 
     let mut fp = FpState::ZERO;
     simd::save_program(&mut fp);
@@ -128,20 +126,20 @@ pub(crate) fn enter_handler(
     put(f, SC + SEGMENTS, frame.cs | frame.ss << 48); // cs, gs, fs, ss: 16 bits each
     put(f, SC + TRAPNO, if frame.vector < 32 { frame.vector } else { 0 });
     put(f, SC + OLDMASK, blocked);
-    put(f, SC + FPSTATE, fp_at);
+    put(f, SC + FPSTATE, fp_at.get());
     put(f, UC_SIGMASK, blocked);
     f[INFO..INFO + 4].copy_from_slice(&sig.to_le_bytes()); // si_signo
     f[TRAMPOLINE..TRAMPOLINE + TRAMPOLINE_CODE.len()].copy_from_slice(&TRAMPOLINE_CODE);
-    let restorer = restorer.unwrap_or(base + TRAMPOLINE as u64);
+    let restorer = restorer.unwrap_or(base.above(TRAMPOLINE).get());
     put(f, 0, restorer);
     if !copy_out(fp_at, &fp_area) || !copy_out(base, f) {
         return false;
     }
     frame.rdi = sig as u64;
-    frame.rsi = base + INFO as u64;
-    frame.rdx = base + UC as u64;
+    frame.rsi = base.above(INFO).get();
+    frame.rdx = base.above(UC).get();
     frame.rax = 0;
-    frame.rsp = base;
+    frame.rsp = base.get();
     frame.rip = handler;
     frame.rflags &= !(1 << 10 | 1 << 8); // DF and TF off, as Linux
     true
@@ -153,7 +151,7 @@ pub(crate) fn enter_handler(
 /// those a program may set. `EFAULT` ends the process (`SIGSEGV`), as
 /// Linux would.
 pub fn rt_sigreturn(ctx: &mut Ctx<'_>) -> SysResult {
-    let base = ctx.frame.rsp.wrapping_sub(8); // as in `enter_handler`
+    let base = UserAddr::new(ctx.frame.rsp).below(8); // as in `enter_handler`
     let p = ctx.caller();
     let mut buf = [0u8; INFO];
     if !copy_in(base, &mut buf) {
@@ -166,9 +164,9 @@ pub fn rt_sigreturn(ctx: &mut Ctx<'_>) -> SysResult {
         return Err(Errno::EFAULT);
     }
     let f = &buf[..];
-    let fp_at = get(f, SC + FPSTATE);
+    let fp_at = UserAddr::new(get(f, SC + FPSTATE));
     let mut fp = FpState::ZERO;
-    if fp_at != 0 {
+    if !fp_at.is_null() {
         if !copy_in(fp_at, &mut fp.bytes) {
             crate::klog!(
                 "{}rt_sigreturn: no FP state at {:#x}; ending the process",
