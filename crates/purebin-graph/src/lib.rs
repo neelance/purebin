@@ -200,16 +200,19 @@ impl ExitCode for FirstFailure {
 /// address: a walk asks whether it has listed every node it meets, and a
 /// map's runs are thousands. The scheduler walks before each step, so the
 /// index is a hash set kept between walks: no allocation once grown.
+/// The third field is the walk's path: the addresses of the nodes whose
+/// inputs it is visiting.
 #[derive(Default)]
-pub struct List(Vec<&'static dyn Node>, Addresses);
+pub struct List(Vec<&'static dyn Node>, Addresses, Vec<usize>);
 
 impl List {
     pub const fn new() -> List {
-        List(Vec::new(), Addresses::new())
+        List(Vec::new(), Addresses::new(), Vec::new())
     }
     fn clear(&mut self) {
         self.0.clear();
         self.1.clear();
+        self.2.clear();
     }
     /// Adds `node` at the end and returns its index.
     fn push(&mut self, node: &'static dyn Node) -> usize {
@@ -284,8 +287,13 @@ fn address(node: &'static dyn Node) -> usize {
 }
 
 /// Puts into `list` every node `goals` reach, each once, inputs before
-/// what needs them, from the goals in their order. A cycle ends at the
-/// node already listed.
+/// what needs them, from the goals in their order.
+///
+/// Panics on a cycle. A node takes its inputs when it's made, so the API
+/// can't build one; a harness could only through interior mutability (a
+/// mapping reading its own map's reader out of a `OnceCell`). Such a
+/// graph would never become ready, and its runs would hold each other's
+/// results for good.
 pub fn walk(goals: &[&'static dyn Node], list: &mut List) {
     list.clear();
     for g in goals {
@@ -295,11 +303,19 @@ pub fn walk(goals: &[&'static dyn Node], list: &mut List) {
 
 fn visit(node: &'static dyn Node, list: &mut List) {
     if list.contains(node) {
+        if let Some(at) = list.2.iter().position(|&a| a == address(node)) {
+            panic!(
+                "graph: a cycle of {} nodes: a node is among its own inputs",
+                list.2.len() - at
+            );
+        }
         return;
     }
-    // Listed before its inputs (a cycle ends here), moved after them.
+    // Listed before its inputs, moved after them.
     let at = list.push(node);
+    list.2.push(address(node));
     node.inputs(&mut |i| visit(i, list));
+    list.2.pop();
     list.0[at..].rotate_left(1);
 }
 

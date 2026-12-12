@@ -93,17 +93,15 @@ use purebin_run::Run;
 /// `tool.run`, which gives the same run for the same arguments and inputs.
 /// It holds them ([`Hold`]), and through them what they read.
 pub struct Graph {
-    merged: Vec<&'static Run>,
-    holds: Vec<Hold>,
+    merged: Vec<(&'static Run, Hold)>,
 }
 
 impl Graph {
     /// Merges `run`'s output into the map's result: the map reads it, so
     /// it runs, and so do the runs whose outputs it reads.
     pub fn merge(&mut self, run: &'static Run) {
-        if !self.merged.iter().any(|r| ptr::eq(*r, run)) {
-            self.merged.push(run);
-            self.holds.push(Hold::new(run));
+        if !self.merged.iter().any(|(r, _)| ptr::eq(*r, run)) {
+            self.merged.push((run, Hold::new(run)));
         }
     }
 }
@@ -121,11 +119,10 @@ pub struct Map {
     mapping: Box<dyn Fn(&Tree, &mut Graph)>,
     /// The input's tree's hash the evaluation is for.
     seen: Cell<Option<[u8; 32]>>,
-    /// The evaluation's merged runs. The scheduler advances the first that
-    /// can go, in order.
-    merged: RefCell<Vec<&'static Run>>,
-    /// The holds on them, which keep them and what they read.
-    holds: RefCell<Vec<Hold>>,
+    /// The evaluation's merged runs, each with the hold that keeps it and
+    /// what it reads. The scheduler advances the first that can go, in
+    /// order.
+    merged: RefCell<Vec<(&'static Run, Hold)>>,
     /// The output tree, or why there's none.
     result: RefCell<Option<Result<Tree, String>>>,
     made_from: RefCell<Vec<Made>>,
@@ -163,7 +160,6 @@ impl Map {
             mapping: Box::new(mapping),
             seen: Cell::new(None),
             merged: RefCell::default(),
-            holds: RefCell::default(),
             result: RefCell::new(None),
             made_from: RefCell::default(),
             publishes: Cell::new(0),
@@ -194,7 +190,7 @@ impl Map {
 
     /// The merged runs, a copy: asking them may ask the map again.
     fn merged(&self) -> Vec<&'static Run> {
-        self.merged.borrow().clone()
+        self.merged.borrow().iter().map(|(r, _)| *r).collect()
     }
 
     /// The merged runs that ended with a nonzero status.
@@ -245,13 +241,9 @@ impl Map {
     /// more lets go of its result.
     fn evaluate(&self) {
         self.seen.set(Some(self.input.tree().hash()));
-        let mut g = Graph {
-            merged: Vec::new(),
-            holds: Vec::new(),
-        };
+        let mut g = Graph { merged: Vec::new() };
         purebin_run::mapping(|| (self.mapping)(&self.input.tree(), &mut g));
-        *self.merged.borrow_mut() = g.merged;
-        let old = mem::replace(&mut *self.holds.borrow_mut(), g.holds);
+        let old = mem::replace(&mut *self.merged.borrow_mut(), g.merged);
         drop(old);
         *self.result.borrow_mut() = None;
     }
@@ -260,7 +252,6 @@ impl Map {
     /// sets their outputs as the result, or the failed runs as why not.
     fn conclude(&self) {
         let made = self.outcomes().expect("map: every run ready or failed");
-        let merged = self.merged.borrow();
         let failed: Vec<String> = made
             .iter()
             .filter_map(|m| match m {
@@ -272,7 +263,8 @@ impl Map {
             })
             .collect();
         let result = if failed.is_empty() {
-            let outputs: Vec<Tree> = merged
+            let outputs: Vec<Tree> = self
+                .merged()
                 .iter()
                 .map(|r| r.outcome().expect("map: a run with its result").1)
                 .collect();
@@ -283,7 +275,6 @@ impl Map {
         if result.is_ok() {
             self.publishes.set(self.publishes.get() + 1);
         }
-        drop(merged);
         *self.made_from.borrow_mut() = made;
         *self.result.borrow_mut() = Some(result);
     }

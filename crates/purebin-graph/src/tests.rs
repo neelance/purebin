@@ -130,12 +130,13 @@ fn walk_follows_the_goals_order() {
 }
 
 #[test]
-fn walk_ends_a_cycle() {
+#[should_panic(expected = "graph: a cycle of 2 nodes")]
+fn walk_rejects_a_cycle() {
     let l = log();
     let a = node("a", l, &[]);
     let b = node("b", l, &[a]);
     a.inputs.borrow_mut().push(b);
-    assert_eq!(walked(&[b]), ["a", "b"]);
+    walked(&[b]);
 }
 
 #[test]
