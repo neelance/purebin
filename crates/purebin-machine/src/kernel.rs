@@ -8,7 +8,7 @@ use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize};
 use core::{ptr, slice};
 
 use crate::exit_code::{Goal, goal};
-use crate::process::{Life, Process};
+use crate::process::{Abort, Life, Process};
 use crate::program::{Binary, Image, Program, ProgramState};
 use crate::subsystem::Subsystem;
 use crate::{cores, domain, mmu};
@@ -31,6 +31,9 @@ pub(crate) struct Config {
     /// Processes to release once the kernel is idle
     /// ([`Process::release_when_idle`]).
     pub(crate) releasing: Table<&'static Process>,
+    /// Processes whose launch failed, aborted once the kernel lock is let
+    /// go of ([`Process::launch`]).
+    pub(crate) failed_launches: Table<(&'static Process, Abort)>,
     /// Polled from boot on.
     pub(crate) goals: Table<&'static dyn Goal>,
 }
@@ -150,6 +153,7 @@ impl Config {
             subsystems: Table::new(),
             free: Table::new(),
             releasing: Table::new(),
+            failed_launches: Table::new(),
             goals: Table::new(),
         }
     }

@@ -1353,6 +1353,11 @@ fn idle_duty(me: usize, now: u64) -> Option<u64> {
             return None; // it started something: maybe more at once
         }
     }
+    // What the subsystems did made a poll due (a launch that failed):
+    // polled before deciding, as it may end a process.
+    if subsystem::is_due() {
+        return None;
+    }
     // Kept alive only changes under the kernel lock, held here.
     let kept_alive = goals::kept_alive();
     let v = view_now(me);

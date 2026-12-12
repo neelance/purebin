@@ -130,8 +130,9 @@ pub trait Subsystem {
 /// Under the kernel lock.
 pub(crate) fn poll_devices() -> bool {
     DUE.store(false, SeqCst);
+    let ended = crate::process::end_failed_launches();
     virtio::ack_interrupts();
-    let woke = subsystems().fold(false, |woke, s| s.poll() | woke);
+    let woke = subsystems().fold(ended, |woke, s| s.poll() | woke);
     let next = subsystems().filter_map(|s| s.poll_at()).min();
     let next = next.map_or(u64::MAX, |t| t.max(clock::uptime_ns() + POLL_AT_MIN_NS));
     if next < POLL_AT.swap(next, Relaxed) {
@@ -187,6 +188,17 @@ pub fn poll_soon() {
 /// A device's interrupt came (`irq`).
 pub(crate) fn devices_interrupted() {
     DUE.store(true, SeqCst);
+}
+
+/// Something is due when the kernel lock is let go of (a failed launch's
+/// abort): never acted on here, under the caller.
+pub(crate) fn due() {
+    DUE.store(true, SeqCst);
+}
+
+/// True if a poll is due ([`due`], an interrupt, a connection changed).
+pub(crate) fn is_due() -> bool {
+    DUE.load(SeqCst)
 }
 
 /// When the devices are due a poll with nothing having come (ns since

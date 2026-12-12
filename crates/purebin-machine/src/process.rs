@@ -502,7 +502,11 @@ impl Process {
 
     /// Loads the binary into a fresh address space and starts its main
     /// thread (tid `pid`), then switches back to the caller's address
-    /// space.
+    /// space. A launch that fails (the binary missing, or not one it can
+    /// load) never ends the process here: it's aborted once the kernel
+    /// lock is let go of ([`end_failed_launches`]), so whoever started it
+    /// (`Program::spawn`'s caller) has recorded it before its end is
+    /// reported ([`Subsystem::process_exited`]).
     pub(crate) fn launch(&'static self) {
         let caller = try_current_process().map(|p| p.index());
         let (index, pid) = (self.index(), self.pid());
@@ -516,7 +520,7 @@ impl Process {
             s.modules = Modules::new();
         }
         let Some(elf) = self.program().binary_for(self) else {
-            self.abort("its binary isn't in its files", true);
+            self.launch_failed("its binary isn't in its files", true);
             return;
         };
         switch_process(index);
@@ -524,7 +528,7 @@ impl Process {
             Ok(frame) => thread::spawn_main(frame, index, pid),
             // A file the program's: the run ends, run again once its
             // files change (not on a backoff: the same file fails again).
-            Err(why) => self.abort(why, false),
+            Err(why) => self.launch_failed(why, false),
         }
         // Back to the caller's address space, if it was another process.
         if let Some(c) = caller.filter(|&c| {
@@ -700,6 +704,12 @@ impl Process {
         crate::klog!("[{}] run aborted: {why}", self.name());
         self.state().life = Life::Ended(Ended::Aborted(Abort { why, retry }));
         end_process(self);
+    }
+
+    /// Its launch failed: aborted once the kernel lock is let go of.
+    fn launch_failed(&'static self, why: &'static str, retry: bool) {
+        get().failed_launches.grow((self, Abort { why, retry }));
+        crate::subsystem::due();
     }
 
     /// Ends the run going on with `signal`, which another process sent it
@@ -1151,4 +1161,15 @@ fn let_go_of_image(image: *mut Image, program: &'static Program) {
     if img.pooled {
         program.state().pool.grow(image);
     }
+}
+
+/// Aborts the processes whose launch failed ([`Process::launch`]), under
+/// the kernel lock as the devices are polled. True if there were any.
+pub(crate) fn end_failed_launches() -> bool {
+    let mut any = false;
+    while let Some((p, a)) = get().failed_launches.pop() {
+        p.abort(a.why, a.retry);
+        any = true;
+    }
+    any
 }
