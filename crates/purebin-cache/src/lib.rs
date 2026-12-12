@@ -1756,10 +1756,11 @@ fn level2<'a>(l1: &[u8], shape: &[u8], reads: impl Iterator<Item = &'a [u8; 32]>
     ac_key("result", [l1, shape].into_iter().chain(reads.map(|r| &r[..])))
 }
 
-/// The version of how [`ac_key`] encodes a key's parts. A key made in
-/// another encoding is another key, so its record is a miss, never
-/// misread.
-const KEYS: &str = "parts with lengths";
+/// The version of how [`ac_key`] encodes a key's parts, and of what a
+/// record promises: a `(hash, path)` record comes with that part's own
+/// contents. A key made in another version is another key, so its record
+/// is a miss, never misread.
+const KEYS: &str = "parts stored on their own";
 
 /// The key (hex) in `ac` of a record of kind `kind` about `parts`: the
 /// hash of [`KEYS`], the kind and the parts, each after its length, so
