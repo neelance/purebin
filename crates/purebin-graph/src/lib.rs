@@ -49,6 +49,10 @@ use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 /// before they execute; goals pull what they need through them. `Any`, so
 /// what looks at the graph (a dashboard) can tell the kinds it shows
 /// apart.
+///
+/// Nodes are told apart by their address. So a node has a size (a
+/// zero-sized one panics: leaked, they all share an address), and isn't
+/// another node's first field (where it would share its owner's).
 pub trait Node: Any {
     /// True if its value is there and up to date, so a node needing it may
     /// advance (a repository's checkout once it is done).
@@ -282,10 +286,12 @@ impl Deref for List {
     }
 }
 
-/// A node's identity: its address. Zero-sized nodes leaked all share one
-/// (`Box::leak` of a unit struct), so they would be taken for one node:
-/// panics on them.
-fn address(node: &'static dyn Node) -> usize {
+/// A node's identity: its address ([`Node`]'s docs), what the graph and
+/// what looks at it (a map, a dashboard) tell nodes apart by. Zero-sized
+/// nodes leaked all share one (`Box::leak` of a unit struct), so they
+/// would be taken for one node: panics on them.
+#[doc(hidden)]
+pub fn address(node: &'static dyn Node) -> usize {
     assert!(
         size_of_val(node) > 0,
         "graph: a node is zero-sized; nodes are told apart by address, and zero-sized ones share one (give it a field)"
@@ -296,8 +302,9 @@ fn address(node: &'static dyn Node) -> usize {
 /// Puts into `list` every node `goals` reach, each once, inputs before
 /// what needs them, from the goals in their order.
 ///
-/// Panics on a cycle, and on a zero-sized node. A node takes its inputs when it's made, so the API
-/// can't build one; a harness could only through interior mutability (a
+/// Panics on a zero-sized node ([`Node`]'s docs), and on a cycle. A node
+/// takes its inputs when it's made, so the API can't build a cycle; a
+/// harness could only through interior mutability (a
 /// mapping reading its own map's reader out of a `OnceCell`). Such a
 /// graph would never become ready, and its runs would hold each other's
 /// results for good.

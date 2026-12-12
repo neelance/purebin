@@ -59,7 +59,7 @@ use alloc::vec::Vec;
 use core::any::Any;
 use core::cell::RefCell;
 
-use purebin_graph::Node;
+use purebin_graph::{Node, address as addr};
 use purebin_machine::{Kernel, clock};
 use purebin_net::{Net, Sockets};
 use purebin_posix::fd::Fds;
@@ -267,16 +267,11 @@ fn as_run(node: &'static dyn Node) -> Option<&'static Run> {
     (node as &'static dyn Any).downcast_ref::<Run>()
 }
 
-/// Where `node` is: which node it is.
-fn addr(node: &'static dyn Node) -> usize {
-    node as *const dyn Node as *const () as usize
-}
-
 impl Dashboard {
     /// `r`'s id: its position among the runs shown so far. A run shown for
     /// the first time gets file `reads-<id>`: what its last execution read.
     fn id(&'static self, r: &'static Run) -> usize {
-        let at = r as *const Run as usize;
+        let at = addr(r);
         if let Some(&id) = self.shown.borrow().get(&at) {
             return id;
         }

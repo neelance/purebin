@@ -85,7 +85,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::any::Any;
 use core::cell::{Cell, OnceCell, RefCell};
-use core::{fmt, mem, ptr};
+use core::{fmt, mem};
 
 use purebin_graph::{ExitCode, List, Node, Step};
 use purebin_posix::fs::{Hold, Tree, Var};
@@ -244,7 +244,7 @@ impl Map {
 
 /// True if `a` and `b` are the same variable.
 fn same(a: &'static dyn Var, b: &'static dyn Var) -> bool {
-    ptr::addr_eq(a as *const dyn Var, b as *const dyn Var)
+    purebin_graph::address(a) == purebin_graph::address(b)
 }
 
 /// Where the failure of `layer` starts: what it and its inputs, all the
@@ -263,7 +263,8 @@ fn failure_start(layer: &'static dyn Var) -> String {
 fn parts(node: &'static dyn Node, parts_: &mut Vec<&'static dyn Node>) {
     let is_run = (node as &'static dyn Any).downcast_ref::<Run>().is_some();
     if is_run || node.group().is_some() {
-        if !parts_.iter().any(|p| ptr::addr_eq(*p, node)) {
+        let at = purebin_graph::address(node);
+        if !parts_.iter().any(|&p| purebin_graph::address(p) == at) {
             parts_.push(node);
         }
     } else {
