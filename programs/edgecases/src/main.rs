@@ -25,8 +25,14 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let files = Files::new(fds, root);
     let poll = Poll::new(fds);
 
-    // Static, calling musl.
-    process::startup(p);
+    // Static, calling musl. process::startup without its ioctl: this one
+    // knows descriptors (FIOCLEX).
+    purebin_machine::syscalls!(p, {
+        SET_TID_ADDRESS   => process::set_tid_address,
+        SCHED_GETAFFINITY => process::sched_getaffinity_all_cpus,
+        EXIT_GROUP        => process::exit,
+        IOCTL             => fds.ioctl(),
+    });
     mem::heap(p);
     fd::io(p, fds);
     purebin_machine::syscalls!(p, {

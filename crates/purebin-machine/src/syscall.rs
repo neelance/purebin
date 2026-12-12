@@ -718,6 +718,7 @@ fn constant_name(nr: usize, i: usize, value: u64) -> Option<&'static str> {
             0x5414 => "TIOCSWINSZ",
             0x541b => "FIONREAD",
             0x5421 => "FIONBIO",
+            0x5450 => "FIONCLEX",
             0x5451 => "FIOCLEX",
             _ => return None,
         }),

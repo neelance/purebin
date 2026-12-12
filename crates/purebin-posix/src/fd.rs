@@ -677,6 +677,15 @@ impl Fds {
         Ok(())
     }
 
+    /// Sets or clears `fd`'s close-on-exec flag (`F_SETFD`, `FIOCLEX`).
+    fn set_cloexec(&self, fd: FdNum, on: bool) -> SysResult {
+        self.entry(fd.raw())?; // open, and usable here
+        if let Some(Some(entry)) = self.table.borrow_mut().get_mut(fd.raw() as usize) {
+            entry.cloexec = on;
+        }
+        Ok(0)
+    }
+
     /// Puts `file` at exactly `fd`, closing what was there (`dup3`).
     fn replace(&self, fd: usize, file: Rc<Open>, cloexec: bool) -> Result<(), Errno> {
         if fd >= MAX_FDS {
@@ -1049,12 +1058,7 @@ pub mod handlers {
                     this.install_from(arg as usize, e.file, cmd == F_DUPFD_CLOEXEC)
                 }
                 F_GETFD => Ok(if e.cloexec { FD_CLOEXEC } else { 0 }),
-                F_SETFD => {
-                    if let Some(Some(entry)) = this.table.borrow_mut().get_mut(fd.raw() as usize) {
-                        entry.cloexec = arg & FD_CLOEXEC != 0;
-                    }
-                    Ok(0)
-                }
+                F_SETFD => this.set_cloexec(fd, arg & FD_CLOEXEC != 0),
                 F_SETLK | F_SETLKW | F_OFD_SETLK | F_OFD_SETLKW => Ok(0),
                 F_SETFL => {
                     const O_ASYNC: u64 = 0o20000;
@@ -1077,22 +1081,44 @@ pub mod handlers {
         }
     }
 
+/// A terminal's `ioctl` request: type `'T'`, but not one of the `FIO*`
+/// requests that share it and apply to any descriptor (`FIONREAD`,
+/// `FIONBIO`, `FIONCLEX`, `FIOCLEX`, `FIOASYNC`, `FIOQSIZE`).
+fn is_terminal_request(request: u32) -> bool {
+    const FIO: [u32; 6] = [0x541b, 0x5421, 0x5450, 0x5451, 0x5452, 0x5460];
+    (request >> 8) & 0xff == b'T' as u32 && !FIO.contains(&(request & 0xffff))
+}
+
     handler! {
-        /// `ioctl(fd, request, arg)`: `FIONBIO` turns `O_NONBLOCK` on or off
-        /// (`*arg` nonzero: on), as `fcntl(F_SETFL)` does; libuv makes its
-        /// descriptors non-blocking this way. Other requests fail with
-        /// `ENOTTY`, as [`console::ioctl_not_a_tty`](crate::console::ioctl_not_a_tty):
-        /// nothing is a terminal.
+        /// `ioctl(fd, request, arg)`:
+        /// - `FIONBIO` turns `O_NONBLOCK` on or off (`*arg` nonzero: on), as
+        ///   `fcntl(F_SETFL)` does; libuv makes its descriptors non-blocking
+        ///   this way.
+        /// - `FIOCLEX` and `FIONCLEX` set and clear close-on-exec, as
+        ///   `fcntl(F_SETFD)` does.
+        /// - A terminal's requests (`TCGETS`, `TIOCGWINSZ`, ...) fail with
+        ///   `ENOTTY`, as [`console::ioctl_not_a_tty`](crate::console::ioctl_not_a_tty):
+        ///   nothing is a terminal.
+        ///
+        /// Other requests (`FIONREAD`, `FICLONE`, ...) are UNSUPPORTED: they
+        /// aren't questions about a terminal, and a quiet `ENOTTY` would be
+        /// a wrong answer the program may ignore.
         pub fn ioctl(this: &Fds, ctx, fd: FdNum, request: u32, arg: UserPtr<i32>) -> SysResult {
             const FIONBIO: u32 = 0x5421;
+            const FIONCLEX: u32 = 0x5450;
+            const FIOCLEX: u32 = 0x5451;
             let e = this.entry(fd.raw())?;
-            if request != FIONBIO {
-                return Err(Errno::ENOTTY);
+            match request {
+                FIONBIO => {
+                    let on = arg.read(ctx)? != 0;
+                    let keep = e.file.flags() & !O_NONBLOCK;
+                    e.file.flags.set(keep | if on { O_NONBLOCK } else { 0 });
+                    Ok(0)
+                }
+                FIOCLEX | FIONCLEX => this.set_cloexec(fd, request == FIOCLEX),
+                r if is_terminal_request(r) => Err(Errno::ENOTTY),
+                r => Err(ctx.unsupported(format_args!("ioctl request {r:#x}"))),
             }
-            let on = arg.read(ctx)? != 0;
-            let keep = e.file.flags() & !O_NONBLOCK;
-            e.file.flags.set(keep | if on { O_NONBLOCK } else { 0 });
-            Ok(0)
         }
     }
 

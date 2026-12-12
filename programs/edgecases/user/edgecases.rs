@@ -131,6 +131,7 @@ unsafe extern "C" {
     fn lseek(fd: c_int, off: i64, whence: c_int) -> i64;
     fn ftruncate(fd: c_int, len: i64) -> c_int;
     fn fcntl(fd: c_int, cmd: c_int, ...) -> c_int;
+    fn ioctl(fd: c_int, request: c_int, ...) -> c_int;
     fn dup(fd: c_int) -> c_int;
     fn dup2(old: c_int, new: c_int) -> c_int;
     fn dup3(old: c_int, new: c_int, flags: c_int) -> c_int;
@@ -201,6 +202,7 @@ const EEXIST: c_int = 17;
 const ENOTDIR: c_int = 20;
 const EISDIR: c_int = 21;
 const EINVAL: c_int = 22;
+const ENOTTY: c_int = 25;
 const ESPIPE: c_int = 29;
 const EPIPE: c_int = 32;
 const ENAMETOOLONG: c_int = 36;
@@ -229,6 +231,9 @@ const F_GETFD: c_int = 1;
 const F_GETFL: c_int = 3;
 const F_SETFL: c_int = 4;
 const F_DUPFD_CLOEXEC: c_int = 1030;
+const TCGETS: c_int = 0x5401;
+const FIONCLEX: c_int = 0x5450;
+const FIOCLEX: c_int = 0x5451;
 const SEEK_SET: c_int = 0;
 const SEEK_CUR: c_int = 1;
 
@@ -309,6 +314,7 @@ fn err(e: c_int) -> *const c_char {
         ENOTDIR => c"ENOTDIR",
         EISDIR => c"EISDIR",
         EINVAL => c"EINVAL",
+        ENOTTY => c"ENOTTY",
         ENOSYS => c"ENOSYS",
         ENAMETOOLONG => c"ENAMETOOLONG",
         ENOTEMPTY => c"ENOTEMPTY",
@@ -1018,6 +1024,23 @@ unsafe fn fd_checks() {
             c"F_GETFD after open with and without O_CLOEXEC: %d %d\n".as_ptr(),
             fcntl(g, F_GETFD),
             fcntl(h, F_GETFD),
+        );
+        let r = ioctl(h, FIOCLEX);
+        printf(
+            c"ioctl FIOCLEX: %s, F_GETFD %d\n".as_ptr(),
+            res(r as c_long),
+            fcntl(h, F_GETFD),
+        );
+        let r = ioctl(h, FIONCLEX);
+        printf(
+            c"ioctl FIONCLEX: %s, F_GETFD %d\n".as_ptr(),
+            res(r as c_long),
+            fcntl(h, F_GETFD),
+        );
+        let mut termios = [0u8; 64];
+        printf(
+            c"ioctl TCGETS on a file: %s\n".as_ptr(),
+            res(ioctl(h, TCGETS, termios.as_mut_ptr()) as c_long),
         );
         printf(
             c"close: %s, again: %s\n".as_ptr(),

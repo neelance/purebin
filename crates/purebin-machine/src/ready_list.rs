@@ -21,6 +21,7 @@
     b!(nr::CLOSE, fds.close(), purebin_posix::fd::Fds, FDS, ""),
     b!(nr::DUP, fds.dup(), purebin_posix::fd::Fds, FDS, "shares the open file and its offset"),
     b!(nr::DUP3, fds.dup3(), purebin_posix::fd::Fds, FDS, "dup2 on AArch64; closes the target silently"),
+    b!(nr::IOCTL, fds.ioctl(), purebin_posix::fd::Fds, FDS, "FIONBIO, FIOCLEX, FIONCLEX; a terminal's requests ENOTTY (nothing is a terminal); others UNSUPPORTED"),
     b!(nr::FCNTL, fds.fcntl(), purebin_posix::fd::Fds, FDS, "F_DUPFD, close-on-exec kept, locks always granted, F_SETFL toggles O_APPEND"),
     b!(nr::FSTAT, fds.fstat(), purebin_posix::fd::Fds, FDS, "files and directories 0755, owned by root; stdio a tty"),
     b!(nr::FTRUNCATE, fds.ftruncate(), purebin_posix::fd::Fds, FDS, ""),
