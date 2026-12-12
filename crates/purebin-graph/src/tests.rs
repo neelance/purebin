@@ -7,14 +7,17 @@ use std::vec::Vec;
 
 use super::*;
 
-/// A node for tests: ready when told, or once advanced (if `moves`);
-/// records each advance in `log`.
+/// A node for tests: ready when told, or once advanced (as `answer`
+/// says); records each advance in `log`.
 struct T {
     name: &'static str,
     inputs: RefCell<Vec<&'static dyn Node>>,
     ready: Cell<bool>,
     /// What its `advance` answers (a `Moved` makes it ready).
     answer: Cell<Step>,
+    /// A `MovedOn` makes it ready too (as a run answered from the cache),
+    /// else it stays not ready (as a run that started executing).
+    settles: Cell<bool>,
     log: &'static RefCell<Vec<&'static str>>,
 }
 
@@ -33,6 +36,7 @@ fn node(
         inputs: RefCell::new(inputs),
         ready: Cell::new(false),
         answer: Cell::new(Step::Moved),
+        settles: Cell::new(false),
         log,
     }))
 }
@@ -49,7 +53,7 @@ impl Node for T {
     fn advance(&self) -> Step {
         self.log.borrow_mut().push(self.name);
         let answer = self.answer.get();
-        if matches!(answer, Step::Moved | Step::Settled) {
+        if answer == Step::Moved || (answer == Step::MovedOn && self.settles.get()) {
             self.ready.set(true);
         }
         answer
@@ -215,7 +219,7 @@ fn step_skips_ready_nodes_and_those_whose_inputs_arent() {
 fn step_goes_on_past_a_node_that_moved_quietly() {
     let l = log();
     let a = node("a", l, &[]);
-    a.answer.set(Step::MovedQuietly);
+    a.answer.set(Step::MovedOn);
     let b = node("b", l, &[]);
     let c = node("c", l, &[]);
     let e = evaluator(&[a, b, c]);
@@ -440,7 +444,8 @@ fn evaluator_takes_goals_made_while_advancing() {
 fn step_goes_on_past_a_node_that_settled() {
     let l = log();
     let a = node("a", l, &[]);
-    a.answer.set(Step::Settled);
+    a.answer.set(Step::MovedOn);
+    a.settles.set(true);
     let b = node("b", l, &[a]);
     let c = node("c", l, &[]);
     let e = evaluator(&[b, c]);
@@ -541,9 +546,10 @@ fn a_goal_made_between_slices_is_walked_into_the_round() {
 fn a_slice_is_told_which_nodes_moved() {
     let l = log();
     let [a, b, c] = ["a", "b", "c"].map(|n| node(n, l, &[]));
-    a.answer.set(Step::MovedQuietly);
+    a.answer.set(Step::MovedOn);
     b.answer.set(Step::Waits);
-    c.answer.set(Step::Settled);
+    c.answer.set(Step::MovedOn);
+    c.settles.set(true);
     let e: Evaluator = Evaluator::new();
     for t in [a, b, c] {
         e.goal(t);
@@ -633,7 +639,7 @@ fn an_advance_that_waits_leaves_the_pass_as_it_was() {
         unreachable!()
     };
     assert_eq!(pa, pb);
-    let (c, d) = (seen(Step::MovedQuietly), seen(Step::Waits));
+    let (c, d) = (seen(Step::MovedOn), seen(Step::Waits));
     let e = evaluator(&[c, d]);
     assert_eq!(e.step(), Step::Moved);
     let [pc, pd] = last_seen(&[c, d])[..] else {
@@ -655,7 +661,7 @@ fn in_pass_goes_on_with_the_last_step_unless_something_changed() {
     // A change from outside: a new one.
     assert_ne!(in_pass(6, pass), step);
     // A step that moved: a new one too.
-    let b = seen(Step::MovedQuietly);
+    let b = seen(Step::MovedOn);
     let e = evaluator(&[b]);
     assert_eq!(e.step_for(5, &|_| false), Some(Step::Moved));
     let moved = last_seen(&[b])[0];

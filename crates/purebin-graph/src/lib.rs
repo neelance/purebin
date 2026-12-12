@@ -102,17 +102,16 @@ pub enum Step {
     /// Something changed (a run started or ended, a decision, a result),
     /// so the scheduler looks at the graph again.
     Moved,
-    /// It moved, and nothing another node sees changed: it isn't ready,
-    /// before or after, and its only new inputs are new nodes (a run asking
-    /// the action cache again while its lookup goes on, or starting its
-    /// execution). The step goes on past it and the new nodes are walked in
-    /// the next one, so the work per move doesn't grow with the graph.
-    MovedQuietly,
-    /// It moved and lists no node it didn't before (a run answered from the
-    /// action cache, ready now). What the walk listed still holds, so the
-    /// step goes on past it, asking anew what's ready. Hits come in
-    /// batches, and one walk takes them all.
-    Settled,
+    /// It moved, and what the walk listed still holds: the step goes on
+    /// past it, asking anew what's ready, and a new pass begins. Either it
+    /// became ready and lists no node it didn't before (a run answered from
+    /// the action cache: hits come in batches, and one walk takes them
+    /// all), or nothing another node sees changed: it isn't ready, before
+    /// or after, and its only new inputs are new nodes, walked in the next
+    /// step (a run asking the action cache again while its lookup goes on,
+    /// or starting its execution), so the work per move doesn't grow with
+    /// the graph.
+    MovedOn,
     /// Nothing to do now: it waits for a thread (a run's execution) or
     /// another node. It changed nothing another node's readiness sees, so
     /// what the nodes said in the pass still holds ([`pass`]).
@@ -658,7 +657,7 @@ impl Evaluator {
     /// node that isn't ready while its inputs are is advanced, in order.
     /// The step ends at the first that returns [`Step::Moved`], so what it
     /// did (a run stored, a tree published) is there for the next
-    /// decision; [`Step::MovedQuietly`] and [`Step::Settled`] don't end it.
+    /// decision; [`Step::MovedOn`] doesn't end it.
     /// Returns [`Step::Moved`] if a node moved, else
     /// [`Step::WaitsOutside`] if one waits for the outside, else
     /// [`Step::Waits`]. A step that moved nothing sets
@@ -670,7 +669,7 @@ impl Evaluator {
     /// [`step`](Evaluator::step) in slices: it stops after a node once
     /// `out_of_time` says so, and returns `None`; the next call goes on
     /// from there. `out_of_time` is told whether that node moved and the
-    /// step went on past it ([`Step::MovedQuietly`], [`Step::Settled`]),
+    /// step went on past it ([`Step::MovedOn`]),
     /// so a slice can count from the last move. So the kernel can poll
     /// devices while a step over a big graph takes long. The step is a
     /// round over the needed list, and it ends as
@@ -743,7 +742,7 @@ impl Evaluator {
                 let step = Pass::advance(node);
                 match step {
                     Step::Moved => return Some(Step::Moved),
-                    Step::MovedQuietly | Step::Settled => {
+                    Step::MovedOn => {
                         r.moved = true;
                         went_on = true;
                     }

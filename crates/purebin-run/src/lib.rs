@@ -796,7 +796,7 @@ impl Node for Run {
             *self.seen.borrow_mut() = now;
             self.ready_in.set(None);
             if stands {
-                return Step::Settled;
+                return Step::MovedOn;
             }
             self.again.set(again);
             self.ask();
@@ -829,8 +829,9 @@ impl Run {
     /// map, never reaching the goals after it.
     fn moved(&self) -> Step {
         match *self.state.borrow() {
-            State::Waiting(_) | State::Fetching | State::Running(_) => Step::MovedQuietly,
-            State::Ended(..) => Step::Settled,
+            State::Waiting(_) | State::Fetching | State::Running(_) | State::Ended(..) => {
+                Step::MovedOn
+            }
             State::Asking => Step::Moved,
         }
     }
