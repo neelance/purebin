@@ -194,6 +194,44 @@ Reference paths are relative to the upstream repositories:
   `Run` dropping its result there instead of counting users,
   purebin-map without `Graph::run`, the six programs, docs).
 
+## The harness's future drives the graph
+
+- **The kernel polls setup's future, and it drives the evaluator.**
+  Today the evaluator is a subsystem stepped whenever the kernel is
+  idle, and a harness's steps are a `purebin_run::task`, a node the
+  evaluator polls: control runs kernel → evaluator → the harness's code.
+  Turned around, it runs kernel → the future setup returns (and each
+  `k.serve` future) → evaluator:
+  - `wait(x)` drives evaluation: polled, it makes `x` a goal for this
+    poll, takes an evaluator step, and is ready once `x`'s code is known.
+    The goals are then exactly what the polled futures wait for now (what
+    the `unneeded()` idea above needs). A wait still answers only on a
+    later poll than the one that asked, so it never sees a status from
+    before an edit made just before it.
+  - The waker is real: a poll whose step moved wakes its future, and the
+    kernel polls again soon (as a subsystem's `idle` returning true does
+    today); with nothing moved, the kernel decides as now (exit,
+    deadlock, stop behind a failure).
+  - `Task` and `task()` go, with the waker check that finds the polling
+    task and the `Known` adapter: setup returns `async move { .. }`, a
+    step a helper builds is a future the block awaits, and nested steps
+    are nested futures (many-nodes: 300 async blocks, no nodes).
+- Open questions:
+  - Library goals (`graph::goal` in the downloads, git, the mirror) stay
+    ready "for whoever asks"; driven only by waits, a node no wait
+    reaches never moves. Probably each is reached through a run something
+    waits for, so those goals could go; check each.
+  - Several futures (the exit code, servers) wait for different nodes,
+    and the evaluator walks all its goals at once: each poll registers
+    its future's waits and steps with everyone's. One evaluator shared,
+    not a graph per future.
+  - The kernel's one decision point still asks the evaluator whether a
+    node waits for the outside (`keeps_alive`) and what failed (exit
+    105): keep it registered for those, stepped only from `wait`.
+- Size: about +200 −350 (the machine's waker and its polling in the
+  idle loop, `purebin_run` without `Task`, about 40 harnesses without
+  the `task(..)` wrapper, docs).
+
 ## Action cache
 
 - **Skipping unchanged directories when checking reads**: remembering the
