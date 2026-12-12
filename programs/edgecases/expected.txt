@@ -1,6 +1,7 @@
 cond broadcast: 4 of 4 woke
 futex wait_bitset timeout: ETIMEDOUT, waited >= 20ms: yes, < 1s: yes
 futex wait_bitset value mismatch: EAGAIN
+futex requeue of 0: then woken at the target: 1
 epoll_ctl on a regular file: EPERM
 epoll_wait 50ms with unrelated eventfd writes: 0 events, waited >= 50ms: yes, < 200ms: yes
 EPOLLET eventfd: after a write 1, again 0, after another write 1

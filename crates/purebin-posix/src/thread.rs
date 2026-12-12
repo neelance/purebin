@@ -215,8 +215,6 @@ handler! {
             }
             return Err(ctx.unsupported(format_args!("futex bitset {val3:#x} (only FUTEX_BITSET_MATCH_ANY)")));
         }
-        // Like Linux, a wake or requeue of 0 threads still wakes one.
-        let count = |n: u32| (n as i32).max(1) as usize;
         match cmd {
             FUTEX_WAIT | FUTEX_WAIT_BITSET => {
                 if addr.read(ctx)? != val {
@@ -232,7 +230,8 @@ handler! {
             }
             FUTEX_WAKE | FUTEX_WAKE_BITSET => {
                 addr.read(ctx)?; // EFAULT check
-                Ok(thread::wake(addr.addr(), count(val)) as u64)
+                // Like Linux's futex_wake, a wake of 0 (or < 0) threads wakes one.
+                Ok(thread::wake(addr.addr(), (val as i32).max(1) as usize) as u64)
             }
             FUTEX_REQUEUE | FUTEX_CMP_REQUEUE => {
                 if cmd == FUTEX_CMP_REQUEUE && addr.read(ctx)? != val3 {
@@ -241,10 +240,11 @@ handler! {
                 addr2.read(ctx)?; // EFAULT check
                 // The 4th argument is a count here, not a timeout pointer.
                 let max_requeue = timeout.addr() as u32 as i32;
-                if max_requeue < 0 {
+                if max_requeue < 0 || (val as i32) < 0 {
                     return Err(Errno::EINVAL);
                 }
-                let woken = thread::wake(addr.addr(), count(val));
+                // Unlike a wake, a requeue wakes exactly `val`: musl passes 0.
+                let woken = thread::wake(addr.addr(), val as usize);
                 let moved = thread::requeue(addr.addr(), addr2.addr(), max_requeue as usize);
                 // Linux returns woken + requeued for CMP_REQUEUE, woken for REQUEUE.
                 Ok(if cmd == FUTEX_CMP_REQUEUE { woken + moved } else { woken } as u64)

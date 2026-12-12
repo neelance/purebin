@@ -248,6 +248,9 @@ const MAP_ANONYMOUS: c_int = 0x20;
 const MAP_FIXED_NOREPLACE: c_int = 0x100000;
 const MAP_FAILED: *mut c_void = !0usize as *mut c_void;
 
+const FUTEX_WAIT: c_int = 0;
+const FUTEX_WAKE: c_int = 1;
+const FUTEX_CMP_REQUEUE: c_int = 4;
 const FUTEX_WAIT_BITSET: c_int = 9;
 const FUTEX_PRIVATE_FLAG: c_int = 128;
 const FUTEX_BITSET_MATCH_ANY: c_uint = 0xffffffff;
@@ -395,6 +398,34 @@ unsafe fn cond_broadcast() {
             pthread_join(t[i], null_mut());
         }
         printf(c"cond broadcast: %d of 4 woke\n".as_ptr(), *&raw const WOKE);
+    }
+}
+
+// --- futex: a requeue that wakes 0 threads wakes none (unlike FUTEX_WAKE) ---
+static mut FROM: c_int = 0;
+static mut TO: c_int = 0;
+
+unsafe extern "C" fn from_waiter(_arg: *mut c_void) -> *mut c_void {
+    unsafe {
+        let p = &raw mut FROM;
+        syscall(SYS_FUTEX, p, FUTEX_WAIT | FUTEX_PRIVATE_FLAG, 0, null::<timespec>());
+        null_mut()
+    }
+}
+
+unsafe fn futex_requeue_none() {
+    unsafe {
+        let mut t: pthread_t = 0;
+        pthread_create(&mut t, null(), from_waiter, null_mut());
+        // Until the waiter is moved: wake 0, requeue 1, expecting FROM == 0.
+        let (from, to) = (&raw mut FROM, &raw mut TO);
+        let op = FUTEX_CMP_REQUEUE | FUTEX_PRIVATE_FLAG;
+        while syscall(SYS_FUTEX, from, op, 0, 1usize, to, 0) < 1 {
+            usleep(1000);
+        }
+        let woken = syscall(SYS_FUTEX, to, FUTEX_WAKE | FUTEX_PRIVATE_FLAG, 1);
+        pthread_join(t, null_mut());
+        printf(c"futex requeue of 0: then woken at the target: %ld\n".as_ptr(), woken);
     }
 }
 
@@ -1247,6 +1278,7 @@ unsafe extern "C" fn main() -> c_int {
     unsafe {
         cond_broadcast();
         futex_bitset();
+        futex_requeue_none();
         epoll_checks();
         mem_checks();
         io_checks();
