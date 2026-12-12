@@ -911,17 +911,38 @@ impl Files {
         Errno::EIO
     }
 
-    /// [`FileSystem::fetch`] for the file at `path`; `Ok` for a path that
-    /// isn't a file.
+    /// Waits for the bytes of the file at `path` ([`wait_for`](Self::wait_for));
+    /// `Ok` for a path that isn't a file.
     #[doc(hidden)]
-    pub fn fetch_at(&self, path: &[u8]) -> Result<(), Option<u64>> {
+    pub fn wait_at(&self, ctx: &mut Ctx<'_>, path: &[u8]) -> Result<(), Errno> {
         match self.walk(path, true) {
-            Ok(Walked {
-                fs,
-                node: Some(node),
-                ..
-            }) => fs.fetch(node),
+            Ok(w @ Walked { node: Some(node), .. }) => {
+                self.wait_for(ctx, w.fs, node, w.full.as_bytes())
+            }
             _ => Ok(()),
+        }
+    }
+
+    /// Waits for file `node`'s bytes if they aren't here yet, as in a tree
+    /// read from the action cache ([`FileSystem::fetch`]): every path that
+    /// opens, runs or copies up a file goes through here. `Err` stops the
+    /// handler: while they're coming, the caller blocks and the syscall
+    /// starts over when they come (the error is never seen); if they
+    /// can't be had, [`lost`](Self::lost). `p` is the resolved path.
+    pub(super) fn wait_for(
+        &self,
+        ctx: &mut Ctx<'_>,
+        fs: &dyn FileSystem,
+        node: usize,
+        p: &[u8],
+    ) -> Result<(), Errno> {
+        match fs.fetch(node) {
+            Ok(()) => Ok(()),
+            Err(Some(key)) => {
+                ctx.block_for_host(key, None, OnWake::Restart);
+                Err(Errno::EAGAIN)
+            }
+            Err(None) => Err(self.lost(ctx, p)),
         }
     }
 
@@ -1445,15 +1466,7 @@ pub mod handlers {
                 return Err(Errno::ELOOP); // O_NOFOLLOW on a link
             }
             let is_dir = is_dir(&st);
-            // A file whose bytes aren't here yet: opened once they are.
-            match fs.fetch(node) {
-                Ok(()) => {}
-                Err(Some(key)) => {
-                    ctx.block_for_host(key, None, OnWake::Restart);
-                    return Ok(0);
-                }
-                Err(None) => return Err(this.lost(ctx, w.full.as_bytes())),
-            }
+            this.wait_for(ctx, fs, node, w.full.as_bytes())?;
             if flags & O_DIRECTORY != 0 && !is_dir {
                 return Err(Errno::ENOTDIR);
             }
@@ -1466,7 +1479,7 @@ pub mod handlers {
                 if !truncates && let Some(r) = this.reads(fs) {
                     r.opened(w.rel.as_bytes(), node, &fs.open(node, Access::READ)?);
                 }
-                match this.for_write(&w, node)? {
+                match this.for_write(ctx, &w, node)? {
                     Written::Layer(node) => {
                         if truncates {
                             let layer = this.layer();
@@ -1566,7 +1579,7 @@ pub mod handlers {
             if is_dir(&w.fs.stat(node)) {
                 return Err(Errno::EISDIR);
             }
-            let Written::Layer(node) = this.for_write(&w, node)? else { return Err(Errno::EINVAL) }; // a device
+            let Written::Layer(node) = this.for_write(ctx, &w, node)? else { return Err(Errno::EINVAL) }; // a device
             let layer = this.layer();
             layer.truncate(node, length as usize).map_err(|e| limit_error(ctx, layer, e))?;
             Ok(0)

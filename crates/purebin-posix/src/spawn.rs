@@ -475,17 +475,7 @@ pub mod handlers {
             // A binary whose bytes aren't here yet (a tree read from the
             // action cache): run once they are.
             if let Some(files) = this.files_of(me) {
-                match files.fetch_at(e.full.as_bytes()) {
-                    Ok(()) => {}
-                    Err(Some(key)) => {
-                        ctx.block_for_host(key, None, OnWake::Restart);
-                        return Ok(0);
-                    }
-                    Err(None) => {
-                        let full = e.full.trim_start_matches('/').as_bytes().to_vec();
-                        return Err(files.lost(ctx, &full));
-                    }
-                }
+                files.wait_at(ctx, e.full.as_bytes())?;
             }
             let on_exec = this.kinds.borrow().iter().find(|k| ptr::eq(k.program, me.program())).and_then(|k| k.on_exec.clone());
             let decision = match on_exec {

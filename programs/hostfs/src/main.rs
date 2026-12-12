@@ -1,5 +1,5 @@
 //! Kernel for `hostfs`: a host directory (`share/`, served by xtask) mounted
-//! read-only at /app, checked against Linux. See NOTES.md.
+//! read-only at /app, checked against Linux, and writable at /work. See NOTES.md.
 
 #![no_std]
 #![no_main]
@@ -22,7 +22,9 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let root = Tree::empty();
     let fds = Fds::new(p);
     let files = Files::new(fds, root);
-    files.mount_read_only("/app", Host::new(purebin_host::host_dir!("../share")));
+    let share = Host::new(purebin_host::host_dir!("../share"));
+    files.mount_read_only("/app", share);
+    files.mount("/work", share); // writes go to the program's layer
 
     process::startup(p);
     mem::heap(p);
@@ -34,6 +36,8 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
         FACCESSAT  => files.faccessat(),
         MKDIRAT    => files.mkdirat(),
         UNLINKAT   => files.unlinkat(),
+        RENAMEAT   => files.renameat(),
+        TRUNCATE   => files.truncate(),
         FCNTL      => fds.fcntl(),
         GETDENTS64 => fds.getdents64(),
     });

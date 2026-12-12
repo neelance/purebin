@@ -142,8 +142,9 @@ impl Files {
     }
 
     /// The layer's node for `p` (normalized), copying it up from below if
-    /// it isn't there yet.
-    fn copy_up(&self, p: &[u8]) -> Result<usize, Errno> {
+    /// it isn't there yet. A file's bytes are waited for
+    /// ([`wait_for`](Files::wait_for)).
+    fn copy_up(&self, ctx: &mut Ctx<'_>, p: &[u8]) -> Result<usize, Errno> {
         if let Layered::Entry(node) = self.layer().at(p) {
             return Ok(node);
         }
@@ -154,6 +155,7 @@ impl Files {
         } else if is_dir(&st) {
             CopyUp::Dir
         } else {
+            self.wait_for(ctx, fs, node, p)?;
             CopyUp::File {
                 data: fs.contents(node).ok_or(Errno::EIO)?,
             }
@@ -178,7 +180,12 @@ impl Files {
     /// What to write for `node` at walked path `w`: the layer's node,
     /// copied up from below first, or the file itself where the layer
     /// doesn't cover it (`/dev/null`).
-    pub(super) fn for_write(&self, w: &Walked, node: usize) -> Result<Written, Errno> {
+    pub(super) fn for_write(
+        &self,
+        ctx: &mut Ctx<'_>,
+        w: &Walked,
+        node: usize,
+    ) -> Result<Written, Errno> {
         if w.under.read_only {
             return Err(Errno::EROFS);
         }
@@ -188,7 +195,7 @@ impl Files {
         if self.is_layer(w.fs) {
             return Ok(Written::Layer(node));
         }
-        Ok(Written::Layer(self.copy_up(w.full.as_bytes())?))
+        Ok(Written::Layer(self.copy_up(ctx, w.full.as_bytes())?))
     }
 
     /// Makes a directory at walked path `w`, where nothing is. It is
@@ -264,7 +271,7 @@ impl Files {
         {
             return Err(Errno::EISDIR);
         }
-        self.copy_up(f)?;
+        self.copy_up(ctx, f)?;
         self.copy_up_parents(t);
         layer.rename(ctx, f, t)?;
         if below {

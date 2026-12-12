@@ -12,10 +12,16 @@ through a directory, a dangling link, a path of more than 16 names, a
 and after `lseek`, and the errors of a read-only mount (`ENOENT`, `ENOTDIR`,
 `EROFS` for writing, creating, `mkdir`, `unlink`, `access(W_OK)`).
 
+The same directory is also mounted writable at `/work`, where writes go
+to the program's layer, never to `share/`. There the program renames
+and truncates files it never opened, whose bytes aren't here yet: both
+wait for them. These last five lines of `expected.txt` were written by
+hand (on Linux they would change `share/`).
+
 The program sorts listings itself (file systems differ in order), and
 prints no inode numbers, link counts or times. `expected.txt` is the output
-of the same binary on Linux (7.1, arm64, a Podman VM), identical over two
-runs, with `share/` bind-mounted read-only at `/app` in a chroot:
+of the same binary on Linux (7.1, arm64, a Podman VM), but for those
+last lines, identical over two runs, with `share/` bind-mounted read-only at `/app` in a chroot:
 
 ```bash
 COPYFILE_DISABLE=1 tar --no-xattrs -cf /tmp/hostfs.tar bin/hostfs share

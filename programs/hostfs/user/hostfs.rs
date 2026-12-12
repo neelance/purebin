@@ -106,6 +106,8 @@ unsafe extern "C" {
     fn mkdir(path: *const c_char, mode: c_uint) -> c_int;
     fn unlink(path: *const c_char) -> c_int;
     fn access(path: *const c_char, mode: c_int) -> c_int;
+    fn rename(from: *const c_char, to: *const c_char) -> c_int;
+    fn truncate(path: *const c_char, len: i64) -> c_int;
 }
 
 const O_RDONLY: c_int = 0;
@@ -344,6 +346,20 @@ unsafe extern "C" fn main() -> c_int {
             c"access R_OK".as_ptr(),
             access(c"/app/hello.txt".as_ptr(), R_OK),
         );
+
+        // The same directory mounted writable at /work: renaming and
+        // truncating files nobody opened yet (their bytes aren't here).
+        try_errno(
+            c"rename".as_ptr(),
+            rename(c"/work/run.sh".as_ptr(), c"/work/moved.sh".as_ptr()),
+        );
+        cat(c"/work/moved.sh".as_ptr());
+        try_errno(
+            c"truncate".as_ptr(),
+            truncate(c"/work/sub/note.txt".as_ptr(), 7),
+        );
+        cat(c"/work/sub/note.txt".as_ptr());
+        printf(c"\n".as_ptr());
         0
     }
 }

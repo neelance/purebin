@@ -22,3 +22,8 @@ mkdir: Read-only file system
 unlink: Read-only file system
 access W_OK: Read-only file system
 access R_OK: ok
+rename: ok
+/work/moved.sh: #!/bin/sh
+echo hi
+truncate: ok
+/work/sub/note.txt: a note,
