@@ -462,6 +462,26 @@ fn a_change_between_slices_asks_every_node_again() {
 }
 
 #[test]
+fn a_walk_between_slices_leaves_the_round_its_list() {
+    let l = log();
+    let a = node("a", l, &[]);
+    a.answer.set(Step::Waits);
+    let b = node("b", l, &[]);
+    let g = node("g", l, &[a, b]);
+    let e: Evaluator = Evaluator::new();
+    e.goal(g);
+    assert_eq!(e.step_for(0, &|_| true), None); // a, of [a, b, g]
+    // The same nodes in another order: a dashboard's walk lists [b, a, g].
+    *g.inputs.borrow_mut() = vec![b as &'static dyn Node, a];
+    let mut listed = Vec::new();
+    e.needed(&mut |n| listed.push(name_of(n)));
+    assert_eq!(listed, ["b", "a", "g"]);
+    // The round goes on over its own list: b, which moves, is asked.
+    assert_eq!(e.step_for(0, &|_| false), Some(Step::Moved));
+    assert_eq!(*l.borrow(), ["a", "b"]);
+}
+
+#[test]
 fn a_goal_made_between_slices_is_walked_into_the_round() {
     let l = log();
     let [a, b, c] = ["a", "b", "c"].map(|n| {

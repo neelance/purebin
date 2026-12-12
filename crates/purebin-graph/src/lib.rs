@@ -503,8 +503,9 @@ pub fn failures(needed: &[&'static dyn Node], each: &mut dyn FnMut(fmt::Argument
 
 /// The goals (nodes kept ready) and the scheduler's state between steps:
 /// the list of the nodes they need, and whether the last step that moved
-/// nothing waits for the outside. The list is reused, so a step allocates
-/// nothing once it has grown. `purebin_run::graph` keeps the kernel's as a
+/// nothing waits for the outside. The list is the step's alone (a round
+/// cut short goes on over it while the goals are the same) and reused, so
+/// a step allocates nothing once it has grown. `purebin_run::graph` keeps the kernel's as a
 /// subsystem.
 pub struct Evaluator {
     goals: RefCell<Vec<&'static dyn Node>>,
@@ -568,23 +569,37 @@ impl Evaluator {
         self.changed_goals.set(self.changed_goals.get() + 1);
     }
 
-    /// Walks the goals into the reused list, like [`walk`] (a goal made
-    /// meanwhile is walked too), and calls `f` with it. The walk and `f`
-    /// are one [`pass`]: a node whose inputs depend on readiness (a map's on
-    /// its runs' outcomes) asks each node once, and the step finds those
-    /// answers kept.
-    fn with_needed<R>(&self, changes: Option<u64>, f: impl FnOnce(&[&'static dyn Node]) -> R) -> R {
-        let _pass = Pass::begin_with(changes);
-        let mut list = self.needed.take();
+    /// Walks the goals into `list`, like [`walk`] (a goal made meanwhile
+    /// is walked too).
+    fn walk_goals(&self, list: &mut List) {
         list.clear();
         let mut i = 0;
         while let Some(g) = self.goals.borrow().get(i).copied() {
-            visit(g, &mut list);
+            visit(g, list);
             i += 1;
         }
+    }
+
+    /// Walks the goals into the step's reused list and calls `f` with it.
+    /// The walk and `f` are one [`pass`]: a node whose inputs depend on
+    /// readiness (a map's on its runs' outcomes) asks each node once, and
+    /// the step finds those answers kept.
+    fn with_needed<R>(&self, changes: u64, f: impl FnOnce(&[&'static dyn Node]) -> R) -> R {
+        let _pass = Pass::begin_with(Some(changes));
+        let mut list = self.needed.take();
+        self.walk_goals(&mut list);
         let r = f(&list);
         self.needed.set(list);
         r
+    }
+
+    /// Walks the goals into a list of its own, not the step's (a round cut
+    /// short goes on over that), and calls `f` with it, in a pass.
+    fn with_walked<R>(&self, f: impl FnOnce(&[&'static dyn Node]) -> R) -> R {
+        let _pass = Pass::begin_with(None);
+        let mut list = List::new();
+        self.walk_goals(&mut list);
+        f(&list)
     }
 
     /// Calls `f` with the list the last walk made, without walking again,
@@ -620,18 +635,11 @@ impl Evaluator {
     pub fn step_for(&self, changes: u64, out_of_time: &dyn Fn(bool) -> bool) -> Option<Step> {
         let goals = self.changed_goals.get();
         let cut = self.round.take();
-        let listed = || {
-            let list = self.needed.take();
-            let len = list.len();
-            self.needed.set(list);
-            len
-        };
         let step = match cut {
-            Some(r) if r.goals == goals && r.len == listed() => self
-                .with_listed(changes, |needed| {
-                    self.ask(needed, cut, goals, changes, out_of_time)
-                }),
-            _ => self.with_needed(Some(changes), |needed| {
+            Some(r) if r.goals == goals => self.with_listed(changes, |needed| {
+                self.ask(needed, cut, goals, changes, out_of_time)
+            }),
+            _ => self.with_needed(changes, |needed| {
                 self.ask(needed, cut, goals, changes, out_of_time)
             }),
         };
@@ -714,12 +722,12 @@ impl Evaluator {
 
     /// Tells `each` every node the goals need, inputs first ([`walk`]).
     pub fn needed(&self, each: &mut dyn FnMut(&'static dyn Node)) {
-        self.with_needed(None, |needed| needed.iter().for_each(|&n| each(n)))
+        self.with_walked(|needed| needed.iter().for_each(|&n| each(n)))
     }
 
     /// Tells `each` why each node the goals need failed ([`failures`]).
     pub fn failures(&self, each: &mut dyn FnMut(fmt::Arguments<'_>)) {
-        self.with_needed(None, |needed| failures(needed, each))
+        self.with_walked(|needed| failures(needed, each))
     }
 }
 
