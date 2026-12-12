@@ -6,3 +6,6 @@ make: ran 2x, 0 cache hits; sum: ran 2x
 -- /make.txt back, /sum.txt edited; the host lost big.bin
 sum: 4 files, 1572887 bytes, fnv 8e31cc3e064cff32
 make: ran 3x, 1 cache hits; sum: ran 4x
+-- /make.txt edited again
+sum: 4 files, 1572895 bytes, fnv c2bf313b525fb97f
+make: ran 3x, 2 cache hits; sum: ran 5x

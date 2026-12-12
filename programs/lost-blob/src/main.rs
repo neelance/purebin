@@ -8,7 +8,9 @@
 //! also forgets the results this boot read or stored) and `sum.txt`
 //! changes. `make`'s first result is a hit read back from the host; `sum`
 //! executes, can't have the large file, and is aborted; `make` executes
-//! again, then `sum`. See NOTES.md.
+//! again, then `sum`. Then `make.txt` is edited again: `make`'s second
+//! result has the same output, which is a hit with the tree its last
+//! execution made. See NOTES.md.
 
 #![no_std]
 #![no_main]
@@ -35,11 +37,13 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
         .file("/sum.txt", b"sum\n");
     let v1 = v0.file("/make.txt", b"make, edited\n");
     let v2 = v0.file("/sum.txt", b"sum, edited\n");
+    let v3 = v1.file("/sum.txt", b"sum, edited\n");
     let input = Source::new();
     input.set(v0);
     let edits = [
         ("/make.txt edited", v1),
         ("/make.txt back, /sum.txt edited; the host lost big.bin", v2),
+        ("/make.txt edited again", v3),
     ];
     let make = Tool::new(k, "/bin/make", &["/src"], c_syscalls).files(
         "/bin",

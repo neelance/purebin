@@ -6,7 +6,7 @@ executes again.
 
 `make` writes `/out/big.bin` (1.5 MiB: a blob of its own, fetched when
 opened) and `/out/small.txt`; `sum` reads `make`'s output at `/in` and
-the input at `/in/src`. The input moves through three versions
+the input at `/in/src`. The input moves through four versions
 (a `Source` setup's `async` block sets to each):
 
 1. both execute;
@@ -20,7 +20,12 @@ the input at `/in/src`. The input moves through three versions
    decides again (the hit holding a lost blob is a miss now) and
    executes, and `sum`'s execution is aborted with no result
    (`INPUT_LOST`: not an aborted run's 104 and backoff), deciding again
-   once `make` is ready, and executes: `sum` ran 4x, once aborted.
+   once `make` is ready, and executes: `sum` ran 4x, once aborted;
+4. `/make.txt` edited again: `make`'s result for it, read back from
+   the host, has the same output as the one whose blob was lost. The
+   cache knows an output's tree once, whichever results have it: the
+   one lost was replaced when `make` stored it again, so it's a hit
+   with that tree, and only `sum` executes.
 
 `make`'s output is over 1 MiB: its record holds its hash, and its
 contents are stored when `sum` first executes over it (`Var::used`);
