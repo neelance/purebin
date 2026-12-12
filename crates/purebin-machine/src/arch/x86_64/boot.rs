@@ -18,7 +18,7 @@ use core::sync::atomic::AtomicU64;
 
 use super::PerCore;
 use crate::cores::MAX_CORES;
-use crate::{Kernel, cores, domain, goals, irq, kernel, kstack, mmu, thread, trap};
+use crate::{Kernel, cores, domain, exit_code, goals, irq, kernel, kstack, mmu, thread, trap};
 
 /// Where the other cores start (real mode: a page below 1 MiB, free RAM
 /// after boot), as the start-up interrupt's vector names it.
@@ -233,10 +233,12 @@ extern "C" fn __purebin_kmain() -> ! {
     unsafe { __purebin_setup(kernel::handle()) };
     let k = kernel::get();
     kernel::freeze();
-    if k.processes.get(0).is_none() && k.subsystems.get(0).is_none() {
-        crate::exit(0);
+    if k.processes.get(0).is_none()
+        && k.subsystems.get(0).is_none()
+        && let Some(code) = exit_code::code()
+    {
+        crate::exit(code);
     }
-    goals::check_goals();
     goals::begin();
     start_cores();
     cores::unlock();

@@ -4,7 +4,7 @@
 
 use core::arch::{asm, global_asm};
 
-use crate::{Kernel, cores, domain, goals, irq, kernel, kstack, mmu, thread, trap};
+use crate::{Kernel, cores, domain, exit_code, goals, irq, kernel, kstack, mmu, thread, trap};
 
 global_asm!(
     r#"
@@ -108,11 +108,13 @@ extern "C" fn __purebin_kmain() -> ! {
     kernel::freeze();
     // Without programs of its own, a kernel may still run processes its
     // subsystems make (Program::spawn, e.g. purebin_map).
-    if k.processes.get(0).is_none() && k.subsystems.get(0).is_none() {
-        crate::exit(0);
+    if k.processes.get(0).is_none()
+        && k.subsystems.get(0).is_none()
+        && let Some(code) = exit_code::code()
+    {
+        crate::exit(code);
     }
-    goals::check_goals();
-    // The harness's jobs begin: its processes start, and its graphs' nodes
+    // The harness's goals begin: its processes start, and its graphs' nodes
     // become goals, whose evaluator starts what they need.
     goals::begin();
     start_cores();

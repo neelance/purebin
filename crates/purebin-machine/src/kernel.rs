@@ -33,8 +33,6 @@ pub(crate) struct Config {
     pub(crate) releasing: Table<&'static Process>,
     /// Polled from boot on.
     pub(crate) goals: Table<&'static dyn Goal>,
-    /// Where the kernel's exit code comes from: none or one.
-    pub(crate) result: Table<&'static dyn Goal>,
 }
 
 /// A list that grows while `setup` adds to it and is frozen after
@@ -153,7 +151,6 @@ impl Config {
             free: Table::new(),
             releasing: Table::new(),
             goals: Table::new(),
-            result: Table::new(),
         }
     }
 }

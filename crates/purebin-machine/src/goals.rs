@@ -9,19 +9,9 @@ use core::sync::atomic::Ordering::Relaxed;
 use core::sync::atomic::{AtomicBool, AtomicU64};
 use core::{fmt, ptr};
 
-use crate::cores;
 use crate::kernel::get;
 use crate::subsystem::subsystems;
-
-/// Panics at boot if the harness made processes but named no goal (no exit
-/// code, nothing served), so nothing would ever run.
-pub(crate) fn check_goals() {
-    let k = get();
-    assert!(
-        k.processes.len() == 0 || k.goals.len() > 0,
-        "no goal: say what to compute, e.g. return p from setup for a process's exit status"
-    );
-}
+use crate::{cores, exit_code};
 
 /// Polls the harness's goals once, at boot once setup is done: they
 /// begin (a process starts, a graph's node becomes a goal of its
@@ -32,10 +22,10 @@ pub(crate) fn begin() {
     }
 }
 
-/// The kernel's exit status once nothing can run any more: its exit code's,
-/// or 0 without one. `None` if it isn't known (a process never ran).
+/// The kernel's exit status once nothing can run any more: its exit
+/// code's. `None` if it isn't known (a process never ran).
 pub(crate) fn final_status() -> Option<u32> {
-    get().result.get(0).map_or(Some(0), |c| c.poll())
+    exit_code::code()
 }
 
 /// Exits with `code`, the exit code's. Behind a failure
@@ -117,7 +107,7 @@ pub fn at_idle(hook: fn()) {
 /// inputs). It waits only while a subsystem holds the exit
 /// ([`Subsystem::holds_exit`]: writes to the host in flight).
 fn exit_code_known() {
-    if let Some(code) = get().result.get(0).and_then(|c| c.poll())
+    if let Some(code) = exit_code::code()
         && !subsystems().any(|s| s.holds_exit())
     {
         exit(code)

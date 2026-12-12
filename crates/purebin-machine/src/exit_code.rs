@@ -74,8 +74,21 @@ where
 {
     let goal = goal(code.into_future());
     kernel::get().goals.push(goal, "goals");
-    kernel::get().result.push(goal, "exit codes");
+    RESULT.0.set(Some(goal));
 }
+
+/// The exit code, once known; polls it until then.
+pub(crate) fn code() -> Option<u32> {
+    RESULT.0.get().expect("setup returned the exit code").poll()
+}
+
+struct Slot(Cell<Option<&'static dyn Goal>>);
+
+// SAFETY: the kernel lock: the kernel never runs concurrently with itself.
+unsafe impl Sync for Slot {}
+
+/// What setup returned.
+static RESULT: Slot = Slot(Cell::new(None));
 
 /// A process's exit status, or
 /// [`EXIT_ABORTED`](crate::process::EXIT_ABORTED) for an aborted run; it
