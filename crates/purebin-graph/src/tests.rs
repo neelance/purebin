@@ -59,7 +59,7 @@ impl Node for T {
         (self.answer.get() == Step::Waits && !self.ready.get())
             || (!self.ready() && inputs_failed(self))
     }
-    fn why_failed(&self, report: &mut dyn FnMut(fmt::Arguments)) {
+    fn why_failed(&self, report: &mut dyn FnMut(fmt::Arguments<'_>)) {
         if self.answer.get() == Step::Waits && !self.ready.get() {
             report(format_args!("{} failed", self.name));
         }
@@ -79,17 +79,24 @@ fn name_of(n: &'static dyn Node) -> &'static str {
     unsafe { &*(n as *const dyn Node as *const T) }.name
 }
 
-/// Walks and steps until nothing moves; how many steps moved.
+/// An evaluator whose goals are `goals`.
+fn evaluator(goals: &[&'static dyn Node]) -> Evaluator {
+    let e = Evaluator::new();
+    for &g in goals {
+        e.goal(g);
+    }
+    e
+}
+
+/// Steps an evaluator of `goals` until nothing moves; how many steps
+/// moved.
 fn evaluate(goals: &[&'static dyn Node]) -> usize {
-    let mut list = List::new();
+    let e = evaluator(goals);
     let mut moved = 0;
-    loop {
-        walk(goals, &mut list);
-        if step(&list) != Step::Moved {
-            return moved;
-        }
+    while e.step() == Step::Moved {
         moved += 1;
     }
+    moved
 }
 
 #[test]
@@ -183,9 +190,8 @@ fn step_advances_the_first_node_whose_inputs_are_ready() {
     let a = node("a", l, &[]);
     let b = node("b", l, &[a]);
     let c = node("c", l, &[]);
-    let mut list = List::new();
-    walk(&[b, c], &mut list);
-    assert_eq!(step(&list), Step::Moved);
+    let e = evaluator(&[b, c]);
+    assert_eq!(e.step(), Step::Moved);
     // a (b's input) first; b waits for it, c for its turn.
     assert_eq!(*l.borrow(), ["a"]);
 }
@@ -199,9 +205,8 @@ fn step_skips_ready_nodes_and_those_whose_inputs_arent() {
     let c = node("c", l, &[]);
     c.ready.set(true);
     let d = node("d", l, &[]);
-    let mut list = List::new();
-    walk(&[b, c, d], &mut list);
-    assert_eq!(step(&list), Step::Moved);
+    let e = evaluator(&[b, c, d]);
+    assert_eq!(e.step(), Step::Moved);
     // a was asked (it waits), b not (its input isn't ready), c not (ready), d moved.
     assert_eq!(*l.borrow(), ["a", "d"]);
 }
@@ -213,17 +218,16 @@ fn step_goes_on_past_a_node_that_moved_quietly() {
     a.answer.set(Step::MovedQuietly);
     let b = node("b", l, &[]);
     let c = node("c", l, &[]);
-    let mut list = List::new();
-    walk(&[a, b, c], &mut list);
-    assert_eq!(step(&list), Step::Moved);
+    let e = evaluator(&[a, b, c]);
+    assert_eq!(e.step(), Step::Moved);
     // a moved quietly (still not ready), b moved: the step ends there.
     assert_eq!(*l.borrow(), ["a", "b"]);
     l.borrow_mut().clear();
-    assert_eq!(step(&list), Step::Moved);
+    assert_eq!(e.step(), Step::Moved);
     assert_eq!(*l.borrow(), ["a", "c"]);
     l.borrow_mut().clear();
     // Only quiet moves: still a step that moved.
-    assert_eq!(step(&list), Step::Moved);
+    assert_eq!(e.step(), Step::Moved);
     assert_eq!(*l.borrow(), ["a"]);
 }
 
@@ -234,13 +238,12 @@ fn step_waits_outside_only_if_nothing_moved() {
     a.answer.set(Step::WaitsOutside);
     let b = node("b", l, &[]);
     b.answer.set(Step::Waits);
-    let mut list = List::new();
-    walk(&[a, b], &mut list);
-    assert_eq!(step(&list), Step::WaitsOutside);
+    let e = evaluator(&[a, b]);
+    assert_eq!(e.step(), Step::WaitsOutside);
     b.answer.set(Step::Moved);
-    assert_eq!(step(&list), Step::Moved);
+    assert_eq!(e.step(), Step::Moved);
     a.answer.set(Step::Waits);
-    assert_eq!(step(&list), Step::Waits);
+    assert_eq!(e.step(), Step::Waits);
 }
 
 #[test]
@@ -440,11 +443,10 @@ fn step_goes_on_past_a_node_that_settled() {
     a.answer.set(Step::Settled);
     let b = node("b", l, &[a]);
     let c = node("c", l, &[]);
-    let mut list = List::new();
-    walk(&[b, c], &mut list);
+    let e = evaluator(&[b, c]);
     // a settled (ready now): b, after it, is asked in the same step and
     // moves; the step ends there, before c.
-    assert_eq!(step(&list), Step::Moved);
+    assert_eq!(e.step(), Step::Moved);
     assert_eq!(*l.borrow(), ["a", "b"]);
 }
 
@@ -576,4 +578,132 @@ fn a_dropped_goal_is_not_asked() {
     assert_eq!(e.step_for(0, &always), None); // c
     assert_eq!(e.step_for(0, &always), Some(Step::Waits)); // a
     assert_eq!(*l.borrow(), ["a", "c", "a"]);
+}
+
+/// A node that notes the pass it's asked in, each time.
+struct Seen {
+    answer: Cell<Step>,
+    seen: RefCell<Vec<Option<u64>>>,
+}
+
+impl Node for Seen {
+    fn ready(&self) -> bool {
+        self.seen.borrow_mut().push(pass());
+        false
+    }
+    fn advance(&self) -> Step {
+        self.answer.get()
+    }
+}
+
+fn seen(answer: Step) -> &'static Seen {
+    Box::leak(Box::new(Seen {
+        answer: Cell::new(answer),
+        seen: RefCell::new(Vec::new()),
+    }))
+}
+
+/// The pass each of `nodes` was last asked in.
+fn last_seen(nodes: &[&Seen]) -> Vec<Option<u64>> {
+    nodes
+        .iter()
+        .map(|n| *n.seen.borrow().last().unwrap())
+        .collect()
+}
+
+#[test]
+fn a_pass_is_under_way_in_a_step_and_in_pass_only() {
+    assert_eq!(pass(), None);
+    let a = seen(Step::Waits);
+    let e = evaluator(&[a]);
+    e.step();
+    assert!(last_seen(&[a])[0].is_some());
+    assert!(in_pass(0, pass).is_some());
+    assert_eq!(pass(), None);
+}
+
+#[test]
+fn an_advance_that_waits_leaves_the_pass_as_it_was() {
+    // a waits: b, asked after a's advance, sees a's pass. c moves: d,
+    // after it in the next step, sees another.
+    let (a, b) = (seen(Step::Waits), seen(Step::Waits));
+    let e = evaluator(&[a, b]);
+    assert_eq!(e.step(), Step::Waits);
+    let [pa, pb] = last_seen(&[a, b])[..] else {
+        unreachable!()
+    };
+    assert_eq!(pa, pb);
+    let (c, d) = (seen(Step::MovedQuietly), seen(Step::Waits));
+    let e = evaluator(&[c, d]);
+    assert_eq!(e.step(), Step::Moved);
+    let [pc, pd] = last_seen(&[c, d])[..] else {
+        unreachable!()
+    };
+    assert_ne!(pc, pd);
+}
+
+#[test]
+fn in_pass_goes_on_with_the_last_step_unless_something_changed() {
+    let a = seen(Step::Waits);
+    let e = evaluator(&[a]);
+    assert_eq!(e.step_for(5, &|_| false), Some(Step::Waits));
+    let step = last_seen(&[a])[0];
+    // Nothing moved, no change from outside: the step's pass, its
+    // answers kept.
+    assert_eq!(in_pass(5, pass), step);
+    assert_eq!(in_pass(5, pass), step);
+    // A change from outside: a new one.
+    assert_ne!(in_pass(6, pass), step);
+    // A step that moved: a new one too.
+    let b = seen(Step::MovedQuietly);
+    let e = evaluator(&[b]);
+    assert_eq!(e.step_for(5, &|_| false), Some(Step::Moved));
+    let moved = last_seen(&[b])[0];
+    assert_ne!(in_pass(5, pass), moved);
+}
+
+#[test]
+fn a_named_first_failure_is_a_group_of_its_codes() {
+    let (a, b) = (code(), code());
+    let named = FirstFailure::named("checks", &[a, b]);
+    let (name, parts) = named.group().unwrap();
+    assert_eq!(name, "checks");
+    let addresses = |ns: &[&'static dyn Node]| ns.iter().map(|&n| address(n)).collect::<Vec<_>>();
+    assert_eq!(addresses(&parts), addresses(&[a, b]));
+    assert!(FirstFailure::new(&[a, b]).group().is_none());
+}
+
+#[test]
+#[should_panic(expected = "1 to 32 sources")]
+fn first_failure_takes_at_most_max_codes() {
+    let codes: Vec<&'static dyn ExitCode> =
+        (0..=MAX).map(|_| code() as &'static dyn ExitCode).collect();
+    FirstFailure::new(&codes);
+}
+
+#[test]
+#[should_panic(expected = "1 to 32 sources")]
+fn first_failure_takes_at_least_one_code() {
+    FirstFailure::new(&[]);
+}
+
+#[test]
+#[should_panic(expected = "drop_goal: not a goal")]
+fn dropping_what_isnt_a_goal_panics() {
+    let e = evaluator(&[]);
+    e.drop_goal(code());
+}
+
+#[test]
+fn a_goal_made_twice_stays_one_until_dropped_twice() {
+    let l = log();
+    let a = node("a", l, &[]);
+    a.answer.set(Step::Waits);
+    let e = evaluator(&[a, a]);
+    e.drop_goal(a);
+    e.step();
+    assert_eq!(*l.borrow(), ["a"]);
+    e.drop_goal(a);
+    e.step();
+    assert_eq!(*l.borrow(), ["a"]);
 }

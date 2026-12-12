@@ -1,13 +1,13 @@
 //! The graph a purebin kernel evaluates, and its scheduler's step: nodes
 //! ([`Node`], [`Step`]), nodes with an exit code ([`ExitCode`], combined by
-//! [`FirstFailure`]), the nodes the goals need ([`walk`]), one step of
-//! evaluation ([`step`]), and the goals with the scheduler's state between
-//! steps ([`Evaluator`]).
+//! [`FirstFailure`]), the nodes the goals need ([`walk`]), and the goals
+//! with the scheduler's state between its steps ([`Evaluator`]).
 //!
 //! There are no processes and no memory management here. `purebin-run`
-//! keeps the kernel's [`Evaluator`] (`purebin_run::graph`), and each
-//! pending wait for a node (`purebin_run::wait`) makes it a goal and steps
-//! it; the machine only polls the futures. A process isn't a node. The
+//! keeps the kernel's [`Evaluator`] (`purebin_run::graph`), a subsystem
+//! that steps it whenever the kernel is idle, and each pending wait for a
+//! node (`purebin_run::wait`) makes it a goal; the machine only polls the
+//! futures and asks its subsystems to act. A process isn't a node. The
 //! graph and processes meet only in the futures the machine polls: a
 //! process's status, a graph's (`purebin_run::wait`), or a harness's
 //! steps (an `async` block, which may await both). Tested on the host
@@ -42,7 +42,6 @@ use core::any::Any;
 use core::cell::{Cell, RefCell};
 use core::fmt;
 use core::ops::Deref;
-use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 /// A node of the graph: a value such as an output, a tool's run, a map's
 /// tree, a checkout or a store path. Runs wait for the nodes they mount
@@ -399,8 +398,8 @@ pub fn status_of(code: &dyn ExitCode) -> Option<u32> {
         .or_else(|| code.failed().then_some(BEHIND_FAILURE))
 }
 
-/// The pass of [`step`] under way, if any; with an [`Evaluator`], the pass
-/// starts at the walk before the step. Within a pass a node's answers
+/// The pass under way, if any: an [`Evaluator`]'s step's, which starts
+/// at the walk before the step, or [`in_pass`]'s. Within a pass a node's answers
 /// hold: an advance that changed something starts a new pass (one that
 /// waits changed nothing: [`Step::Waits`]), and so does a change from
 /// outside the graph. So a node whose [`ready`](Node::ready) asks its
@@ -416,8 +415,7 @@ pub fn status_of(code: &dyn ExitCode) -> Option<u32> {
 /// only between two passes is never seen). Every step begins a pass, so
 /// the next step sees the change.
 pub fn pass() -> Option<u64> {
-    use core::sync::atomic::Ordering::Relaxed;
-    (PASS_DEPTH.load(Relaxed) > 0).then(|| PASS.load(Relaxed))
+    passes(|s| (s.depth.get() > 0).then(|| s.pass.get()))
 }
 
 /// `f`, which asks nodes and advances none, in a pass: the nodes keep
@@ -432,69 +430,104 @@ pub fn in_pass<R>(changes: u64, f: impl FnOnce() -> R) -> R {
     f()
 }
 
-/// The current pass: a new one at each pass's start and end and around
-/// each advance (from [`PASSES`], so none is used twice).
-static PASS: AtomicU64 = AtomicU64::new(0);
-/// The last pass given out.
-static PASSES: AtomicU64 = AtomicU64::new(0);
-/// How many [`step`]s are under way (one inside another's advance too).
-static PASS_DEPTH: AtomicUsize = AtomicUsize::new(0);
-/// Counts advances that changed something (not [`Step::Waits`] or
-/// [`Step::WaitsOutside`]), nested ones too.
-static MOVES: AtomicU64 = AtomicU64::new(0);
+/// The passes' state. The kernel's evaluator runs under its lock, so the
+/// kernel has one; host tests run on several threads at once, so each
+/// thread has its own there ([`passes`]).
+struct Passes {
+    /// The current pass: a new one at each pass's start and end and around
+    /// each advance (from `given`, so none is used twice).
+    pass: Cell<u64>,
+    /// The last pass given out.
+    given: Cell<u64>,
+    /// How many passes are under way (one inside another's advance too).
+    depth: Cell<usize>,
+    /// Counts advances that changed something (not [`Step::Waits`] or
+    /// [`Step::WaitsOutside`]), nested ones too.
+    moves: Cell<u64>,
+    /// The last pass of an [`Evaluator`]'s step, as it ended: its id, and
+    /// the counts of moves and of changes from outside then. Zero: none.
+    last: Cell<[u64; 3]>,
+}
 
-/// The last pass of an [`Evaluator`]'s step, as it ended: its id, and the
-/// counts of moves and of changes from outside then. Zero: none.
-static LAST: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+impl Passes {
+    const fn new() -> Passes {
+        Passes {
+            pass: Cell::new(0),
+            given: Cell::new(0),
+            depth: Cell::new(0),
+            moves: Cell::new(0),
+            last: Cell::new([0; 3]),
+        }
+    }
+}
 
-/// A pass of [`step`], under way while it lives. With the count of changes
-/// from outside, if known ([`Evaluator::step_for`]): it's then kept as the
-/// [`LAST`] one when it ends.
+/// `f` with the passes' state.
+#[cfg(not(test))]
+fn passes<R>(f: impl FnOnce(&Passes) -> R) -> R {
+    struct Kernel(Passes);
+    // SAFETY: the graph is evaluated under the kernel lock
+    // (`purebin_run::graph`): never by two cores at once.
+    unsafe impl Sync for Kernel {}
+    static PASSES: Kernel = Kernel(Passes::new());
+    f(&PASSES.0)
+}
+
+/// `f` with this thread's passes' state: tests don't see each other's.
+#[cfg(test)]
+fn passes<R>(f: impl FnOnce(&Passes) -> R) -> R {
+    std::thread_local!(static PASSES: Passes = const { Passes::new() });
+    PASSES.with(f)
+}
+
+/// A pass, under way while it lives. With the count of changes from
+/// outside, if known ([`Evaluator::step_for`]): it's then kept as the last
+/// one when it ends ([`in_pass`] may go on with it).
 struct Pass(Option<u64>);
 
 impl Pass {
-    fn begin() -> Pass {
-        Pass::begin_with(None)
-    }
     fn begin_with(changes: Option<u64>) -> Pass {
         Pass::start_new();
-        PASS_DEPTH.fetch_add(1, Ordering::Relaxed);
+        passes(|s| s.depth.set(s.depth.get() + 1));
         Pass(changes)
     }
-    /// The [`LAST`] pass again if nothing moved since it ended and
-    /// `changes` is what it was; else a new one.
+    /// The last pass again if nothing moved since it ended and `changes`
+    /// is what it was; else a new one.
     fn begin_after(changes: u64) -> Pass {
-        let last = LAST.each_ref().map(|a| a.load(Ordering::Relaxed));
-        if PASS_DEPTH.load(Ordering::Relaxed) == 0
-            && last[0] != 0
-            && last[1] == MOVES.load(Ordering::Relaxed)
-            && last[2] == changes
-        {
-            PASS.store(last[0], Ordering::Relaxed);
-            PASS_DEPTH.fetch_add(1, Ordering::Relaxed);
-            return Pass(None);
+        let again = passes(|s| {
+            let [pass, moves, at] = s.last.get();
+            let again = s.depth.get() == 0 && pass != 0 && moves == s.moves.get() && at == changes;
+            if again {
+                s.pass.set(pass);
+                s.depth.set(1);
+            }
+            again
+        });
+        if again {
+            Pass(None)
+        } else {
+            Pass::begin_with(None)
         }
-        Pass::begin()
     }
     /// Starts a pass no node has seen.
     fn start_new() {
-        let p = PASSES.fetch_add(1, Ordering::Relaxed) + 1;
-        PASS.store(p, Ordering::Relaxed);
+        passes(|s| {
+            s.given.set(s.given.get() + 1);
+            s.pass.set(s.given.get());
+        });
     }
     /// Advances `node` in a pass of its own. If it changed nothing (it
     /// waits), and no step inside it moved anything, the pass before it
     /// goes on: what the nodes said in it still holds. Else a new one
     /// begins: what was ready may not be, and the other way.
     fn advance(node: &dyn Node) -> Step {
-        let (before, moves) = (PASS.load(Ordering::Relaxed), MOVES.load(Ordering::Relaxed));
+        let (before, moves) = passes(|s| (s.pass.get(), s.moves.get()));
         Pass::start_new();
         let step = node.advance();
-        if matches!(step, Step::Waits | Step::WaitsOutside)
-            && MOVES.load(Ordering::Relaxed) == moves
-        {
-            PASS.store(before, Ordering::Relaxed);
+        let waited = matches!(step, Step::Waits | Step::WaitsOutside);
+        if waited && passes(|s| s.moves.get()) == moves {
+            passes(|s| s.pass.set(before));
         } else {
-            MOVES.fetch_add(1, Ordering::Relaxed);
+            passes(|s| s.moves.set(s.moves.get() + 1));
             Pass::start_new();
         }
         step
@@ -503,53 +536,15 @@ impl Pass {
 
 impl Drop for Pass {
     fn drop(&mut self) {
-        if PASS_DEPTH.fetch_sub(1, Ordering::Relaxed) == 1
-            && let Some(changes) = self.0
-        {
-            LAST[0].store(PASS.load(Ordering::Relaxed), Ordering::Relaxed);
-            LAST[1].store(MOVES.load(Ordering::Relaxed), Ordering::Relaxed);
-            LAST[2].store(changes, Ordering::Relaxed);
-        }
+        passes(|s| {
+            s.depth.set(s.depth.get() - 1);
+            if s.depth.get() == 0
+                && let Some(changes) = self.0
+            {
+                s.last.set([s.pass.get(), s.moves.get(), changes]);
+            }
+        });
         Pass::start_new();
-    }
-}
-
-/// One step over `needed` (from [`walk`], inputs first). Each node that
-/// isn't ready while its inputs are is advanced, in order. The step ends at
-/// the first that returns [`Step::Moved`], so what it did (a run stored, a
-/// tree published) is there for the next decision; [`Step::MovedQuietly`]
-/// and [`Step::Settled`] don't end it.
-///
-/// Returns [`Step::Moved`] if a node moved, else [`Step::WaitsOutside`] if
-/// one waits for the outside, else [`Step::Waits`].
-pub fn step(needed: &[&'static dyn Node]) -> Step {
-    let _pass = Pass::begin();
-    step_in_pass(needed)
-}
-
-/// [`step`] in the pass under way: the walk's that listed `needed`, so what
-/// it learned of readiness holds until the first advance.
-fn step_in_pass(needed: &[&'static dyn Node]) -> Step {
-    let mut outside = false;
-    let mut moved = false;
-    for node in needed {
-        if node.ready() || !inputs_ready(*node) {
-            continue;
-        }
-        let step = Pass::advance(*node);
-        match step {
-            Step::Moved => return Step::Moved,
-            Step::MovedQuietly | Step::Settled => moved = true,
-            Step::Waits => {}
-            Step::WaitsOutside => outside = true,
-        }
-    }
-    if moved {
-        Step::Moved
-    } else if outside {
-        Step::WaitsOutside
-    } else {
-        Step::Waits
     }
 }
 
@@ -672,8 +667,15 @@ impl Evaluator {
         r
     }
 
-    /// One [`step`] over what the goals need. A step that moved nothing
-    /// sets [`waits_outside`](Evaluator::waits_outside).
+    /// One step over what the goals need ([`walk`], inputs first): each
+    /// node that isn't ready while its inputs are is advanced, in order.
+    /// The step ends at the first that returns [`Step::Moved`], so what it
+    /// did (a run stored, a tree published) is there for the next
+    /// decision; [`Step::MovedQuietly`] and [`Step::Settled`] don't end it.
+    /// Returns [`Step::Moved`] if a node moved, else
+    /// [`Step::WaitsOutside`] if one waits for the outside, else
+    /// [`Step::Waits`]. A step that moved nothing sets
+    /// [`waits_outside`](Evaluator::waits_outside).
     pub fn step(&self) -> Step {
         self.step_for(0, &|_| false).unwrap()
     }
@@ -682,9 +684,11 @@ impl Evaluator {
     /// `out_of_time` says so, and returns `None`; the next call goes on
     /// from there. `out_of_time` is told whether that node moved and the
     /// step went on past it ([`Step::MovedQuietly`], [`Step::Settled`]),
-    /// so a slice can count from the last move. So the kernel can poll devices while a step over a big
-    /// graph takes long. The step is a round over the needed list, and it
-    /// ends as [`step`] does: at the first node that moved, or once it has
+    /// so a slice can count from the last move. So the kernel can poll
+    /// devices while a step over a big graph takes long. The step is a
+    /// round over the needed list, and it ends as
+    /// [`step`](Evaluator::step) does: at the first node that moved, or
+    /// once it has
     /// asked every node. A round cut short goes on over the list its walk
     /// made (as one step's would), unless the goals changed meanwhile, so
     /// the walk isn't repeated at each call. `changes` counts what may have
