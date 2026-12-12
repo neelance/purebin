@@ -12,7 +12,9 @@
 //!
 //! Lookups that ask for more meanwhile wait for the next cycle. Blobs read
 //! are checked against their hash and size; anything that fails counts as
-//! missing (a later miss, never a wrong result).
+//! missing (a later miss, never a wrong result). A read that failed (the
+//! remote cache not reached in the proxy's tries, a round not sent for
+//! lack of RAM) is told apart from one not found only in the summary.
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
@@ -25,7 +27,7 @@ use purebin_machine::hash::{hex, sha256};
 use purebin_machine::{clock, thread};
 
 use super::{Cache, Lookup, Write};
-use crate::remote::{self, Call, NOT_FOUND, Remote, Reply, msg};
+use crate::remote::{self, Call, NOT_FOUND, Remote, Reply, UNAVAILABLE, msg};
 
 /// A blob larger than this goes with ByteStream, in chunks of this size.
 /// Smaller ones go in batch calls of up to `BATCH` bytes, since the server
@@ -125,6 +127,8 @@ pub(super) struct Stats {
     files_read: (u64, u64, u64),
     blobs_checked: (u64, u64),
     blobs_written: (u64, u64),
+    /// Reads that failed, counted as not found above too.
+    reads_failed: u64,
 }
 
 /// A klog line per round, with times. The proxy prints its side.
@@ -194,8 +198,12 @@ impl Stats {
             size(f_bytes),
         ));
         let waited = self.waited_ns.checked_div(self.lookups).unwrap_or(0);
+        let failed = match self.reads_failed {
+            0 => String::new(),
+            n => format!("; {n} reads failed (counted as not found)"),
+        };
         line(format!(
-            "  lookups: {} answered, after {} on average, the longest {}",
+            "  lookups: {} answered, after {} on average, the longest {}{failed}",
             self.lookups,
             time(waited),
             time(self.longest_ns),
@@ -277,9 +285,14 @@ impl Cache {
             if let Some((stage, calls)) = self.next_round() {
                 if !remote.send(&calls) {
                     purebin_machine::klog!(
-                        "cache: no RAM for a batch of {} calls: dropped",
+                        "cache: no RAM for a batch of {} calls: they fail",
                         calls.len()
                     );
+                    // Answered as failed, as the proxy would: what each
+                    // call was for is done with, as after any round.
+                    for i in 0..calls.len() {
+                        self.answered(i, Reply::unavailable());
+                    }
                     self.cycle.borrow_mut().as_mut().unwrap().then.clear();
                     continue;
                 }
@@ -687,6 +700,7 @@ impl Cache {
                 (status, None) => {
                     self.count_result(None);
                     if status != NOT_FOUND {
+                        self.stats.borrow_mut().reads_failed += 1;
                         purebin_machine::klog!(
                             "cache: reading {} failed (gRPC status {status})",
                             String::from_utf8_lossy(&path)
@@ -706,14 +720,21 @@ impl Cache {
                 }
                 let responses = r.map(|r| r.responses).unwrap_or_default();
                 for t in targets {
-                    let at = responses.iter().position(|r| {
+                    let r = responses.iter().find(|r| {
                         r.digest
                             .as_ref()
                             .is_some_and(|d| d.hash.as_bytes() == t.hash)
-                            && r.status.as_ref().is_none_or(|s| s.code == 0)
                     });
+                    // Its own status: 0 found, else not found or failed.
+                    let status = match r {
+                        Some(r) => r.status.as_ref().map_or(0, |s| s.code as u32),
+                        None => UNAVAILABLE,
+                    };
+                    if status != 0 && status != NOT_FOUND {
+                        self.stats.borrow_mut().reads_failed += 1;
+                    }
                     // Not taken: another lookup's target may be the same blob.
-                    let data = at.map(|at| responses[at].data.clone());
+                    let data = r.filter(|_| status == 0).map(|r| r.data.clone());
                     self.count_blob(data.as_ref().map(Vec::len), t.lookup.on_demand.get());
                     done(t, data);
                 }
@@ -732,6 +753,7 @@ impl Cache {
                     }
                     NOT_FOUND => None,
                     status => {
+                        self.stats.borrow_mut().reads_failed += 1;
                         purebin_machine::klog!(
                             "cache: reading {} failed (gRPC status {status})",
                             String::from_utf8_lossy(&t.path)

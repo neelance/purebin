@@ -21,7 +21,8 @@
 //! (`AnswerFile`, its descriptor the next argument), in as many `write`s
 //! as it takes:
 //! - `u32` the call's index;
-//! - `u32` gRPC status (0 OK; 14 the remote cache wasn't reached);
+//! - `u32` gRPC status (0 OK; 14 the remote cache wasn't reached in the
+//!   proxy's few tries, its connection made again if it broke);
 //! - `u32` count of response messages, each `u64` length and message.
 //!
 //! Then it says so on the connection (`u64` the answer's length), and the
@@ -285,6 +286,15 @@ pub(crate) struct Reply {
 }
 
 impl Reply {
+    /// The answer of a call that wasn't made, or whose answer was lost.
+    pub(crate) fn unavailable() -> Reply {
+        Reply {
+            status: UNAVAILABLE,
+            answers: Rc::new(Vec::new()),
+            messages: Vec::new(),
+        }
+    }
+
     /// The first response message, decoded, if the call succeeded.
     pub(crate) fn decode<M: Message + Default>(&self) -> Option<M> {
         if self.status != 0 {
@@ -561,14 +571,7 @@ impl Remote {
                 Some(i) => {
                     answered[i] = true;
                     *done += 1;
-                    answer(
-                        i,
-                        reply.unwrap_or_else(|| Reply {
-                            status: UNAVAILABLE,
-                            answers: Rc::new(Vec::new()),
-                            messages: Vec::new(),
-                        }),
-                    );
+                    answer(i, reply.unwrap_or_else(Reply::unavailable));
                 }
                 None => {
                     purebin_machine::klog!("cache: the proxy answered a call that isn't waiting")
@@ -583,14 +586,7 @@ impl Remote {
                 if !*a {
                     *a = true;
                     *done += 1;
-                    answer(
-                        i,
-                        Reply {
-                            status: UNAVAILABLE,
-                            answers: Rc::new(Vec::new()),
-                            messages: Vec::new(),
-                        },
-                    );
+                    answer(i, Reply::unavailable());
                     moved = true;
                 }
             }
