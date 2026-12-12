@@ -102,6 +102,21 @@
 //! key's list of shapes again, for those of earlier boots or other
 //! kernels.
 //!
+//! **What's stored of a tree.** A tree's contents are stored for a later
+//! boot only where something needs them; a hit needs only its record
+//! (the output's hash, the read sets).
+//! - Only a tree that's used is stored: one an execution reads, or the
+//!   harness (`Tree::read`, an export).
+//! - Only the part that's used: for a consumer of a part of an output
+//!   (`purebin_posix::fs::at`), that subtree, under its own hash, not the
+//!   whole output.
+//! - A part is stored whole once anything in it is read: it's the unit
+//!   the harness named, and smaller units are what packs already are.
+//! - What made a tree decides: a run's output (executed or a hit) knows
+//!   whether it's stored already; a host directory or a constant isn't
+//!   stored, since it can be had again. A consumer only says which tree,
+//!   and which part of it, it used.
+//!
 //! **Waiting for the host.** Nothing waits for the host where it's asked.
 //! Reads and writes are queued and done when devices are polled, also
 //! while programs run ([`Subsystem::poll`]), writes first, in order. The
@@ -127,9 +142,11 @@
 //! files, and the open waits (`purebin_posix::fs::Fetch`). A small hit's
 //! tree (up to 1 MiB of files, its result says) is read whole with the
 //! hit, and any other tree of up to 1 MiB of blobs at once: the harness
-//! reads results' files (`Tree::read`) and can't wait. A later output holding files of a tree
-//! read from the host is stored by where they are (`p` lines,
-//! `Fetch::stored_at`), not by their bytes.
+//! reads results' files (`Tree::read`) and can't wait. A tree holding
+//! files of a tree read from the host, such as a checkout cut from a hit's
+//! clone (`purebin_git`), is stored by where they are (`p` lines,
+//! `Fetch::stored_at`), not by their bytes. A run's output holds only what
+//! it wrote, with its bytes, so it has no such lines.
 //!
 //! Shortcuts:
 //! - The kernel image hash changes with every rebuild of the kernel, so a
@@ -138,6 +155,15 @@
 //! - A hit's manifest is read whole; its directories could be read as
 //!   they're opened.
 //! - A blob is read when first opened, one wait each; nothing reads ahead.
+//! - Contents are stored for a whole output, also when only a part of it
+//!   is used: per part, only its hash is stored (`Engine::keep_at`), and a
+//!   later boot loads the whole output's contents.
+//! - A small output (up to 1 MiB of files) is stored with its result,
+//!   used or not, since a hit reads it whole.
+//! - An output counts as used once an execution starts with it as an
+//!   input, whether or not it reads it.
+//! - Using a tree reaches what made it through each variable that wraps
+//!   it (`Var::used`), forwarded by hand in each.
 
 #![no_std]
 
