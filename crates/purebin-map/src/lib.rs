@@ -10,8 +10,8 @@
 //!     purebin_machine::syscalls!(p, { OPENAT => files.openat(), READ => fds.read(), /* ... */ });
 //! }).files("/bin", purebin_posix::fs::Tree::empty().file("/gen", GEN));
 //! let step = Map::new("codegen", input, move |tree| {
-//!     purebin_map::files(tree).iter().filter(|p| p.ends_with(".def"))
-//!         .map(|path| generate.run(&[path], &[input.into()]).into()) // each run's output, a layer
+//!     purebin_map::files(tree).filter(|p| p.ends_with(".def"))
+//!         .map(|path| generate.run(&[&path], &[input.into()]).into()) // each run's output, a layer
 //!         .collect()
 //! });
 //! let site = serve.run(&[], &[step.reader().into()]); // the layers overlaid, read-only; executes once published
@@ -82,7 +82,7 @@ extern crate alloc;
 use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
-use alloc::vec::Vec;
+use alloc::vec::{self, Vec};
 use core::any::Any;
 use core::cell::{Cell, OnceCell, RefCell};
 use core::{fmt, mem, ptr};
@@ -93,8 +93,8 @@ use purebin_run::{In, Run};
 
 /// The paths of the regular files in `tree`, absolute and sorted, for
 /// mappings. Nothing is fetched.
-pub fn files(tree: &Tree) -> Vec<String> {
-    tree.files()
+pub fn files(tree: &Tree) -> vec::IntoIter<String> {
+    tree.files().into_iter()
 }
 
 /// A mapped build step.

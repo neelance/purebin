@@ -67,9 +67,12 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     // /config.
     let step = Map::new("gen", input, move |tree| {
         purebin_map::files(tree)
-            .iter()
             .filter(|p| p.ends_with(".def"))
-            .map(|path| generate.run(&[path], &[input.into(), config.into()]).into())
+            .map(|path| {
+                generate
+                    .run(&[&path], &[input.into(), config.into()])
+                    .into()
+            })
             .collect()
     });
     // The step's status, observed for each version of the config: a.h as

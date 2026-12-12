@@ -89,10 +89,9 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     // Per .def, gen on the input, then size on gen's output.
     let step = Map::new("chain", input, move |tree| {
         files(tree)
-            .iter()
             .filter(|p| p.ends_with(".def"))
             .map(|path| {
-                let a = generate.run(&[path], &[input.into()]);
+                let a = generate.run(&[&path], &[input.into()]);
                 let h = alloc::format!("{}.h", path.trim_end_matches(".def"));
                 size.run(&[&h], &[a.output().into()]).into()
             })

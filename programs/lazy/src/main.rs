@@ -54,9 +54,8 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     );
     let _step = Map::new("gen", input, move |tree| {
         purebin_map::files(tree)
-            .iter()
             .filter(|p| p.ends_with(".def"))
-            .map(|path| generate.run(&[path], &[input.into()]).into())
+            .map(|path| generate.run(&[&path], &[input.into()]).into())
             .collect()
     });
 
