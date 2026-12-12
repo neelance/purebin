@@ -184,14 +184,37 @@ const EMPTY: Thread = Thread {
 struct Regs {
     frame: TrapFrame,
     fp: FpState,
-    tpidr: u64,
+    tpidr: ThreadPointer,
 }
 
 const NO_REGS: Regs = Regs {
     frame: TrapFrame::ZERO,
     fp: FpState::ZERO,
-    tpidr: 0,
+    tpidr: ThreadPointer(0),
 };
+
+/// A thread's thread pointer (libc's TLS: TPIDR_EL0, the FS base), one
+/// the register takes: a program's value goes through [`new`](Self::new)
+/// (`clone`'s tls, `arch_prctl`), and only this reaches the register
+/// (`arch::set_thread_pointer`). On x86_64 that's an address in the user
+/// half: writing one that isn't canonical faults in the kernel.
+#[derive(Clone, Copy)]
+pub struct ThreadPointer(u64);
+
+impl ThreadPointer {
+    /// `v` as a thread pointer, or `None` if the register can't take it
+    /// (the caller answers `EPERM`, as Linux).
+    pub fn new(v: u64) -> Option<ThreadPointer> {
+        crate::arch::valid_thread_pointer(v).then_some(ThreadPointer(v))
+    }
+    /// The one the running thread has (the register holds only those).
+    fn current() -> ThreadPointer {
+        ThreadPointer(crate::arch::thread_pointer())
+    }
+    pub fn get(self) -> u64 {
+        self.0
+    }
+}
 
 /// What a core runs.
 #[derive(Clone, Copy)]
@@ -593,14 +616,18 @@ pub(crate) fn spawn_main(frame: TrapFrame, process: usize, tid: u64) {
 /// registers, and the thread pointer `tls` (or the caller's). It belongs to the
 /// caller's process and runs on any core, at once if one is idle.
 /// Returns its id, or `None` if there's no memory for it.
-pub fn spawn(frame: TrapFrame, tls: Option<u64>, clear_child_tid: u64) -> Option<u64> {
+pub fn spawn(
+    frame: TrapFrame,
+    tls: Option<ThreadPointer>,
+    clear_child_tid: u64,
+) -> Option<u64> {
     let mut sched = sched();
     let t = &mut *sched;
     let process = t.slots[t.current()].process;
     let tid = domain::new_id(process::domain_of(process));
     let (s, r) = new_thread(t, process, tid, frame)?;
     simd::save_program(&mut r.fp); // the creating thread's
-    r.tpidr = tls.unwrap_or_else(crate::arch::thread_pointer);
+    r.tpidr = tls.unwrap_or_else(ThreadPointer::current);
     s.clear_child_tid = UserAddr::new(clear_child_tid);
     Some(tid)
 }
@@ -613,7 +640,7 @@ pub(crate) fn spawn_into(process: usize, tid: u64, frame: TrapFrame) {
     let mut sched = sched();
     let (_, r) = new_thread(&mut sched, process, tid, frame).expect("out of memory for a thread");
     simd::save_program(&mut r.fp);
-    r.tpidr = crate::arch::thread_pointer();
+    r.tpidr = ThreadPointer::current();
 }
 
 /// A thread of a stopped process as it was when it stopped
@@ -1000,7 +1027,7 @@ pub(crate) fn syscall_done(frame: &mut TrapFrame) -> bool {
     }
     r.frame = *frame;
     simd::save_program(&mut r.fp);
-    r.tpidr = crate::arch::thread_pointer();
+    r.tpidr = ThreadPointer::current();
     s.frame_saved = true;
     true
 }
@@ -1148,7 +1175,7 @@ fn switch_if_needed(frame: &mut TrapFrame) -> bool {
             let r = t.slots.regs_mut(cur);
             r.frame = *frame;
             simd::save_program(&mut r.fp);
-            r.tpidr = crate::arch::thread_pointer();
+            r.tpidr = ThreadPointer::current();
         }
         t.set_on(cur, NOT_ON);
         if frozen {

@@ -2,6 +2,8 @@
 
 use core::arch::asm;
 
+use crate::thread::ThreadPointer;
+
 /// Reads ID register `$name` (assembler name or `S3_0_C0_Cn_m`).
 macro_rules! id_reg {
     ($name:literal) => {{
@@ -138,15 +140,15 @@ pub fn thread_pointer() -> u64 {
 
 /// Sets the program's thread pointer (TPIDR_EL0) on this core.
 #[inline]
-pub fn set_thread_pointer(v: u64) {
+pub fn set_thread_pointer(v: ThreadPointer) {
     // SAFETY: TPIDR_EL0 is the program's thread pointer: writing it affects
     // only the program.
-    unsafe { asm!("msr tpidr_el0, {}", in(reg) v, options(nomem, nostack)) };
+    unsafe { asm!("msr tpidr_el0, {}", in(reg) v.get(), options(nomem, nostack)) };
 }
 
-/// True if a program may set its thread pointer to `v` (`clone`'s tls):
+/// True if the thread pointer may be `v` ([`ThreadPointer::new`]):
 /// always, TPIDR_EL0 takes any value.
-pub fn valid_thread_pointer(_v: u64) -> bool {
+pub(crate) fn valid_thread_pointer(_v: u64) -> bool {
     true
 }
 

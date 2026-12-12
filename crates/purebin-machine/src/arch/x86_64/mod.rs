@@ -16,6 +16,7 @@ use core::sync::atomic::AtomicU64;
 use core::sync::atomic::Ordering::{Acquire, Relaxed, Release, SeqCst};
 
 use crate::cores::MAX_CORES;
+use crate::thread::ThreadPointer;
 
 pub(crate) mod boot;
 pub mod irq;
@@ -162,16 +163,16 @@ pub fn thread_pointer() -> u64 {
     rdmsr(FS_BASE)
 }
 
-/// Sets the program's thread pointer (the FS base) on this core. `v`
-/// passed [`valid_thread_pointer`]: `wrmsr` faults on a non-canonical one.
+/// Sets the program's thread pointer (the FS base) on this core.
 #[inline]
-pub fn set_thread_pointer(v: u64) {
-    wrmsr(FS_BASE, v);
+pub fn set_thread_pointer(v: ThreadPointer) {
+    wrmsr(FS_BASE, v.get());
 }
 
-/// True if a program may set its thread pointer to `v` (`arch_prctl`,
-/// `clone`'s tls): an address in the user half, else `EPERM` as on Linux.
-pub fn valid_thread_pointer(v: u64) -> bool {
+/// True if the thread pointer may be `v` ([`ThreadPointer::new`]): an
+/// address in the user half. `wrmsr` faults (in the kernel) on one that
+/// isn't canonical.
+pub(crate) fn valid_thread_pointer(v: u64) -> bool {
     v < 1 << 47
 }
 

@@ -120,11 +120,12 @@ pub(crate) fn spawn_thread(
     if unknown != 0 {
         return Err(ctx.unsupported(format_args!("clone flags {unknown:#x}")));
     }
-    if flags & CLONE_SETTLS != 0 && !purebin_machine::arch::valid_thread_pointer(tls) {
-        return Err(Errno::EPERM);
-    }
+    let tls = if flags & CLONE_SETTLS != 0 {
+        Some(thread::ThreadPointer::new(tls).ok_or(Errno::EPERM)?) // as Linux
+    } else {
+        None
+    };
     let frame = child_frame(ctx, stack);
-    let tls = (flags & CLONE_SETTLS != 0).then_some(tls);
     let ctid = if flags & CLONE_CHILD_CLEARTID != 0 {
         child_tid.addr()
     } else {

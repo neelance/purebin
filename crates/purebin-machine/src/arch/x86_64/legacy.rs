@@ -21,9 +21,10 @@
 //! written, the call gets a pointer that faults (`EFAULT`).
 
 use super::trap::TrapFrame;
-use crate::nr;
 use crate::mmu::{UserAddr, copy_in, copy_out};
+use crate::nr;
 use crate::syscall::{Errno, Native};
+use crate::thread::ThreadPointer;
 
 const AT_FDCWD: u64 = -100i64 as u64;
 const AT_SYMLINK_NOFOLLOW: u64 = 0x100;
@@ -144,11 +145,13 @@ fn arch_prctl(code: u32, addr: u64) -> u64 {
     const EFAULT: u64 = -14i64 as u64;
     const EPERM: u64 = -1i64 as u64;
     match code {
-        ARCH_SET_FS if !super::valid_thread_pointer(addr) => EPERM,
-        ARCH_SET_FS => {
-            super::set_thread_pointer(addr);
-            0
-        }
+        ARCH_SET_FS => match ThreadPointer::new(addr) {
+            Some(t) => {
+                super::set_thread_pointer(t);
+                0
+            }
+            None => EPERM, // as Linux
+        },
         ARCH_GET_FS if copy_out(UserAddr::new(addr), &super::thread_pointer().to_ne_bytes()) => 0,
         ARCH_GET_FS => EFAULT,
         _ => EINVAL,
