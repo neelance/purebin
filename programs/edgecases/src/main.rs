@@ -13,7 +13,7 @@ use purebin_posix::{fd, mem, process, signal, thread, time};
 
 purebin_machine::entry!(setup);
 
-fn setup(k: &mut Kernel) {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let p = k.process(
         purebin_machine::include_aligned!("../bin/edgecases"),
         &["edgecases"],
@@ -64,5 +64,5 @@ fn setup(k: &mut Kernel) {
         FTRUNCATE       => fds.ftruncate(),
     });
     poll.register_epoll(p); // epoll_create1, epoll_ctl, epoll_pwait
-    k.exit_code(p);
+    p
 }

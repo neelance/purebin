@@ -25,7 +25,7 @@ purebin_machine::entry!(setup);
 
 const URL: &str = "https://github.com/octocat/Hello-World";
 
-fn setup(k: &mut Kernel) {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let net = Net::new();
     let cache = purebin_cache::open(k, net, purebin_cache::host_cache!());
     cache.use_for_runs();
@@ -50,7 +50,7 @@ fn setup(k: &mut Kernel) {
     let c = show.run(&[], &[branch.into()]);
     // The three runs' statuses; b's output is read below.
     let ran = graph::first_failure(&[a, b, c]);
-    k.exit_code(purebin_run::task(async move {
+    purebin_run::task(async move {
         let status = purebin_run::wait(ran).await;
         let text = b.output().tree().read("/result.txt");
         let text = text.as_deref().unwrap_or(b"(nothing)\n");
@@ -62,7 +62,7 @@ fn setup(k: &mut Kernel) {
             println!("{name}: ran {}x, {} cache hits", x.executions(), x.hits());
         }
         status
-    }));
+    })
 }
 
 /// What the program here (musl, stdio) calls.

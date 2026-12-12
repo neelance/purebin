@@ -36,7 +36,7 @@ fn in_use() -> (usize, usize) {
     (heap::stats().in_use, mmu::RAM_SIZE - mmu::free_memory())
 }
 
-fn setup(k: &mut Kernel) {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     // An input that changes before every execution, so the run's view of
     // it and the latest one are replaced each time.
     let input = Source::new();
@@ -59,7 +59,7 @@ fn setup(k: &mut Kernel) {
     let run = writer.run(&[], &[input.into()]);
     let out = run.output();
     let first: &'static Cell<(usize, usize)> = Box::leak(Box::new(Cell::new((0, 0))));
-    k.exit_code(purebin_run::task(async move {
+    purebin_run::task(async move {
         for n in 0..99 {
             purebin_run::wait(run).await;
             if n == 9 {
@@ -74,7 +74,11 @@ fn setup(k: &mut Kernel) {
         let (size, link) = shown(out);
         let (heap, ram) = first.get();
         let now = in_use();
-        println!("90 more executions (/data: {size} bytes, /link -> {link}): the heap grew by {} bytes, RAM by {} bytes", now.0 as isize - heap as isize, now.1 as isize - ram as isize);
+        println!(
+            "90 more executions (/data: {size} bytes, /link -> {link}): the heap grew by {} bytes, RAM by {} bytes",
+            now.0 as isize - heap as isize,
+            now.1 as isize - ram as isize
+        );
         status
-    }));
+    })
 }

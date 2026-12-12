@@ -36,7 +36,7 @@ fn show(name: &str, run: &'static Run) {
     );
 }
 
-fn setup(k: &mut Kernel) {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let v0 = Tree::empty().file("/in.txt", b"one\n");
     let input = Source::new();
     input.set(v0.clone());
@@ -56,7 +56,7 @@ fn setup(k: &mut Kernel) {
     // Known once all three succeeded, or as soon as one failed; strict
     // then waits, its status unknown.
     let all = graph::first_failure(&[check, strict, lenient]);
-    k.exit_code(purebin_run::task(async move {
+    purebin_run::task(async move {
         let mut edits = edits.into_iter();
         loop {
             let status = purebin_run::wait(all).await;
@@ -69,7 +69,7 @@ fn setup(k: &mut Kernel) {
             input.set(tree);
             println!("-- {label}");
         }
-    }));
+    })
 }
 
 /// What the program here (musl, stdio) calls.

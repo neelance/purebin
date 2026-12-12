@@ -14,7 +14,7 @@ use purebin_posix::fs::Tree;
 
 purebin_machine::entry!(setup);
 
-fn setup(k: &mut Kernel) {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let net = Net::new();
     let cache = purebin_cache::open(k, net, purebin_cache::host_cache!());
     let downloads = Downloads::new(k, cache, net);
@@ -29,8 +29,8 @@ fn setup(k: &mut Kernel) {
     // ended, so they don't share the CPU.
     let jit = tool.run(&["/bench/bench.js"], &[node.store().into()]);
     let jitless = tool.run(&["--jitless", "/bench/bench.js"], &[node.store().into()]);
-    k.exit_code(purebin_run::task(async move {
+    purebin_run::task(async move {
         purebin_run::wait(jit).await;
         purebin_run::wait(jitless).await
-    }));
+    })
 }

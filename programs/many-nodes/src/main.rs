@@ -25,7 +25,7 @@ struct Reports(Cell<usize>);
 // SAFETY: the kernel lock: the kernel never runs concurrently with itself.
 unsafe impl Sync for Reports {}
 
-fn setup(k: &mut Kernel) {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let hello = Tool::new(k, "/bin/hello", &[], |p, _, _| {
         purebin_machine::syscalls!(p, {
             SET_TID_ADDRESS => process::set_tid_address,
@@ -52,5 +52,5 @@ fn setup(k: &mut Kernel) {
             status
         });
     }
-    k.exit_code(purebin_run::wait(code));
+    purebin_run::wait(code)
 }

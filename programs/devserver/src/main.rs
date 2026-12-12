@@ -23,7 +23,7 @@ use purebin_run::{Run, Tool};
 
 purebin_machine::entry!(setup);
 
-fn setup(k: &mut Kernel) {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     // The app's versions, each a tree made from the last one by one edit,
     // labelled with what changed and what should happen.
     let v0 = Tree::empty()
@@ -131,7 +131,7 @@ fn setup(k: &mut Kernel) {
         server: s.server,
         npm: s.npm,
     }));
-    k.exit_code(purebin_run::task(async move {
+    purebin_run::task(async move {
         let mut edits = edits.into_iter();
         let mut step = 0;
         loop {
@@ -169,7 +169,7 @@ fn setup(k: &mut Kernel) {
         print!("{}", response(tree));
         println!("-- done");
         status
-    }));
+    })
 }
 
 /// What `run`, a `fetch`, printed: its output's `/response`.

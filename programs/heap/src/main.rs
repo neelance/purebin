@@ -18,7 +18,7 @@ use purebin_machine::{Kernel, heap, println};
 
 purebin_machine::entry!(setup);
 
-fn setup(_k: &mut Kernel) {
+fn setup(_k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let base = heap::stats().in_use;
 
     // Box, String, formatting.
@@ -98,4 +98,5 @@ fn setup(_k: &mut Kernel) {
         st.in_use,
         st.reserved >> 10
     );
+    core::future::ready(0)
 }

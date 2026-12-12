@@ -22,7 +22,7 @@ purebin_machine::entry!(setup);
 /// From Hydra evaluation 1832688 of `nixpkgs:unstable`.
 const HELLO: &str = purebin_fetch::pin!(aarch64: "/nix/store/cwn3i5s0ad1p1rn9ydg1wd3ql0rm2lri-hello-2.12.3", x86_64: "/nix/store/dcg4mi1h810kl0q5skk995b8nb2idg1g-hello-2.12.3");
 
-fn setup(k: &mut Kernel) {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let net = Net::new();
     let cache = purebin_cache::open(k, net, purebin_cache::host_cache!());
     let downloads = Downloads::new(k, cache, net);
@@ -48,7 +48,7 @@ fn setup(k: &mut Kernel) {
     // The run's status; once known, what its /nix/store held: only hello's
     // closure, not the fetcher's curl, which the same downloads' store has
     // too.
-    k.exit_code(purebin_run::task(async move {
+    purebin_run::task(async move {
         let status = purebin_run::wait(run).await;
         // Sorted without their hashes, which differ between pins and
         // architectures.
@@ -63,5 +63,5 @@ fn setup(k: &mut Kernel) {
             println!("/nix/store/{}", str::from_utf8(&name).unwrap_or("?"));
         }
         status
-    }));
+    })
 }

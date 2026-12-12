@@ -18,7 +18,7 @@ const ESBUILD: &str = purebin_fetch::pin!(aarch64: "/nix/store/4hb2gd628bhwjnl9c
 
 purebin_machine::entry!(setup);
 
-fn setup(k: &mut Kernel) {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let net = Net::new();
     let cache = purebin_cache::open(k, net, purebin_cache::host_cache!());
     let downloads = Downloads::new(k, cache, net);
@@ -109,11 +109,11 @@ fn setup(k: &mut Kernel) {
     );
     // Its status; once known, the bundle and its metafile are sent to the
     // host.
-    k.exit_code(purebin_run::task(async move {
+    purebin_run::task(async move {
         let status = purebin_run::wait(run).await;
         let out = Var::tree(run.output());
         fs::export_from(&out, "/out/bundle.js");
         fs::export_from(&out, "/out/meta.json");
         status
-    }));
+    })
 }

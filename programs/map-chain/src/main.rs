@@ -21,7 +21,7 @@ use purebin_run::Tool;
 
 purebin_machine::entry!(setup);
 
-fn setup(k: &mut Kernel) {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let v0 = Tree::empty()
         .file("/a.def", b"struct alpha\nfield one\n")
         .file("/b.def", b"struct beta\nfield two\n")
@@ -86,7 +86,7 @@ fn setup(k: &mut Kernel) {
         }
     });
 
-    k.exit_code(purebin_run::task(async move {
+    purebin_run::task(async move {
         let mut edits = edits.into_iter();
         loop {
             let status = purebin_run::wait(step).await;
@@ -113,7 +113,7 @@ fn setup(k: &mut Kernel) {
             input.set(tree);
             println!("-- {label}");
         }
-    }));
+    })
 }
 
 /// What the program here (musl, stdio) calls.

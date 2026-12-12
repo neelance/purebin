@@ -10,7 +10,7 @@ use purebin_posix::process;
 
 purebin_machine::entry!(setup);
 
-fn setup(k: &mut Kernel) {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let p = k.process(
         purebin_machine::include_aligned!("../bin/hashfiles"),
         &[
@@ -36,5 +36,5 @@ fn setup(k: &mut Kernel) {
         FSTAT          => fds.fstat(),
         NEWFSTATAT     => files.newfstatat(),
     });
-    k.exit_code(p);
+    p
 }

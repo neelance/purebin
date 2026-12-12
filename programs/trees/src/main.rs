@@ -21,7 +21,7 @@ use purebin_posix::{fd, mem, process};
 
 purebin_machine::entry!(setup);
 
-fn setup(k: &mut Kernel) {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let t1 = Tree::empty()
         .file("/src/a.txt", b"alpha\n")
         .file("/doc/readme", b"read me\n");
@@ -161,7 +161,7 @@ fn setup(k: &mut Kernel) {
     purebin_machine::syscalls!(p, {
         UNLINKAT          => edit,
     });
-    k.exit_code(p);
+    p
 }
 
 /// Contents that come once the harness says so.

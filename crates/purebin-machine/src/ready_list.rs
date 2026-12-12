@@ -65,7 +65,7 @@
     r!(nr::PRCTL, purebin_posix::ignore, "does nothing: thread names (PR_SET_NAME), mapping names (PR_SET_VMA), ... aren't kept"),
     // Process and threads.
     r!(nr::EXIT, purebin_posix::thread::exit_thread, "ends the calling thread; the last one ends the program"),
-    r!(nr::EXIT_GROUP, purebin_posix::process::exit, "ends the program with its status; the kernel's exit code is its goals' (k.exit_code)"),
+    r!(nr::EXIT_GROUP, purebin_posix::process::exit, "ends the program with its status; the kernel's exit code is what setup returns"),
     r!(nr::GETPID, purebin_posix::process::getpid, "the program's pid (1 for the first)"),
     r!(nr::GETTID, purebin_posix::thread::gettid, "the calling thread's id (main thread: 1)"),
     r!(nr::GETRUSAGE, purebin_posix::process::getrusage, "CPU time = time since boot, max RSS = RAM used, rest 0"),

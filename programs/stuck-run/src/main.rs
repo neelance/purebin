@@ -14,7 +14,7 @@ use purebin_run::Tool;
 
 purebin_machine::entry!(setup);
 
-fn setup(k: &mut Kernel) {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let tool = Tool::new(k, "/bin/stuck", &["/src"], |p, fds, files| {
         process::startup(p);
         fd::io(p, fds);
@@ -32,5 +32,5 @@ fn setup(k: &mut Kernel) {
     );
     let src = Source::new();
     src.file("/input.txt", b"one\n");
-    k.exit_code(purebin_run::wait(tool.run(&[], &[src.into()])));
+    purebin_run::wait(tool.run(&[], &[src.into()]))
 }

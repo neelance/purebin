@@ -21,7 +21,7 @@ const SQLITE: &str = purebin_fetch::pin!(aarch64: "/nix/store/i6fk2nqxjy27jdsbz6
 
 purebin_machine::entry!(setup);
 
-fn setup(k: &mut Kernel) {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let net = Net::new();
     let cache = purebin_cache::open(k, net, purebin_cache::host_cache!());
     let downloads = Downloads::new(k, cache, net);
@@ -43,10 +43,10 @@ fn setup(k: &mut Kernel) {
         include_bytes!("../files/script.sql"),
     );
     // The second starts once the first ended.
-    k.exit_code(purebin_run::task(async move {
+    purebin_run::task(async move {
         purebin_run::wait(read).await;
         purebin_run::wait(write).await
-    }));
+    })
 }
 
 /// The shell's run, a tool of its own, with arguments `args` and `stdin` on

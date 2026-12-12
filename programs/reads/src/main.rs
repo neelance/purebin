@@ -96,7 +96,7 @@ purebin_machine::handler! {
     }
 }
 
-fn setup(k: &mut Kernel) {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let p = k.process(
         purebin_machine::include_aligned!("../bin/reads"),
         &["reads"],
@@ -132,7 +132,7 @@ fn setup(k: &mut Kernel) {
     purebin_machine::syscalls!(p, {
         EXIT_GROUP => move |ctx, args| exit_and_check(edits, ctx, args),
     });
-    k.exit_code(p);
+    p
 }
 
 /// The source's files as a tree of its own, with `lib/c.js` holding `c`,

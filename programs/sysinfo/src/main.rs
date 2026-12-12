@@ -10,7 +10,7 @@ use purebin_posix::{console, fs, process};
 
 purebin_machine::entry!(setup);
 
-fn setup(k: &mut Kernel) {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let p = k.process(
         purebin_machine::include_aligned!("../bin/sysinfo"),
         &["sysinfo"],
@@ -30,7 +30,7 @@ fn setup(k: &mut Kernel) {
         GETUID        => process::getuid_root,
         GETGID        => process::getuid_root,
     });
-    k.exit_code(p);
+    p
 }
 
 purebin_machine::handler! {

@@ -2,11 +2,11 @@
 //! ([`task`]) whose inputs are what it waits for now.
 //!
 //! ```ignore
-//! k.exit_code(purebin_run::task(async move {
+//! purebin_run::task(async move {                    // returned by setup
 //!     let status = purebin_run::wait(build).await;   // build is evaluated, then this goes on
 //!     println!("build: exit {status}");
 //!     purebin_run::wait(test).await                  // test only now: the task's code
-//! }));
+//! })
 //! ```
 //!
 //! The block runs once, from top to bottom: what it reports is final.
@@ -22,7 +22,7 @@
 //! awaits that isn't a [`wait`] (a process ending, `p.await`) is polled
 //! at every step. A task is a future of its code itself (`t.await` is
 //! `wait(t)`), and so is a [`wait`] outside a task: the kernel's exit
-//! code polls it (`k.exit_code(wait(run))`), and its node is a goal of
+//! code polls it (setup returning `wait(run)`), and its node is a goal of
 //! the kernel's evaluator from the first poll on.
 
 use alloc::boxed::Box;
@@ -39,7 +39,7 @@ use crate::graph;
 
 /// `steps` as a node of the graph, its code the block's value (the
 /// module's docs). Awaited, it's [`wait`] of it: in another task, or as
-/// the kernel's exit code (`k.exit_code(task(..))`) or a server.
+/// the kernel's exit code (returned by setup) or a server.
 pub fn task(steps: impl Future<Output = u32> + 'static) -> &'static Task {
     graph::graph();
     Box::leak(Box::new(Task {
@@ -53,7 +53,7 @@ pub fn task(steps: impl Future<Output = u32> + 'static) -> &'static Task {
 
 /// `code`'s exit code, once known. In a [`task`], `code` is the task's
 /// input until then; polled by anything else (the kernel's exit code, a
-/// server: `k.exit_code(wait(run))`), it's a goal of the kernel's
+/// server: setup returning `wait(run)`), it's a goal of the kernel's
 /// evaluator from the first poll on. A node behind a failure is known as
 /// [`BEHIND_FAILURE`](purebin_graph::BEHIND_FAILURE).
 pub fn wait(code: &'static dyn ExitCode) -> Wait {

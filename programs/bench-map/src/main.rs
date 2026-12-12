@@ -31,7 +31,7 @@ const AT_ONCE: usize = 16;
 /// Rows per item: the work a run does after the snapshot.
 const ROWS: usize = 3000;
 
-fn setup(k: &mut Kernel) {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let net = Net::new();
     // For Node's store paths only: the runs always execute.
     let cache = purebin_cache::open(k, net, purebin_cache::host_cache!());
@@ -66,7 +66,7 @@ fn setup(k: &mut Kernel) {
         }
     });
 
-    k.exit_code(purebin_run::task(async move {
+    purebin_run::task(async move {
         purebin_run::wait(warmup).await;
         let start = clock::uptime_ns();
         let code = purebin_run::wait(map).await;
@@ -83,7 +83,7 @@ fn setup(k: &mut Kernel) {
             );
         }
         code
-    }));
+    })
 }
 
 /// Item `i`'s JSON: a title and [`ROWS`] rows.

@@ -8,7 +8,7 @@ use purebin_posix::{console, mem, process, random, signal, time};
 
 purebin_machine::entry!(setup);
 
-fn setup(k: &mut Kernel) {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let p = k.process(
         purebin_machine::include_aligned!("../bin/hello"),
         &["hello", "one", "two words"],
@@ -34,5 +34,5 @@ fn setup(k: &mut Kernel) {
         CLOCK_GETTIME  => time::clock_gettime,
         GETTID         => process::getpid,
     });
-    k.exit_code(p);
+    p
 }

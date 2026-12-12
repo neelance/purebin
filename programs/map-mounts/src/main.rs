@@ -23,7 +23,7 @@ use purebin_run::Tool;
 
 purebin_machine::entry!(setup);
 
-fn setup(k: &mut Kernel) {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let input = Source::new();
     input.file("/a.def", b"struct alpha\ninclude config/x.inc\n");
     // Two versions of the config: field one, then field two.
@@ -76,7 +76,7 @@ fn setup(k: &mut Kernel) {
     });
     // The step's status, observed for each version of the config: a.h as
     // published, then the next version.
-    k.exit_code(purebin_run::task(async move {
+    purebin_run::task(async move {
         let mut edits = edits.into_iter();
         loop {
             let status = purebin_run::wait(step).await;
@@ -96,5 +96,5 @@ fn setup(k: &mut Kernel) {
             config.set(tree);
             println!("-- {label}");
         }
-    }));
+    })
 }

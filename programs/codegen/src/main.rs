@@ -18,7 +18,7 @@ use purebin_run::Tool;
 
 purebin_machine::entry!(setup);
 
-fn setup(k: &mut Kernel) {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     // The input's versions, each the last one with one edit, labelled with
     // what changed and what should rerun.
     let v0 = Tree::empty()
@@ -92,7 +92,7 @@ fn setup(k: &mut Kernel) {
 
     // The step's status, observed for each version of the input: what ran,
     // what came from the cache, parts of the tree.
-    k.exit_code(purebin_run::task(async move {
+    purebin_run::task(async move {
         let mut edits = edits.into_iter();
         let mut n = 0;
         loop {
@@ -123,7 +123,7 @@ fn setup(k: &mut Kernel) {
             println!("-- {label}");
             n += 1;
         }
-    }));
+    })
 }
 
 /// The output tree: its files and sizes.

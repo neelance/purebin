@@ -24,7 +24,7 @@ fn in_use() -> (usize, usize) {
     (heap::stats().in_use, mmu::RAM_SIZE - mmu::free_memory())
 }
 
-fn setup(k: &mut Kernel) {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let procs = Processes::new();
     let elf = purebin_machine::include_aligned!("../bin/spawner");
     let child = procs.program(k, "child", elf, |p, _fds, _files| {
@@ -66,5 +66,5 @@ fn setup(k: &mut Kernel) {
         "/bin/spawner" => e.run(child),
         _ => e.refuse(Errno::ENOENT),
     });
-    k.exit_code(parent);
+    parent
 }

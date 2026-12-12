@@ -212,7 +212,7 @@ __purebin_ap_end:
 
 unsafe extern "Rust" {
     /// Defined by the program crate with `purebin_machine::entry!`.
-    fn __purebin_setup(k: &mut Kernel);
+    fn __purebin_setup(k: &'static mut Kernel);
 }
 
 #[unsafe(no_mangle)]
@@ -230,7 +230,7 @@ extern "C" fn __purebin_kmain() -> ! {
     crate::clock::init();
     // SAFETY: `__purebin_setup` is the harness's `setup`, defined by
     // `entry!` with this signature; it runs once, here.
-    unsafe { __purebin_setup(&mut Kernel::new()) };
+    unsafe { __purebin_setup(kernel::handle()) };
     let k = kernel::get();
     kernel::freeze();
     if k.processes.get(0).is_none() && k.subsystems.get(0).is_none() {

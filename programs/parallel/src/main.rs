@@ -9,7 +9,7 @@ use purebin_posix::{console, mem, process, signal, thread};
 
 purebin_machine::entry!(setup);
 
-fn setup(k: &mut Kernel) {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let p = k.process(
         purebin_machine::include_aligned!("../bin/parallel"),
         &["parallel"],
@@ -30,5 +30,5 @@ fn setup(k: &mut Kernel) {
         FUTEX          => thread::futex,
         EXIT           => thread::exit_thread,
     });
-    k.exit_code(p);
+    p
 }

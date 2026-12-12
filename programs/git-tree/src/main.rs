@@ -18,7 +18,7 @@ purebin_machine::entry!(setup);
 
 const URL: &str = "https://github.com/octocat/Hello-World";
 
-fn setup(k: &mut Kernel) {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     // The revision is an argument, not part of the kernel. It reaches
     // cached runs only through the checkout's tree, a tracked input whose
     // reads are in their records. Hence `tracked`: every commit shares this
@@ -39,7 +39,7 @@ fn setup(k: &mut Kernel) {
         git.checkout(URL, git.resolve(URL, rev, purebin_run::world()))
     };
     // The checkout's status (1 if it can't be had); once known, its tree.
-    k.exit_code(purebin_run::task(async move {
+    purebin_run::task(async move {
         let status = purebin_run::wait(src).await;
         if src.failed() {
             println!("{URL}: the checkout failed");
@@ -56,5 +56,5 @@ fn setup(k: &mut Kernel) {
             }
         }
         status
-    }));
+    })
 }

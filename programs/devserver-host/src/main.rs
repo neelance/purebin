@@ -28,7 +28,7 @@ use purebin_node::Node;
 
 purebin_machine::entry!(setup);
 
-fn setup(k: &mut Kernel) {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let net = Net::new();
     let cache = purebin_cache::open(k, net, purebin_cache::host_cache!());
 
@@ -47,4 +47,5 @@ fn setup(k: &mut Kernel) {
     // where.
     s.dashboard.reachable_from_host();
     s.files.reachable_from_host();
+    core::future::pending()
 }

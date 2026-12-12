@@ -20,7 +20,7 @@ use purebin_run::Tool;
 
 purebin_machine::entry!(setup);
 
-fn setup(k: &mut Kernel) {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let net = Net::new();
     let cache = purebin_cache::open(k, net, purebin_cache::host_cache!());
     cache.use_for_runs();
@@ -51,7 +51,7 @@ fn setup(k: &mut Kernel) {
     );
     let out = fs::cache_as_one(make.output().at("/out"));
     let sum = sum.run(&[], &[out.into(), input.into()]);
-    k.exit_code(purebin_run::task(async move {
+    purebin_run::task(async move {
         let mut edits = edits.into_iter();
         let mut step = 0;
         loop {
@@ -74,7 +74,7 @@ fn setup(k: &mut Kernel) {
             println!("-- {label}");
             step += 1;
         }
-    }));
+    })
 }
 
 /// What `make` and `sum` (musl, stdio) call.

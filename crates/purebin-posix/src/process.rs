@@ -86,7 +86,7 @@ fn rust_start(p: &Process, fds: &'static Fds) {
 handler! {
     /// `exit_group(status)`: ends the calling program, all its threads,
     /// with the low 8 bits of `status`. That's the kernel's exit code, and
-    /// so xtask's, if the harness says so (`k.exit_code(p)`). Also fine
+    /// so xtask's, if setup returns `p`. Also fine
     /// for `exit` in a single-threaded program; with threads, use
     /// [`purebin_posix::thread::exit_thread`](crate::thread::exit_thread)
     /// for `exit`.

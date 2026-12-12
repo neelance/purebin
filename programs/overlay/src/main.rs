@@ -14,7 +14,7 @@ use purebin_run::Tool;
 
 purebin_machine::entry!(setup);
 
-fn setup(k: &mut Kernel) {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let input = Tree::empty()
         .file("/a.txt", b"one\n")
         .file("/b.txt", b"two\n")
@@ -56,8 +56,8 @@ fn setup(k: &mut Kernel) {
     let inputs = [input.into(), store.into()];
     let first = tool.run(&[], &inputs);
     let again = tool.run(&["again"], &inputs);
-    k.exit_code(purebin_run::task(async move {
+    purebin_run::task(async move {
         purebin_run::wait(first).await;
         purebin_run::wait(again).await
-    }));
+    })
 }

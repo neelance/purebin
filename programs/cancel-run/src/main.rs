@@ -72,7 +72,7 @@ impl Node for EditWhileRunning {
     }
 }
 
-fn setup(k: &mut Kernel) {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let v0 = Tree::empty()
         .file("/a.txt", b"a1\n")
         .file("/b.txt", b"b1\n");
@@ -109,15 +109,25 @@ fn setup(k: &mut Kernel) {
         graph::goal(e);
     }
     let both = graph::first_failure(&[runs[0].0, runs[1].0]);
-    k.exit_code(purebin_run::task(async move {
+    purebin_run::task(async move {
         let status = purebin_run::wait(both).await;
         for ((run, _, _, edit), e) in runs.iter().zip(edits) {
-            let out = run.output().tree().read("/out.txt").map(|b| String::from_utf8_lossy(&b[..]).replace('\n', " ")).unwrap_or_default();
+            let out = run
+                .output()
+                .tree()
+                .read("/out.txt")
+                .map(|b| String::from_utf8_lossy(&b[..]).replace('\n', " "))
+                .unwrap_or_default();
             let (before, after) = e.ready.get();
-            println!("{edit}: execution ready before the edit {before}, after {after}; executed {}x, {} cancelled; out.txt: {}", run.executions(), run.cancels(), out.trim_end());
+            println!(
+                "{edit}: execution ready before the edit {before}, after {after}; executed {}x, {} cancelled; out.txt: {}",
+                run.executions(),
+                run.cancels(),
+                out.trim_end()
+            );
         }
         status
-    }));
+    })
 }
 
 extern crate alloc;

@@ -26,7 +26,7 @@ use purebin_run::Tool;
 
 purebin_machine::entry!(setup);
 
-fn setup(k: &mut Kernel) {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let net = Net::new();
     let cache = purebin_cache::open(k, net, purebin_cache::host_cache!());
     cache.use_for_runs();
@@ -57,7 +57,7 @@ fn setup(k: &mut Kernel) {
     // The large file's blob is named by its bytes' SHA-256.
     let big: Vec<u8> = (0..1536 << 10).map(|i: usize| (i % 251) as u8).collect();
     let blob = hash::hex(&hash::sha256(&big)).into_bytes();
-    k.exit_code(purebin_run::task(async move {
+    purebin_run::task(async move {
         let mut edits = edits.into_iter();
         let mut step = 0;
         loop {
@@ -78,7 +78,7 @@ fn setup(k: &mut Kernel) {
             println!("-- {label}");
             step += 1;
         }
-    }));
+    })
 }
 
 /// What `make` and `sum` (musl, stdio) call.

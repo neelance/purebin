@@ -15,7 +15,7 @@ use purebin_run::{Tool, wait};
 
 purebin_machine::entry!(setup);
 
-fn setup(k: &mut Kernel) {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let crash = Tool::new(k, "/bin/crash", &[], |p, _fds, _files| {
         process::startup(p);
         mem::heap(p);
@@ -26,11 +26,11 @@ fn setup(k: &mut Kernel) {
         Tree::empty().file("/crash", purebin_machine::include_aligned!("../bin/crash")),
     );
     k.serve(wait(crash.run(&["beside"], &[])));
-    k.exit_code(purebin_run::task(async move {
+    purebin_run::task(async move {
         let status = wait(crash.run(&["crash"], &[])).await;
         println!("crash: exit {status}");
         let status = wait(crash.run(&[], &[])).await;
         println!("after it: exit {status}");
         status
-    }));
+    })
 }

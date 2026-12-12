@@ -21,7 +21,7 @@ purebin_machine::entry!(setup);
 /// nixpkgs' hello, from Hydra evaluation 1832688 of `nixpkgs:unstable`.
 const HELLO: &str = purebin_fetch::pin!(aarch64: "/nix/store/cwn3i5s0ad1p1rn9ydg1wd3ql0rm2lri-hello-2.12.3", x86_64: "/nix/store/dcg4mi1h810kl0q5skk995b8nb2idg1g-hello-2.12.3");
 
-fn setup(k: &mut Kernel) {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     // The goal: two runs of the tool "say" whose exit codes make the
     // kernel's (the first failure: 3), and one nobody needs, which never
     // executes. The second takes the first's output, so it runs after it
@@ -68,7 +68,7 @@ fn setup(k: &mut Kernel) {
 
     // Both runs' codes combined; once known, a report of what ran.
     let ran = graph::first_failure(&[hello, fails]);
-    k.exit_code(purebin_run::task(async move {
+    purebin_run::task(async move {
         let status = purebin_run::wait(ran).await;
         println!(
             "map: gen ran {}x; hello's store path here: {}",
@@ -76,7 +76,7 @@ fn setup(k: &mut Kernel) {
             closure.ready()
         );
         status
-    }));
+    })
 }
 
 /// The tool "say" (`user/say.rs`) prints its first argument and exits with

@@ -12,7 +12,7 @@ use purebin_posix::{fd, process, signal};
 
 purebin_machine::entry!(setup);
 
-fn setup(k: &mut Kernel) {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let p = k.process(
         purebin_machine::include_aligned!("../bin/sockets"),
         &["sockets"],
@@ -46,5 +46,5 @@ fn setup(k: &mut Kernel) {
         RECVFROM     => sockets.recvfrom(),
     });
     poll.register_epoll(p); // epoll_create1, epoll_ctl, epoll_pwait
-    k.exit_code(p);
+    p
 }

@@ -1,15 +1,14 @@
-//! The kernel's output: its exit code. The harness names where it comes
-//! from, once ([`Kernel::exit_code`](crate::Kernel::exit_code)): a future
-//! of the code, such as a process (its exit status) or a graph's
+//! The kernel's output: its exit code. The harness's `setup` returns
+//! where it comes from ([`entry!`](crate::entry)): a future of the code, such as a process (its exit status) or a graph's
 //! (`purebin_run::wait`, `purebin_run::task`). The kernel polls it at
 //! boot and whenever it may have changed, and exits with the code once
 //! it's ready and nothing more can happen.
 //!
 //! ```ignore
-//! k.exit_code(p);                                                  // p's exit status
-//! k.exit_code(purebin_run::wait(tool.run(&[], &[src.into()])));      // a graph's code
-//! k.exit_code(purebin_run::wait(purebin_run::graph::first_failure(&[a, b]))); // 0 once both are; known at the first failure
-//! k.exit_code(purebin_run::task(async move { /* wait, report, return a code */ })); // steps one after another
+//! p                                                         // p's exit status
+//! purebin_run::wait(tool.run(&[], &[src.into()]))           // a graph's code
+//! purebin_run::wait(purebin_run::graph::first_failure(&[a, b])) // 0 once both are; known at the first failure
+//! purebin_run::task(async move { /* wait, report, return a code */ }) // steps one after another
 //! ```
 //!
 //! A process and a graph meet only here: a process isn't a node of the
@@ -64,6 +63,20 @@ impl<F: Future<Output = u32>> Goal for Polled<F> {
     }
 }
 
+/// The kernel's output: what `setup` returns ([`entry!`](crate::entry)),
+/// a future of the exit code polled from boot on. Once the code is known
+/// and nothing more can happen, the kernel exits with it, also while a
+/// server or a run it doesn't depend on still runs or watches.
+#[doc(hidden)]
+pub fn set<F: IntoFuture<Output = u32>>(code: F)
+where
+    F::IntoFuture: 'static,
+{
+    let goal = goal(code.into_future());
+    kernel::get().goals.push(goal, "goals");
+    kernel::get().result.push(goal, "exit codes");
+}
+
 /// A process's exit status, or
 /// [`EXIT_ABORTED`](crate::process::EXIT_ABORTED) for an aborted run; it
 /// starts when first polled.
@@ -78,7 +91,7 @@ impl IntoFuture for &'static Process {
     }
 }
 
-/// A process's status as a future (`p.await`, `k.exit_code(p)`).
+/// A process's status as a future (`p.await`, `p` returned by setup).
 pub struct Status {
     process: &'static Process,
     started: bool,

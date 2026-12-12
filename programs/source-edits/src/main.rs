@@ -29,7 +29,7 @@ fn out(run: &'static Run) -> String {
         })
 }
 
-fn setup(k: &mut Kernel) {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let src = Source::new();
     src.file("/a.txt", b"a1\n").file("/b.txt", b"b1\n");
     let copy = Tool::new(k, "/bin/copy", &["/"], c_syscalls).files(
@@ -48,7 +48,7 @@ fn setup(k: &mut Kernel) {
             b.executions()
         );
     };
-    k.exit_code(purebin_run::task(async move {
+    purebin_run::task(async move {
         for &(path, bytes, edit) in EDITS {
             purebin_run::wait(all).await;
             show();
@@ -58,7 +58,7 @@ fn setup(k: &mut Kernel) {
         let status = purebin_run::wait(all).await;
         show();
         status
-    }));
+    })
 }
 
 /// The edits, one after another: the path, its new contents, and what

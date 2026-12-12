@@ -8,7 +8,7 @@ use purebin_posix::{console, process};
 
 purebin_machine::entry!(setup);
 
-fn setup(k: &mut Kernel) {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let p = k.process(
         purebin_machine::include_aligned!("../bin/hello"),
         &["hello"],
@@ -18,5 +18,5 @@ fn setup(k: &mut Kernel) {
         WRITE           => console::write,
         EXIT_GROUP      => process::exit,
     });
-    k.exit_code(p);
+    p
 }

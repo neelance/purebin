@@ -40,7 +40,7 @@ use purebin_run::{Run, Tool, graph, wait};
 
 purebin_machine::entry!(setup);
 
-fn setup(k: &mut Kernel) {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let net = Net::new();
     let cache = purebin_cache::open(k, net, purebin_cache::host_cache!());
     cache.use_for_runs();
@@ -49,7 +49,7 @@ fn setup(k: &mut Kernel) {
     let (argv, argv_report) = argv(k);
     let (labelled, labelled_report) = labelled(k);
     // Each part's report once it's done, before the next starts.
-    k.exit_code(purebin_run::task(async move {
+    purebin_run::task(async move {
         hits.await;
         println!("== runs that differ only in their arguments");
         wait(argv).await;
@@ -58,7 +58,7 @@ fn setup(k: &mut Kernel) {
         let status = wait(labelled).await;
         labelled_report();
         status
-    }));
+    })
 }
 
 /// Part 1: `a` and `b`, the same run of two tools with the same binary

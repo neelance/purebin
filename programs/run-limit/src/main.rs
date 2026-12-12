@@ -24,7 +24,7 @@ purebin_machine::entry!(setup);
 
 const NAP: &[u8] = purebin_machine::include_aligned!("../bin/nap");
 
-fn setup(k: &mut Kernel) {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let limited = Tool::new(k, "/bin/nap", &[], c_syscalls)
         .root(Tree::empty().dir("/work"))
         .files("/bin", Tree::empty().file("/nap", NAP))
@@ -39,7 +39,7 @@ fn setup(k: &mut Kernel) {
         codes[4 + i] = free.run(&[name], &[]);
     }
     let all = graph::first_failure(&codes);
-    k.exit_code(purebin_run::task(async move {
+    purebin_run::task(async move {
         let status = purebin_run::wait(all).await;
         println!(
             "limited to 2: ran {}x, at most {} at once",
@@ -67,7 +67,7 @@ fn setup(k: &mut Kernel) {
         );
         println!("exit {status}");
         status
-    }));
+    })
 }
 
 /// What `nap` (musl, stdio) calls.

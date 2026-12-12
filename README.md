@@ -153,7 +153,7 @@ may use them. A kernel may leave the syscalls out
 
 ### Exit codes
 
-The program's own code is what `k.exit_code` names. The kernel's own
+The program's own code is what `setup` returns. The kernel's own
 (101 panic or fault, 102 STOP, 103 deadlock, 104 run aborted, 105
 stopped behind a failure, 128 + signal for a crash) are explained on
 `purebin_machine::exit`.
@@ -201,7 +201,7 @@ use purebin_machine::{Errno, Kernel};
 
 purebin_machine::entry!(setup);
 
-fn setup(k: &mut Kernel) {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let p = k.process(purebin_machine::include_aligned!("../bin/hello"), &["hello"]); // ELF, argv
     p.env(&["HOME=/"]);                                     // optional
 
@@ -221,7 +221,7 @@ fn setup(k: &mut Kernel) {
         IOCTL      => |_ctx, _args| Err(Errno::ENOTTY),     // custom closure
         UMASK      => my_umask,                             // custom fn (below)
     });
-    k.exit_code(p);                                         // the output: p's exit status
+    p                                                       // the output: p's exit status
 }
 
 purebin_machine::handler! {
@@ -232,9 +232,9 @@ purebin_machine::handler! {
 }
 ```
 
-- **Say what to compute.** The kernel's output is its exit code, from
-  one future: `k.exit_code(p)`, a process's exit status, or
-  `k.exit_code(purebin_run::wait(run))`, a graph's. `k.serve(..)`
+- **Say what to compute.** The kernel's output is its exit code: what
+  `setup` returns, a future of it. `p` is a process's exit status,
+  `purebin_run::wait(run)` a graph's. `k.serve(..)`
   names a server. `purebin_machine::exit_code`'s docs show the forms
   (`first_failure`, `purebin_run::task`) and when a program must be a tool's run
   rather than a process started at boot. A consumer of a failed run's

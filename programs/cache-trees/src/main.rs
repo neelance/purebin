@@ -33,7 +33,7 @@ use purebin_run::{Tool, graph};
 
 purebin_machine::entry!(setup);
 
-fn setup(k: &mut Kernel) {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let net = Net::new();
     let cache = purebin_cache::open(k, net, purebin_cache::host_cache!());
     let big = tree();
@@ -93,7 +93,7 @@ fn setup(k: &mut Kernel) {
     // The two trees are read back together, and each says what it found
     // once both have: their answers come in either order.
     let both = graph::first_failure(&codes);
-    k.exit_code(purebin_run::task(async move {
+    purebin_run::task(async move {
         purebin_run::wait(both).await;
         read.iter().for_each(|r| r.say());
         purebin_run::wait(again).await;
@@ -106,7 +106,7 @@ fn setup(k: &mut Kernel) {
             if same { "kept as they were" } else { "changed" }
         );
         purebin_run::wait(sum).await
-    }));
+    })
 }
 
 /// What `sum` (musl, stdio) calls.

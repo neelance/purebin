@@ -23,7 +23,7 @@ purebin_machine::entry!(setup);
 
 const SNAP: &[u8] = purebin_machine::include_aligned!("../bin/snap");
 
-fn setup(k: &mut Kernel) {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let v0 = Tree::empty().file("/config", b"1");
     let v1 = v0.file("/config", b"2");
     let input = Source::new();
@@ -35,7 +35,7 @@ fn setup(k: &mut Kernel) {
     const ENTRIES: [(&str, &str); 3] = [("a", "/out/a"), ("b", "/out/b"), ("c", "/out/c")];
     let runs = ENTRIES.map(|(e, _)| snap.run(&[e], &[input.into()]));
     let all = graph::first_failure(&runs.map(|r| r as &'static dyn ExitCode));
-    k.exit_code(purebin_run::task(async move {
+    purebin_run::task(async move {
         let mut edits = edits.into_iter();
         loop {
             let status = purebin_run::wait(all).await;
@@ -60,7 +60,7 @@ fn setup(k: &mut Kernel) {
             input.set(tree);
             println!("-- {label}");
         }
-    }));
+    })
 }
 
 /// What `snap` (musl, pthreads, stdio) calls.

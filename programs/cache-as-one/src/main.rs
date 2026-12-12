@@ -18,7 +18,7 @@ purebin_machine::entry!(setup);
 
 const COPY: &[u8] = purebin_machine::include_aligned!("../../cache-hits/bin/copy");
 
-fn setup(k: &mut Kernel) {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let v0 = Tree::empty()
         .file("/in.txt", b"in\n")
         .file("/other.txt", b"other\n");
@@ -33,7 +33,7 @@ fn setup(k: &mut Kernel) {
     let a = plain.run(&[], &[input.into()]);
     let b = as_one.run(&[], &[fs::cache_as_one(input).into()]);
     let both = graph::first_failure(&[a, b]);
-    k.exit_code(purebin_run::task(async move {
+    purebin_run::task(async move {
         let mut edits = edits.into_iter();
         let mut step = 0;
         loop {
@@ -54,7 +54,7 @@ fn setup(k: &mut Kernel) {
             println!("-- {label}");
             step += 1;
         }
-    }));
+    })
 }
 
 /// Prints what `run` read of `/src`, leaving out the binary's reads under

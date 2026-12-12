@@ -93,7 +93,7 @@ impl ExitCode for All {
     }
 }
 
-fn setup(k: &mut Kernel) {
+fn setup(_k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     purebin_machine::register_subsystem(&OUTSIDE);
     let asks: Vec<&'static Ask> = (0..ASKS)
         .map(|i| {
@@ -104,12 +104,12 @@ fn setup(k: &mut Kernel) {
         })
         .collect();
     let all: &'static All = Box::leak(Box::new(All(asks)));
-    k.exit_code(purebin_run::task(async move {
+    purebin_run::task(async move {
         let status = purebin_run::wait(all).await;
         println!(
             "{ASKS} asks answered in {} round(s); exit {status}",
             OUTSIDE.rounds.get()
         );
         status
-    }));
+    })
 }

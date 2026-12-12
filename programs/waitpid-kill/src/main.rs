@@ -15,7 +15,7 @@ use purebin_posix::{fd, mem, process, signal};
 
 purebin_machine::entry!(setup);
 
-fn setup(k: &mut Kernel) {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let procs = Processes::new();
     // What both get: their files, stdio, exit.
     let common = move |p: &'static Process, fds: &'static Fds, files: &'static Files| {
@@ -54,5 +54,5 @@ fn setup(k: &mut Kernel) {
         "/usr/bin/writer" => e.run(writer),
         _ => e.refuse(Errno::ENOENT),
     });
-    k.exit_code(parent);
+    parent
 }

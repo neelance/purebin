@@ -22,7 +22,7 @@
 //!     "child" => e.run(child),
 //!     _ => e.refuse(Errno::ENOENT),
 //! });
-//! k.exit_code(parent);
+//! parent // what setup returns: the kernel's exit code is its status
 //! ```
 //!
 //! - **The setup function** of a program gives each of its processes its

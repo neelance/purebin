@@ -15,7 +15,7 @@ use purebin_posix::{fd, mem, process, signal};
 
 purebin_machine::entry!(setup);
 
-fn setup(k: &mut Kernel) {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let procs = Processes::new();
     let src = Source::new();
     src.file("/in.txt", b"one\n");
@@ -64,12 +64,12 @@ fn setup(k: &mut Kernel) {
     // reader's read counts as the parent's (they share one read set), so a
     // rule or a cache key would hold it.
     let reads = files.inputs()[1]; // [0]: the root's
-    k.exit_code(purebin_run::task(async move {
+    purebin_run::task(async move {
         let status = parent.await;
         println!("-- the program's reads of /src:");
         for line in reads.lines() {
             println!("{line}");
         }
         status
-    }));
+    })
 }

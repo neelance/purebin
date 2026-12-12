@@ -10,7 +10,7 @@ use purebin_posix::{console, mem, process, signal, thread};
 
 purebin_machine::entry!(setup);
 
-fn setup(k: &mut Kernel) {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let p = k.process(
         purebin_machine::include_aligned!("../bin/threads"),
         &["threads"],
@@ -36,5 +36,5 @@ fn setup(k: &mut Kernel) {
         SCHED_YIELD    => thread::sched_yield,
         NANOSLEEP      => thread::nanosleep,
     });
-    k.exit_code(p);
+    p
 }

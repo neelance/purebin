@@ -158,30 +158,19 @@ impl Config {
     }
 }
 
+/// The harness's handle, for its setup: once, at boot. `'static`, so
+/// what setup returns (its exit code, a future) may hold on to what setup
+/// made with it.
+pub(crate) fn handle() -> &'static mut Kernel {
+    static mut HANDLE: Kernel = Kernel::new();
+    // SAFETY: called once, at boot, before anything else runs.
+    unsafe { &mut *addr_of_mut!(HANDLE) }
+}
+
 impl Kernel {
     /// The harness's handle, made once, for its setup (`boot`).
     pub(crate) const fn new() -> Self {
         Kernel(())
-    }
-
-    /// The kernel's output: its exit code is what `code` gives
-    /// ([`exit_code`](crate::exit_code)), a future polled from boot on.
-    /// That's a process's exit status, a graph's code (`purebin_run::wait`),
-    /// or the harness's steps one after another (`purebin_run::task`).
-    /// Once the code is known and nothing more can happen, the kernel
-    /// exits with it, also while a server or a run it doesn't depend on
-    /// still runs or watches. Called once.
-    pub fn exit_code<F: IntoFuture<Output = u32>>(&mut self, code: F)
-    where
-        F::IntoFuture: 'static,
-    {
-        assert!(
-            get().result.len() == 0,
-            "exit_code: the kernel has one exit code; merge several (purebin_machine::exit_code)"
-        );
-        let goal = goal(code.into_future());
-        get().goals.push(goal, "goals");
-        get().result.push(goal, "exit codes");
     }
 
     /// Leaves out of the summary at exit the programs' syscalls, the

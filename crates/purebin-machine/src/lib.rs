@@ -76,20 +76,20 @@
 //!
 //! A program crate configures a [`Kernel`] in its setup function: the
 //! [`Process`] to run, that program's syscall handlers, and its exit code
-//! ([`Kernel::exit_code`]). The exit code is a process's status or a
+//! (what `setup` returns). The exit code is a process's status or a
 //! graph's code (`purebin_run::wait`, `purebin_run::task`), a future the
 //! kernel polls; see [`exit_code`].
 //!
 //! ```ignore
 //! purebin_machine::entry!(setup);
 //!
-//! fn setup(k: &mut Kernel) {
+//! fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
 //!     let p = k.process(purebin_machine::include_aligned!("../bin/hello"), &["hello"]);
 //!     purebin_machine::syscalls!(p, {
 //!         WRITE      => purebin_posix::console::write,
 //!         EXIT_GROUP => purebin_posix::process::exit,
 //!     });
-//!     k.exit_code(p); // the kernel's output: p's exit status
+//!     p // the kernel's output: p's exit status
 //! }
 //! ```
 //!
@@ -163,7 +163,7 @@ pub const KERNEL_PANIC_EXIT_CODE: u32 = 101;
 /// Stops the machine, printing the syscall summary first. xtask exits with
 /// `code` ([`console::exit`] hands it over).
 ///
-/// The code is the exit code's future's ([`Kernel::exit_code`]), unless the
+/// The code is that of what `setup` returned ([`entry!`]), unless the
 /// kernel stops for one of its own reasons:
 /// - 101, [`KERNEL_PANIC_EXIT_CODE`]: the kernel panicked or faulted.
 /// - 102, [`EXIT_UNIMPLEMENTED`](syscall::EXIT_UNIMPLEMENTED): a program
@@ -232,17 +232,20 @@ macro_rules! include_aligned {
     }};
 }
 
-/// Declares the program kernel's setup function, `fn setup(k: &mut Kernel)`.
-/// It runs after boot; then the configured processes start. With neither a
-/// process nor a subsystem, the kernel exits with code 0 after setup
-/// returns.
+/// Declares the program kernel's setup function,
+/// `fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32>`. It runs
+/// after boot, and what it returns is the kernel's exit code
+/// ([`exit_code`]): a process (`p`), a graph's code
+/// (`purebin_run::wait(run)`), the harness's steps
+/// (`purebin_run::task(..)`), `core::future::ready(0)` for a kernel that
+/// checks things in setup, `core::future::pending()` for one that only
+/// serves.
 #[macro_export]
 macro_rules! entry {
     ($setup:path) => {
         #[unsafe(no_mangle)]
-        fn __purebin_setup(k: &mut $crate::Kernel) {
-            let setup: fn(&mut $crate::Kernel) = $setup;
-            setup(k)
+        fn __purebin_setup(k: &'static mut $crate::Kernel) {
+            $crate::exit_code::set($setup(k));
         }
     };
 }

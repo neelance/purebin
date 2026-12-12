@@ -17,7 +17,7 @@ use purebin_posix::{fd, mem, process, signal};
 
 purebin_machine::entry!(setup);
 
-fn setup(k: &mut Kernel) {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let procs = Processes::new();
 
     let child = procs.program(
@@ -64,5 +64,5 @@ fn setup(k: &mut Kernel) {
         "/usr/bin/child" => e.run(child),
         _ => e.refuse(Errno::ENOENT),
     });
-    k.exit_code(parent);
+    parent
 }

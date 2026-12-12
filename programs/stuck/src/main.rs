@@ -14,7 +14,7 @@ use purebin_posix::{fd, process};
 
 purebin_machine::entry!(setup);
 
-fn setup(k: &mut Kernel) {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let p = k.process(
         purebin_machine::include_aligned!("../bin/stuck"),
         &["stuck"],
@@ -30,5 +30,5 @@ fn setup(k: &mut Kernel) {
         OPENAT => files.openat(),
         PIPE2  => fds.pipe2(),
     });
-    k.exit_code(p);
+    p
 }

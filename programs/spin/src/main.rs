@@ -11,7 +11,7 @@ use purebin_posix::{console, mem, process, signal, thread};
 
 purebin_machine::entry!(setup);
 
-fn setup(k: &mut Kernel) {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let p = k.process(purebin_machine::include_aligned!("../bin/spin"), &["spin"]);
     // Static musl C with pthreads.
     process::startup(p);
@@ -27,5 +27,5 @@ fn setup(k: &mut Kernel) {
         EXIT           => thread::exit_thread,
         NANOSLEEP      => thread::nanosleep,
     });
-    k.exit_code(p);
+    p
 }

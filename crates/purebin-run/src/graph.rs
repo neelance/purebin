@@ -4,9 +4,9 @@
 //! idle, and a graph's code as the kernel's exit code ([`wait`](crate::wait)).
 //!
 //! ```ignore
-//! k.exit_code(purebin_run::wait(tool.run(&[], &[src.into()])));  // a run's code
-//! k.exit_code(purebin_run::wait(purebin_run::graph::first_failure(&[a, b])));   // 0 once both are
-//! k.exit_code(purebin_run::task(async move { purebin_run::wait(a).await }));         // the harness's steps
+//! purebin_run::wait(tool.run(&[], &[src.into()]))  // returned by setup: a run's code
+//! purebin_run::wait(purebin_run::graph::first_failure(&[a, b]))   // 0 once both are
+//! purebin_run::task(async move { purebin_run::wait(a).await })    // the harness's steps
 //! ```
 //!
 //! The machine knows none of this: it asks its subsystems to act while
@@ -107,7 +107,7 @@ pub(crate) fn graph() -> &'static Graph {
 /// Makes `node` a goal: it's kept ready whatever the exit code needs.
 /// For library nodes that must stay ready on their own: the downloads
 /// and git, which serve whoever asks. Harnesses name their goals with
-/// [`wait`](crate::wait) (`k.exit_code`, `k.serve`).
+/// [`wait`](crate::wait) (returned by setup, `k.serve`).
 pub fn goal(node: &'static dyn Node) {
     graph().0.goal(node);
 }

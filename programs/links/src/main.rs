@@ -11,7 +11,7 @@ use purebin_posix::{fd, mem, process};
 
 purebin_machine::entry!(setup);
 
-fn setup(k: &mut Kernel) {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let p = k.process(
         purebin_machine::include_aligned!("../bin/links"),
         &["links"],
@@ -36,5 +36,5 @@ fn setup(k: &mut Kernel) {
         FCNTL      => fds.fcntl(),
         GETDENTS64 => fds.getdents64(),
     });
-    k.exit_code(p);
+    p
 }

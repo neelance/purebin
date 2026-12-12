@@ -39,7 +39,7 @@ fn show(name: &str, tree: &Tree) {
     }
 }
 
-fn setup(k: &mut Kernel) {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let first = Tree::empty()
         .file("/a.txt", b"a\n")
         .file("/b.txt", b"b\n")
@@ -59,7 +59,7 @@ fn setup(k: &mut Kernel) {
         ),
     );
     let run = tool.run(&[], &[input.into()]);
-    k.exit_code(purebin_run::task(async move {
+    purebin_run::task(async move {
         let mut edits = edits.into_iter();
         let mut step = 0;
         loop {
@@ -92,7 +92,7 @@ fn setup(k: &mut Kernel) {
             println!("-- {label}");
             step += 1;
         }
-    }));
+    })
 }
 
 /// What the program here (musl) calls.

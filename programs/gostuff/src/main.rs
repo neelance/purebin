@@ -53,7 +53,7 @@ const ENV: &[&str] = &[
     "PATH=/usr/bin",
 ];
 
-fn setup(k: &mut Kernel) {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let net = Net::new();
     let cache = purebin_cache::open(k, net, purebin_cache::host_cache!());
     cache.use_for_runs(); // the build answered from the cache when it can be
@@ -156,7 +156,7 @@ fn setup(k: &mut Kernel) {
     });
     let run = gostuff.run(&[], &[build.output().at("/out").into()]);
     // The output is gostuff's; the kernel log says whether the build ran.
-    k.exit_code(purebin_run::task(async move {
+    purebin_run::task(async move {
         let status = purebin_run::wait(run).await;
         purebin_machine::klog!(
             "gostuff: built {}x, {} cache hits",
@@ -164,7 +164,7 @@ fn setup(k: &mut Kernel) {
             build.hits()
         );
         status
-    }));
+    })
 }
 
 /// What every Go program here needs, the go command and its tools: Go's

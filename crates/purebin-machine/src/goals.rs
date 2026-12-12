@@ -1,5 +1,5 @@
 //! The kernel's goals and its idle loop. The goals are what the harness
-//! named ([`Kernel::exit_code`](crate::Kernel::exit_code),
+//! named (what `setup` returns, [`entry!`](crate::entry),
 //! [`Kernel::serve`](crate::Kernel::serve)), begun at boot. The idle loop
 //! is what happens while no thread can run. A graph is evaluated by a
 //! subsystem (`purebin_run::graph`), like any other work outside syscalls.
@@ -19,7 +19,7 @@ pub(crate) fn check_goals() {
     let k = get();
     assert!(
         k.processes.len() == 0 || k.goals.len() > 0,
-        "no goal: say what to compute, e.g. k.exit_code(p) for a process's exit status"
+        "no goal: say what to compute, e.g. return p from setup for a process's exit status"
     );
 }
 

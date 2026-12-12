@@ -47,7 +47,7 @@ const GETTEXT: &str = purebin_fetch::pin!(aarch64: "/nix/store/p48i8r1f56nis1a60
 /// Mozilla's CA bundle (nixpkgs' cacert 3.131.1).
 const CACERT: &str = purebin_fetch::pin!(aarch64: "/nix/store/7vkkfpyfh7h96xapfqsnk3m6g998q17c-nss-cacert-3.131.1", x86_64: "/nix/store/59xjwn1gim9ig7vq4fsad01rkmz31ry2-nss-cacert-3.131.1");
 
-fn setup(k: &mut Kernel) {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let net = Net::new();
     let cache = purebin_cache::open(k, net, purebin_cache::host_cache!());
     // One network: the downloads' and git-remote-https' connections.
@@ -252,14 +252,14 @@ fn setup(k: &mut Kernel) {
     }
     // Each command's status, observed one after another: the next is
     // needed only once the last one is reported.
-    k.exit_code(purebin_run::task(async move {
+    purebin_run::task(async move {
         let mut status = 0;
         for (n, &run) in runs.iter().enumerate() {
             status = purebin_run::wait(run).await;
             report(run, n, status);
         }
         status
-    }));
+    })
 }
 
 fn leak(s: String) -> &'static str {

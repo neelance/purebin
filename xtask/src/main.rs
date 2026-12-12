@@ -1849,14 +1849,14 @@ fn new(name: &str, source: &Path) -> ExitCode {
              use purebin_machine::Kernel;\n\
              \n\
              purebin_machine::entry!(setup);\n\n\
-             fn setup(k: &mut Kernel) {{\n    \
+             fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {{\n    \
              let p = k.process(purebin_machine::include_aligned!(\"../bin/{bin_name}\"), &[\"{bin_name}\"]);\n    \
              // `cargo xtask run {name}` stops at the first syscall without a handler\n    \
              // and suggests one. Register handlers here, one per line:\n    \
              purebin_machine::syscalls!(p, {{\n        \
              // WRITE => purebin_posix::console::write,\n    \
              }});\n    \
-             k.exit_code(p); // the kernel's output: the program's exit status\n}}\n"
+             p // the kernel's output: the program's exit status\n}}\n"
             ),
         ),
         (

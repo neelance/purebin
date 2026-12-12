@@ -45,7 +45,7 @@ impl ExitCode for Thrice {
     }
 }
 
-fn setup(k: &mut Kernel) {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let tool = Tool::new(k, "/bin/writer", &[], |p, fds, files| {
         files.ram_limit(256 << 10); // the writer wants 1 MiB
         process::startup(p);
@@ -85,16 +85,23 @@ fn setup(k: &mut Kernel) {
     let refused = refused.run(&[], &[]);
     let thrice: &'static Thrice = Box::leak(Box::new(Thrice(run, refused)));
     let start = clock::uptime_ns();
-    k.exit_code(purebin_run::task(async move {
+    purebin_run::task(async move {
         let status = purebin_run::wait(thrice).await;
         // Two waits, 50 and 100 ms: at least 150 ms in all.
         let waited = (clock::uptime_ns() - start) / 1_000_000 >= 150;
         let aborted = matches!(run.last_execution().state, State::Aborted(_));
-        println!("writer: executed {}x, the last aborted: {aborted}; waited 150 ms or more: {waited}; status {status}", run.executions());
+        println!(
+            "writer: executed {}x, the last aborted: {aborted}; waited 150 ms or more: {waited}; status {status}",
+            run.executions()
+        );
         let not_retried = matches!(refused.last_execution().state, State::Aborted(a) if !a.retry);
-        println!("refused: executed {}x, aborted not to be retried: {not_retried}; status {:?}", refused.executions(), refused.status());
+        println!(
+            "refused: executed {}x, aborted not to be retried: {not_retried}; status {:?}",
+            refused.executions(),
+            refused.status()
+        );
         status
-    }));
+    })
 }
 
 extern crate alloc;

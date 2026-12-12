@@ -15,7 +15,7 @@ use purebin_run::Tool;
 
 purebin_machine::entry!(setup);
 
-fn setup(k: &mut Kernel) {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let input = Source::new();
     input
         .file("/a.txt", b"from a\n")
@@ -65,7 +65,7 @@ fn setup(k: &mut Kernel) {
         let _ = on_slow;
         g.merge(on_quick);
     });
-    k.exit_code(purebin_run::task(async move {
+    purebin_run::task(async move {
         let status = purebin_run::wait(step).await;
         let y = step.reader().tree().read("/y.txt");
         println!(
@@ -76,5 +76,5 @@ fn setup(k: &mut Kernel) {
         );
         println!("slowcopy ran {}x", copy.runs());
         status
-    }));
+    })
 }

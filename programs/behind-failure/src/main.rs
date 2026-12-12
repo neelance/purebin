@@ -17,7 +17,7 @@ use purebin_run::Tool;
 
 purebin_machine::entry!(setup);
 
-fn setup(k: &mut Kernel) {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let net = purebin_net::Net::new();
     purebin_cache::open(k, net, purebin_cache::host_cache!()).use_for_runs();
     let fail = Tool::new(k, "/bin/fail", &[], |p, fds, files| {
@@ -48,5 +48,5 @@ fn setup(k: &mut Kernel) {
         Tree::empty().file("/show", purebin_machine::include_aligned!("../bin/show")),
     );
     let shown = show.run(&[], &[made.output().into()]); // its output: ready only after a success
-    k.exit_code(purebin_run::wait(shown));
+    purebin_run::wait(shown)
 }
