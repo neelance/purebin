@@ -568,13 +568,41 @@ pub struct Evaluator {
 struct Round {
     at: usize,
     left: usize,
-    /// The list's length, the goals' count of changes when it was walked,
-    /// and the count of changes from outside when it was cut.
-    len: usize,
+    /// The goals' count of changes when its list was walked, and the count
+    /// of changes from outside when it was cut.
     goals: u64,
     changes: u64,
     moved: bool,
     outside: bool,
+}
+
+impl Round {
+    /// The round to go on with over a list of `len` nodes, after `cut`:
+    /// the round itself if the list is its own (the goals are the same,
+    /// so only the step walked it) and nothing changed from outside; from
+    /// where it stopped, asking every node again, if either changed; else
+    /// a new one from the first node.
+    fn after(cut: Option<Round>, len: usize, goals: u64, changes: u64) -> Round {
+        match cut {
+            Some(r) if r.goals == goals && r.changes == changes => r,
+            Some(r) if len > 0 => Round {
+                at: r.at % len,
+                left: len,
+                goals,
+                changes,
+                moved: r.moved,
+                outside: false,
+            },
+            _ => Round {
+                at: 0,
+                left: len,
+                goals,
+                changes,
+                moved: false,
+                outside: false,
+            },
+        }
+    }
 }
 
 impl Default for Evaluator {
@@ -685,13 +713,14 @@ impl Evaluator {
     pub fn step_for(&self, changes: u64, out_of_time: &dyn Fn(bool) -> bool) -> Option<Step> {
         let goals = self.changed_goals.get();
         let cut = self.round.take();
-        let step = match cut {
-            Some(r) if r.goals == goals => self.with_listed(changes, |needed| {
-                self.ask(needed, cut, goals, changes, out_of_time)
-            }),
-            _ => self.with_needed(changes, |needed| {
-                self.ask(needed, cut, goals, changes, out_of_time)
-            }),
+        let ask = |needed: &[&'static dyn Node]| {
+            let r = Round::after(cut, needed.len(), goals, changes);
+            self.ask(needed, r, out_of_time)
+        };
+        let step = if cut.is_some_and(|r| r.goals == goals) {
+            self.with_listed(changes, ask)
+        } else {
+            self.with_needed(changes, ask)
         };
         if let Some(step) = step
             && step != Step::Moved
@@ -701,38 +730,15 @@ impl Evaluator {
         step
     }
 
-    /// The round of [`step_for`](Self::step_for) over `needed`: the one cut
-    /// short, if any, else a new one.
+    /// Round `r` of [`step_for`](Self::step_for) over `needed`, until it
+    /// ends or is cut.
     fn ask(
         &self,
         needed: &[&'static dyn Node],
-        cut: Option<Round>,
-        goals: u64,
-        changes: u64,
+        mut r: Round,
         out_of_time: &dyn Fn(bool) -> bool,
     ) -> Option<Step> {
         let len = needed.len();
-        let mut r = match cut {
-            Some(r) if r.len == len && r.goals == goals && r.changes == changes => r,
-            Some(r) if len > 0 => Round {
-                at: r.at % len,
-                left: len,
-                len,
-                goals,
-                changes,
-                moved: r.moved,
-                outside: false,
-            },
-            _ => Round {
-                at: 0,
-                left: len,
-                len,
-                goals,
-                changes,
-                moved: false,
-                outside: false,
-            },
-        };
         while r.left > 0 {
             let node = needed[r.at];
             r.at = (r.at + 1) % len;
