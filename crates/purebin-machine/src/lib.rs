@@ -201,6 +201,9 @@ pub fn exit(code: u32) -> ! {
         for s in subsystem::all_subsystems() {
             s.at_exit();
         }
+        // Last: what the hooks sent to the host counts too.
+        let ms = clock::uptime_ns() / 1_000_000;
+        klog!("ran for {}.{:03} s", ms / 1000, ms % 1000);
     }
     console::exit(code)
 }

@@ -134,7 +134,8 @@ binary doesn't silently break an assumption.
 
 Every run ends with a summary on stderr: each syscall the program made,
 how often, and which handler answered it, i.e. which shortcuts the result
-depends on.
+depends on. Its last line is the kernel's runtime since boot
+(`[kernel] ran for 1.234 s`).
 
 ```
 [kernel] syscall summary: 192 calls of 19 kinds, 22 failed, 0 UNSUPPORTED
