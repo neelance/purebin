@@ -7,7 +7,7 @@
 #![no_std]
 #![no_main]
 
-use purebin_machine::Kernel;
+use purebin_machine::{Kernel, println};
 use purebin_posix::fs::Tree;
 use purebin_posix::{fd, process};
 use purebin_run::Tool;
@@ -21,6 +21,8 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
         .file("/c.txt", b"three\n")
         .file("/dir/x.txt", b"x\n")
         .file("/e.txt", b"five\n")
+        .file("/f.txt", b"fourteen bytes\n")
+        .symlink("/l", "a.txt")
         .file("/sub/y.txt", b"y\n");
     let store = Tree::empty().file("/s.txt", b"stored\n");
     // /store is read-only; the root is a tree it writes over.
@@ -32,6 +34,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
             OPENAT     => files.openat(),
             NEWFSTATAT => files.newfstatat(),
             RENAMEAT   => files.renameat(),
+            TRUNCATE   => files.truncate(),
             MKDIRAT    => files.mkdirat(),
             UNLINKAT   => files.unlinkat(),
             SYMLINKAT  => files.symlinkat(),
@@ -55,6 +58,16 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let again = tool.run(&["again"], &inputs);
     async move {
         purebin_run::wait(first).await;
-        purebin_run::wait(again).await
+        let code = purebin_run::wait(again).await;
+        // What a rename or a truncation keeps of the input is read: a
+        // change to it changes the output.
+        println!("what the first run read of the inputs it renamed or truncated");
+        let kept = ["/in/c.txt ", "/in/sub/y.txt ", "/in/l ", "/in/f.txt "];
+        for line in first.last_reads() {
+            if kept.iter().any(|k| line.starts_with(k)) {
+                println!("  {line}");
+            }
+        }
+        code
     }
 }

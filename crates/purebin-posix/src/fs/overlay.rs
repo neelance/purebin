@@ -11,7 +11,9 @@
 //!
 //! Changing something below copies it up first: a file opened for
 //! writing or truncated (its bytes shared until written), its parent
-//! directories, a file renamed. Copies keep their `st_dev` and `st_ino`.
+//! directories, a file renamed. Copies keep their `st_dev` and `st_ino`,
+//! and what a copy keeps of an input (a file's contents, a link's target)
+//! is a recorded read.
 //! Deleting something below leaves a whiteout. A directory's listing
 //! merges the layer's entries with those below that it doesn't cover.
 //! Below never changes.
@@ -143,19 +145,29 @@ impl Files {
 
     /// The layer's node for `p` (normalized), copying it up from below if
     /// it isn't there yet. A file's bytes are waited for
-    /// ([`wait_for`](Files::wait_for)).
-    fn copy_up(&self, ctx: &mut Ctx<'_>, p: &[u8]) -> Result<usize, Errno> {
+    /// ([`wait_for`](Files::wait_for)). What the copy keeps of an input is
+    /// a recorded read, the one every change through here records: a
+    /// link's target, and a file's contents with `kept` (not when it's
+    /// truncated to nothing).
+    fn copy_up(&self, ctx: &mut Ctx<'_>, p: &[u8], kept: bool) -> Result<usize, Errno> {
         if let Layered::Entry(node) = self.layer().at(p) {
             return Ok(node);
         }
-        let (fs, node, _) = self.below(p).ok_or(Errno::ENOENT)?;
+        let (fs, node, rel) = self.below(p).ok_or(Errno::ENOENT)?;
+        let reads = self.reads(fs);
         let st = fs.stat(node);
         let item = if let Some(target) = fs.readlink(node) {
+            if let Some(r) = reads {
+                r.read_link(rel.as_bytes(), &target);
+            }
             CopyUp::Link(target)
         } else if is_dir(&st) {
             CopyUp::Dir
         } else {
             self.wait_for(ctx, fs, node, p)?;
+            if kept && let Some(r) = reads {
+                r.opened(rel.as_bytes(), node, &fs.open(node, Access::READ)?);
+            }
             CopyUp::File {
                 data: fs.contents(node).ok_or(Errno::EIO)?,
             }
@@ -179,12 +191,14 @@ impl Files {
 
     /// What to write for `node` at walked path `w`: the layer's node,
     /// copied up from below first, or the file itself where the layer
-    /// doesn't cover it (`/dev/null`).
+    /// doesn't cover it (`/dev/null`). With `kept`, the write keeps the
+    /// file's contents, which are then read ([`copy_up`](Self::copy_up)).
     pub(super) fn for_write(
         &self,
         ctx: &mut Ctx<'_>,
         w: &Walked,
         node: usize,
+        kept: bool,
     ) -> Result<Written, Errno> {
         if w.under.read_only {
             return Err(Errno::EROFS);
@@ -195,7 +209,7 @@ impl Files {
         if self.is_layer(w.fs) {
             return Ok(Written::Layer(node));
         }
-        Ok(Written::Layer(self.copy_up(ctx, w.full.as_bytes())?))
+        Ok(Written::Layer(self.copy_up(ctx, w.full.as_bytes(), kept)?))
     }
 
     /// Makes a directory at walked path `w`, where nothing is. It is
@@ -271,7 +285,7 @@ impl Files {
         {
             return Err(Errno::EISDIR);
         }
-        self.copy_up(ctx, f)?;
+        self.copy_up(ctx, f, true)?;
         self.copy_up_parents(t);
         layer.rename(ctx, f, t)?;
         if below {

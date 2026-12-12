@@ -1,6 +1,6 @@
 the inputs
   ls /: bin etc in store tmp
-  ls /in: a.txt b.txt c.txt dir e.txt sub
+  ls /in: a.txt b.txt c.txt dir e.txt f.txt l sub
 a file written in place (copied up)
   same st_dev and st_ino: yes
   /in/a.txt: "one
@@ -8,7 +8,7 @@ one more"
 a file deleted, then made again
   unlink: ok
   /in/b.txt: ENOENT
-  ls /in: a.txt c.txt dir e.txt sub
+  ls /in: a.txt c.txt dir e.txt f.txt l sub
   /in/b.txt: "a new b"
 a directory deleted, then made again (empty)
   rmdir with a file in it: ENOTEMPTY
@@ -27,6 +27,12 @@ renames
   into a new directory: ok
   ls /in/sub:
   ls /in/new: y.txt
+  a link, l -> m: ok
+  /in/m: "one
+one more"
+a file truncated by path (copied up)
+  to 3 bytes: ok
+  /in/f.txt: "fou"
 a file mapped shared and written
   /in/e.txt: "Five"
 the read-only mount
@@ -35,11 +41,16 @@ the read-only mount
   mkdir: EROFS, unlink: EROFS
 the root
   /etc/greeting: "bye"
-  ls /in: a.txt b.txt d.txt dir e.txt new sub
+  ls /in: a.txt b.txt d.txt dir e.txt f.txt m new sub
 the next run: an empty layer, the inputs as they were
   /tmp/run1.txt: ENOENT
   /in/a.txt: "one"
   /in/b.txt: "two"
   /in/dir/x.txt: "x"
   /etc/greeting: "hello"
-  ls /in: a.txt b.txt c.txt dir e.txt sub
+  ls /in: a.txt b.txt c.txt dir e.txt f.txt l sub
+what the first run read of the inputs it renamed or truncated
+  /in/c.txt file sha256 f6936912
+  /in/f.txt file sha256 a80cdd43
+  /in/l link -> a.txt
+  /in/sub/y.txt file sha256 3bb2abb6

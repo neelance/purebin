@@ -106,6 +106,7 @@ unsafe extern "C" {
     fn mkdir(path: *const c_char, mode: c_uint) -> c_int;
     fn symlink(target: *const c_char, path: *const c_char) -> c_int;
     fn rename(old: *const c_char, new: *const c_char) -> c_int;
+    fn truncate(path: *const c_char, len: i64) -> c_int;
     fn mmap(
         addr: *mut c_void,
         len: usize,
@@ -327,6 +328,18 @@ unsafe extern "C" fn main(argc: c_int, argv: *const *const c_char) -> c_int {
         );
         ls(c"/in/sub".as_ptr());
         ls(c"/in/new".as_ptr());
+        printf(
+            c"  a link, l -> m: %s\n".as_ptr(),
+            res(rename(c"/in/l".as_ptr(), c"/in/m".as_ptr())),
+        );
+        cat(c"/in/m".as_ptr());
+
+        printf(c"a file truncated by path (copied up)\n".as_ptr());
+        printf(
+            c"  to 3 bytes: %s\n".as_ptr(),
+            res(truncate(c"/in/f.txt".as_ptr(), 3)),
+        );
+        cat(c"/in/f.txt".as_ptr());
 
         printf(c"a file mapped shared and written\n".as_ptr());
         let fd = open(c"/in/e.txt".as_ptr(), O_RDWR);

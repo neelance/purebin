@@ -1475,11 +1475,7 @@ pub mod handlers {
             }
             let truncates = flags & O_TRUNC != 0 && access.write;
             let (fs, node) = if access.write {
-                // Writing without truncating reads the file below.
-                if !truncates && let Some(r) = this.reads(fs) {
-                    r.opened(w.rel.as_bytes(), node, &fs.open(node, Access::READ)?);
-                }
-                match this.for_write(ctx, &w, node)? {
+                match this.for_write(ctx, &w, node, !truncates)? {
                     Written::Layer(node) => {
                         if truncates {
                             let layer = this.layer();
@@ -1579,7 +1575,7 @@ pub mod handlers {
             if is_dir(&w.fs.stat(node)) {
                 return Err(Errno::EISDIR);
             }
-            let Written::Layer(node) = this.for_write(ctx, &w, node)? else { return Err(Errno::EINVAL) }; // a device
+            let Written::Layer(node) = this.for_write(ctx, &w, node, length > 0)? else { return Err(Errno::EINVAL) }; // a device
             let layer = this.layer();
             layer.truncate(node, length as usize).map_err(|e| limit_error(ctx, layer, e))?;
             Ok(0)
