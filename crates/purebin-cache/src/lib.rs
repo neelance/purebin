@@ -162,8 +162,6 @@
 //!   used or not, since a hit reads it whole.
 //! - An output counts as used once an execution starts with it as an
 //!   input, whether or not it reads it.
-//! - Using a tree reaches what made it through each variable that wraps
-//!   it (`Var::used`), forwarded by hand in each.
 
 #![no_std]
 

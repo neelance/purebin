@@ -363,16 +363,28 @@ impl Var for Reader {
             _ => Tree::empty(),
         }
     }
-    /// Every layer is told, since which one lost the file isn't known: its
-    /// runs decide again, and those whose records hold their files hit.
-    fn lost(&self) -> bool {
-        self.0.layers().iter().fold(false, |any, l| l.lost() | any)
-    }
-    fn used(&self) {
+    /// The layers. A lost file reaches every one, since which one lost it
+    /// isn't known: its runs decide again, and those whose records hold
+    /// their files hit.
+    fn parts(&self, each: &mut dyn FnMut(&'static dyn Var)) {
         for l in self.0.layers() {
-            l.used();
+            each(l);
         }
     }
+    /// Goes to the layers that supply `at`
+    /// ([`used_in_layers`](purebin_posix::fs::used_in_layers)), if `tree`
+    /// is the map's tree now.
+    fn used(&self, tree: &Tree, at: &[u8]) {
+        if !matches!(&*self.0.result.borrow(), Some(Ok(t)) if t.is(tree)) {
+            return;
+        }
+        let layers = self.0.layers();
+        let trees: Vec<Tree> = layers.iter().map(|l| l.tree()).collect();
+        purebin_posix::fs::used_in_layers(&layers, &trees, at);
+    }
+    /// Nothing: the map holds its layers, and lets go of one its mapping
+    /// no longer returns.
+    fn hold(&self, _holds: &mut Vec<Hold>) {}
 }
 
 /// Known once the evaluation for the inputs as they are has its result: 0

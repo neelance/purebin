@@ -94,11 +94,9 @@ impl Var for Slot {
     fn tree(&self) -> Tree {
         self.0.get().tree()
     }
-    fn lost(&self) -> bool {
-        self.0.get().lost()
-    }
-    fn as_one(&self) -> bool {
-        self.0.get().as_one()
+    /// What it points at now.
+    fn parts(&self, each: &mut dyn FnMut(&'static dyn Var)) {
+        each(self.0.get());
     }
 }
 

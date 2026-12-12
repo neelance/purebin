@@ -17,7 +17,7 @@
 use alloc::boxed::Box;
 use alloc::rc::Rc;
 use alloc::vec::Vec;
-use core::cell::{Cell, RefCell};
+use core::cell::RefCell;
 
 use purebin_graph::Node;
 use purebin_machine::Bytes;
@@ -34,32 +34,55 @@ pub trait Var: Node {
     /// its contents; then the name is there before the contents are.
     fn tree(&self) -> Tree;
 
+    /// The variables its tree is made of, if it wraps others: what
+    /// [`lost`](Self::lost), [`as_one`](Self::as_one),
+    /// [`used`](Self::used) and [`hold`](Self::hold) reach by default, so
+    /// a wrapper writes only what it changes. None by default: a source,
+    /// a constant, a host directory or a run's output.
+    fn parts(&self, _each: &mut dyn FnMut(&'static dyn Var)) {}
+
     /// Called when a file of its tree can't be had: its bytes are missing
     /// where they're fetched from, e.g. the action cache lost them. What
     /// made the tree makes it again if it can; a run's output, for one,
-    /// executes the run again. True if it will; false by default.
+    /// executes the run again. True if it will. By default each part is
+    /// told (also after one that will), and it's true if one will.
     fn lost(&self) -> bool {
-        false
+        let mut any = false;
+        self.parts(&mut |v| any |= v.lost());
+        any
     }
 
     /// True if what it holds is cached as one ([`cache_as_one`]). A mount
-    /// of it then records its identity, whatever was read.
+    /// of it then records its identity, whatever was read. By default,
+    /// true if it has parts and each is.
     fn as_one(&self) -> bool {
-        false
+        let (mut some, mut all) = (false, true);
+        self.parts(&mut |v| {
+            some = true;
+            all &= v.as_one();
+        });
+        some && all
     }
 
-    /// Called when an execution is given the tree it holds now. What made
-    /// the tree keeps its contents where a later execution can have them;
-    /// for a run's output, the engine stores it if it hasn't. Does nothing
-    /// by default.
-    fn used(&self) {}
+    /// Called when a run uses the tree at `at` (a normalized path, `b""`
+    /// for all of it) of `tree`, a tree it held, which a run was given.
+    /// What made that part keeps its contents where a later execution
+    /// can have them; for a run's output, the engine stores it if it
+    /// hasn't. A wrapper says which part of which of its parts' trees
+    /// that is; by default each part is told the same, for a wrapper
+    /// whose tree is its part's.
+    fn used(&self, tree: &Tree, at: &[u8]) {
+        self.parts(&mut |v| v.used(tree, at));
+    }
 
     /// Adds to `holds` a [`Hold`] on what makes its tree, so that it keeps
     /// its result while something reads this variable: a run's output
-    /// holds the run, and a variable made of others holds theirs. Nothing
-    /// by default: a source, a constant or a host directory keeps its tree
+    /// holds the run, and by default a variable made of others holds
+    /// theirs. A source, a constant or a host directory keeps its tree
     /// anyway.
-    fn hold(&self, _holds: &mut Vec<Hold>) {}
+    fn hold(&self, holds: &mut Vec<Hold>) {
+        self.parts(&mut |v| v.hold(holds));
+    }
 }
 
 /// Something that keeps its result while it's held ([`Hold`]): a run.
@@ -301,6 +324,15 @@ impl Derived {
         *self.0.borrow_mut() = Some((inputs, out.clone()));
         out
     }
+
+    /// The trees `out` was made of, if it's the last one made. Only the
+    /// last is kept: a tree its variable no longer holds has none.
+    fn inputs_of(&self, out: &Tree) -> Option<Vec<Tree>> {
+        match &*self.0.borrow() {
+            Some((inputs, last)) if last.is(out) => Some(inputs.clone()),
+            _ => None,
+        }
+    }
 }
 
 /// A variable that keeps the last value its input had while ready
@@ -354,14 +386,10 @@ impl Var for LastReady {
             self.last.borrow().clone().unwrap_or_else(Tree::empty)
         })
     }
-    fn lost(&self) -> bool {
-        self.input.lost()
-    }
-    fn used(&self) {
-        self.input.used()
-    }
-    fn hold(&self, holds: &mut Vec<Hold>) {
-        self.input.hold(holds);
+    /// Its tree is the input's, as it was: a use goes to the input as it
+    /// is, with the tree it held.
+    fn parts(&self, each: &mut dyn FnMut(&'static dyn Var)) {
+        each(self.input);
     }
 }
 
@@ -373,23 +401,6 @@ pub struct Subtree {
     /// The tree at `path` of the tree `var` held last.
     last: Derived,
     in_pass: InPass,
-}
-
-/// What keeps a used part's identity where a later boot can have it
-/// without the contents: set by the run engine (`purebin_run::use_engine`).
-struct KeepAt(Cell<Option<fn(&Tree, &[u8])>>);
-
-// SAFETY: the kernel lock: the kernel never runs concurrently with itself.
-unsafe impl Sync for KeepAt {}
-
-static KEEP_AT: KeepAt = KeepAt(Cell::new(None));
-
-/// From now on, a used part of a variable ([`at`]) is kept by `keep`,
-/// given the variable's tree and the normalized path. Called by the run
-/// engine.
-#[doc(hidden)]
-pub fn keep_parts_with(keep: fn(&Tree, &[u8])) {
-    KEEP_AT.0.set(Some(keep));
 }
 
 /// The tree at `path` (absolute) of what `var` holds ([`Tree::at`]), as a
@@ -421,24 +432,23 @@ impl Var for Subtree {
             self.last.get(base, |base| base[0].at(self.path))
         })
     }
-    fn lost(&self) -> bool {
-        self.var.lost()
+    fn parts(&self, each: &mut dyn FnMut(&'static dyn Var)) {
+        each(self.var);
     }
-    fn used(&self) {
-        self.var.used();
-        // This part's identity is known from the whole tree's without its
-        // contents (`Tree::identified`).
-        if let Ok(path) = super::Path::parse(self.path.as_bytes())
-            && let Some(keep) = KEEP_AT.0.get()
-        {
-            keep(&self.var.tree(), path.as_bytes());
-        }
-    }
-    fn as_one(&self) -> bool {
-        self.var.as_one()
-    }
-    fn hold(&self, holds: &mut Vec<Hold>) {
-        self.var.hold(holds);
+    /// The part at its path joined with `at` of the tree `tree` was cut
+    /// from. Nothing if `tree` is no longer the last it cut.
+    fn used(&self, tree: &Tree, at: &[u8]) {
+        let Some(base) = self.last.inputs_of(tree) else {
+            return;
+        };
+        let Ok(path) = super::Path::parse(self.path.as_bytes()) else {
+            return;
+        };
+        let path = match at {
+            [] => path.as_bytes().to_vec(),
+            _ => super::join(path.as_bytes(), at),
+        };
+        self.var.used(&base[0], &path);
     }
 }
 
@@ -469,17 +479,11 @@ impl Var for AsOne {
     fn tree(&self) -> Tree {
         self.0.tree()
     }
-    fn lost(&self) -> bool {
-        self.0.lost()
-    }
-    fn used(&self) {
-        self.0.used()
+    fn parts(&self, each: &mut dyn FnMut(&'static dyn Var)) {
+        each(self.0);
     }
     fn as_one(&self) -> bool {
         true
-    }
-    fn hold(&self, holds: &mut Vec<Hold>) {
-        self.0.hold(holds);
     }
 }
 
@@ -529,18 +533,31 @@ impl Var for Overlaid {
             })
         })
     }
-    fn lost(&self) -> bool {
-        // Each asked, also after one that is.
-        self.layers.iter().fold(false, |lost, l| l.lost() | lost)
-    }
-    fn used(&self) {
-        for l in &self.layers {
-            l.used();
+    fn parts(&self, each: &mut dyn FnMut(&'static dyn Var)) {
+        for &l in &self.layers {
+            each(l);
         }
     }
-    fn hold(&self, holds: &mut Vec<Hold>) {
-        for l in &self.layers {
-            l.hold(holds);
+    /// Goes to the layers that supply `at` ([`used_in_layers`]). Nothing
+    /// if `tree` is no longer the last it overlaid.
+    fn used(&self, tree: &Tree, at: &[u8]) {
+        if let Some(trees) = self.last.inputs_of(tree) {
+            used_in_layers(&self.layers, &trees, at);
         }
+    }
+}
+
+/// [`Var::used`] of an overlay of `layers` whose trees were `trees` (bottom
+/// first): each layer whose tree holds what the overlay holds at `at`
+/// ([`Tree::at`]'s choice of layers) is told, with its own tree. Each is,
+/// if a layer's contents were still to come.
+#[doc(hidden)]
+pub fn used_in_layers(layers: &[&'static dyn Var], trees: &[Tree], at: &[u8]) {
+    if trees.len() != layers.len() {
+        return;
+    }
+    let all = || (0..layers.len()).collect();
+    for i in super::tree::supplying_layers(trees, at).unwrap_or_else(all) {
+        layers[i].used(&trees[i], at);
     }
 }

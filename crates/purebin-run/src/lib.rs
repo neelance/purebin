@@ -626,7 +626,7 @@ impl Run {
             let me = *self.me.get().expect("a run knows itself");
             *self.started_with.borrow_mut() = self.hashes();
             for i in inputs {
-                i.var().used();
+                i.var().used(&i.var().tree(), b"");
             }
             let w = self.tool.spawn(me, inputs);
             started = Some(w);
@@ -919,9 +919,13 @@ impl Var for RunOutput {
     fn lost(&self) -> bool {
         self.0.lost()
     }
-    /// The engine keeps it ([`Engine::keep`]).
-    fn used(&self) {
-        engine::engine().keep(&self.0.good.borrow());
+    /// The engine keeps it ([`Engine::keep`]), and the part's identity
+    /// ([`Engine::keep_at`]).
+    fn used(&self, tree: &Tree, at: &[u8]) {
+        engine::engine().keep(tree);
+        if !at.is_empty() {
+            engine::engine().keep_at(tree, at);
+        }
     }
     /// The run, which keeps its result while its consumers hold it.
     fn hold(&self, holds: &mut Vec<Hold>) {

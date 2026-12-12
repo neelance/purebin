@@ -561,6 +561,20 @@ fn pick(layers: &[Tree], path: &[u8]) -> Option<Pick> {
     })
 }
 
+/// Which of `layers` (bottom first) hold what the tree at `path` of their
+/// overlay holds, by [`pick`]: none where nothing is or it's hidden.
+/// `None` if a layer whose contents are still to come is reached first.
+pub(super) fn supplying_layers(layers: &[Tree], path: &[u8]) -> Option<Vec<usize>> {
+    if let Supply::Hidden | Supply::Nothing = supplying(layers, path)? {
+        return Some(Vec::new());
+    }
+    Some(match pick(layers, path)? {
+        Pick::Hidden => Vec::new(),
+        Pick::Layer(i) => alloc::vec![i],
+        Pick::Layers(keep) => keep,
+    })
+}
+
 /// What a layer holds, as far as [`kept`] looks.
 #[derive(Clone, Copy, PartialEq)]
 enum Has {

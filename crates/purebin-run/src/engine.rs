@@ -8,7 +8,6 @@ use alloc::vec::Vec;
 use purebin_graph::Node;
 use purebin_machine::syscall::Errno;
 use purebin_machine::{Ended, hash};
-use purebin_posix::fs;
 use purebin_posix::fs::{Reads, Tree};
 
 /// What a run is looked up and stored under: its tool, arguments and
@@ -147,7 +146,6 @@ static mut ENGINE: &'static dyn Engine = &Plain;
 pub fn use_engine(engine: &'static dyn Engine) {
     // SAFETY: the kernel lock: the kernel never runs concurrently with itself.
     unsafe { ENGINE = engine };
-    fs::keep_parts_with(|tree, path| self::engine().keep_at(tree, path));
 }
 
 pub(crate) fn engine() -> &'static dyn Engine {
