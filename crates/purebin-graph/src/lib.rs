@@ -73,8 +73,10 @@ pub trait Node: Any {
     /// failed (the default). A node behind a failure is settled: it never
     /// advances (its inputs aren't ready), what takes failures as results
     /// stops listing it (a map's runs), and its exit code is
-    /// [`BEHIND_FAILURE`] ([`status_of`]). Asked only of nodes that aren't
-    /// ready, it costs little where things go well.
+    /// [`BEHIND_FAILURE`] ([`status_of`]). Never true while it's ready:
+    /// it's asked of ready nodes too (a map of each layer it lists), and
+    /// a ready node isn't failed. Mostly asked where a node isn't ready, so
+    /// it costs little where things go well.
     fn failed(&self) -> bool {
         !self.ready() && inputs_failed(self)
     }

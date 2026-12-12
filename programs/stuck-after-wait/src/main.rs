@@ -28,9 +28,6 @@ impl Node for Failed {
     fn ready(&self) -> bool {
         true
     }
-    fn failed(&self) -> bool {
-        true
-    }
 }
 
 impl ExitCode for Failed {
