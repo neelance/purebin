@@ -493,7 +493,7 @@ impl Table {
         }
         let end = offset.checked_add(bytes.len()).ok_or(Errno::EINVAL)?;
         let len = self.file(idx).data.len().max(end);
-        self.set_len(idx, len)?;
+        self.make_writable(idx, offset, len)?;
         self.file_mut(idx).data.write_at(offset, bytes);
         self.file_mut(idx).mtime = now();
         Ok(())
@@ -503,8 +503,17 @@ impl Table {
     /// them, and exactly `len` bytes. Grows the buffer, doubling, and
     /// zeroes newly exposed bytes.
     fn set_len(&mut self, idx: usize, len: usize) -> Result<(), Errno> {
+        self.make_writable(idx, len, len)
+    }
+
+    /// Makes file `idx` exactly `len` bytes, with bytes `from..len` its
+    /// own to write (and the zeros it exposes): copied if anyone else
+    /// holds a frame of them, or grown, doubling. Only those bytes' frames
+    /// are checked, so a write costs what it writes, not the file's size.
+    fn make_writable(&mut self, idx: usize, from: usize, len: usize) -> Result<(), Errno> {
         let f = self.file(idx);
-        if f.data.is_shared() || len > f.data.capacity() {
+        let from = from.min(f.data.len());
+        if len > f.data.capacity() || f.data.is_shared_in(from..len) {
             self.grow(idx, len)?;
         }
         self.file_mut(idx).data.set_len(len);

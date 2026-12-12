@@ -78,20 +78,11 @@ impl Bytes {
         if size == 0 {
             return Some(parts.iter().map(|_| Bytes::EMPTY).collect());
         }
-        // One length for the whole block (one check that nobody else holds
-        // it), then plain copies. `write_at` per part would check every
-        // frame of the block again for each: Go's store path, 13,535 files
-        // in 228 MB, took 7 s.
         let mut block = Bytes::alloc(size)?;
-        block.set_len(size);
-        let Repr::Frames { addr, .. } = block.0 else {
-            unreachable!()
-        };
         for (data, &at) in parts.iter().zip(&at) {
-            // SAFETY: `at + data.len() <= size`, the block's length; the block
-            // is new, so nobody else holds its frames.
-            unsafe { ptr::copy_nonoverlapping(data.as_ptr(), (addr + at) as *mut u8, data.len()) };
+            block.write_at(at, data);
         }
+        block.set_len(size);
         Some(
             parts
                 .iter()
@@ -153,9 +144,19 @@ impl Bytes {
     /// so an owner copies before writing. Embedded bytes always are
     /// shared.
     pub fn is_shared(&self) -> bool {
+        self.is_shared_in(0..self.capacity())
+    }
+
+    /// True if anyone else holds a frame of bytes `range` (of the
+    /// capacity): what a write to just those bytes must not change. Its
+    /// cost is the range's pages, not the capacity's.
+    pub fn is_shared_in(&self, range: Range<usize>) -> bool {
         match self.0 {
             Repr::Static(_) => true,
-            Repr::Frames { addr, cap, .. } => frames(addr, cap).any(|f| mmu::holders(f) != 1),
+            _ if range.is_empty() => false,
+            Repr::Frames { addr, .. } => {
+                frames(addr + range.start, range.len()).any(|f| mmu::holders(f) != 1)
+            }
         }
     }
 
@@ -168,9 +169,14 @@ impl Bytes {
     }
 
     /// Writes `data` at `offset` (within the capacity), growing the
-    /// length to cover it. Only for unshared frames
-    /// ([`is_shared`](Self::is_shared)).
+    /// length to cover it. Only where nobody else holds the frames written
+    /// ([`is_shared_in`](Self::is_shared_in)), which it checks: the cost
+    /// is the bytes written, so appends are linear.
     pub fn write_at(&mut self, offset: usize, data: &[u8]) {
+        assert!(
+            !self.is_shared_in(offset..offset + data.len()),
+            "Bytes: writing bytes someone else holds"
+        );
         self.set_len(self.len().max(offset + data.len()));
         let Repr::Frames { addr, .. } = self.0 else {
             unreachable!()
@@ -180,12 +186,15 @@ impl Bytes {
         unsafe { ptr::copy_nonoverlapping(data.as_ptr(), (addr + offset) as *mut u8, data.len()) };
     }
 
-    /// Sets the length (within the capacity), zeroing bytes it exposes.
-    /// Only for unshared frames.
+    /// Sets the length (within the capacity), zeroing bytes it exposes,
+    /// which nobody else may hold.
     pub fn set_len(&mut self, new: usize) {
-        assert!(!self.is_shared(), "Bytes: writing bytes someone else holds");
+        assert!(
+            !self.is_shared_in(self.len()..new.max(self.len())),
+            "Bytes: writing bytes someone else holds"
+        );
         let Repr::Frames { addr, len, cap } = &mut self.0 else {
-            unreachable!()
+            panic!("Bytes::set_len of embedded bytes")
         };
         assert!(new <= *cap, "Bytes::set_len past the capacity");
         if new > *len {
