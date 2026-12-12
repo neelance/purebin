@@ -380,16 +380,21 @@ pub fn free_contiguous(addr: usize, bytes: usize) {
 /// added bytes are zeroed. Otherwise it returns false and changes nothing.
 pub fn extend_contiguous(addr: usize, old_size: usize, new_size: usize) -> bool {
     let (old, new) = (align_up(old_size, PAGE_SIZE), align_up(new_size, PAGE_SIZE));
-    let _frames = frames();
+    let mut all = frames();
     if addr + old != NEXT_FRAME.load(Ordering::Relaxed) || new < old {
         return false;
     }
     if (new - old).saturating_add(BULK_HEADROOM) > free_bytes() {
         return false;
     }
-    NEXT_FRAME.store(addr + new, Ordering::Relaxed);
+    // Never-used RAM right after the block, up to RAM's end: `bump` is the
+    // one place that hands it out. `free_bytes` counts freed and cached
+    // frames too, which aren't there.
+    if all.bump(new - old).is_none() {
+        return false;
+    }
     // SAFETY: the bytes past the old end were never handed out, and
-    // `NEXT_FRAME` now gives them to this block.
+    // `bump` just gave them to this block.
     unsafe { ptr::write_bytes((addr + old) as *mut u8, 0, new - old) };
     true
 }
