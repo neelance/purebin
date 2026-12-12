@@ -171,12 +171,15 @@ impl Stats {
     pub(super) fn report(&self, r: &Remote) {
         let (batches, out) = r.sent.get();
         let line = |l: String| purebin_machine::klog!("{l}");
+        let connected = match r.connected.get() {
+            0 => "never connected".into(),
+            at => format!("connected at {} ms", ms(at)),
+        };
         line(format!(
-            "remote cache: {} sent, {} received in {batches} batches, {} under way (proxy connected at {} ms)",
+            "remote cache: {} sent, {} received in {batches} batches, {} under way (proxy {connected})",
             size(out),
             size(r.received.get()),
             time(self.cycling_ns),
-            ms(r.connected.get()),
         ));
         let (found, absent, bytes) = self.results_read;
         let (written, written_bytes) = self.results_written;

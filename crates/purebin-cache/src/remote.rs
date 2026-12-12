@@ -39,7 +39,7 @@ use core::str;
 
 use prost::Message;
 use prost::encoding::{WireType, encode_key, encode_varint, encoded_len_varint, key_len};
-use purebin_machine::{Bytes, Ctx, Errno, Kernel, clock, kernel_args};
+use purebin_machine::{Bytes, Ctx, Errno, Kernel, Process, clock, kernel_args};
 use purebin_net::{HostOutbound, KernelConn, KernelListener, Net, Sockets};
 use purebin_posix::fd::{Fds, O_RDONLY, Open, OpenFile, S_IFREG, Stat};
 use purebin_posix::poll::Poll;
@@ -393,11 +393,15 @@ pub(crate) struct Remote {
     /// Batches sent, their bytes, and the bytes of the answers.
     pub(crate) sent: Cell<(u64, u64)>,
     pub(crate) received: Cell<u64>,
-    /// When the proxy connected (`uptime_ns`).
+    /// When the proxy connected (`uptime_ns`); 0 if it never did.
     pub(crate) connected: Cell<u64>,
     /// The batch in flight: which of its calls are answered, how many.
     flight: RefCell<Option<(Vec<bool>, usize)>>,
-    /// The proxy closed its connection (exited): every call fails.
+    /// The proxy's process.
+    proxy: &'static Process,
+    /// No answer can come: the proxy's process ended (connected or not) or
+    /// it closed its connection. Every call fails, `UNAVAILABLE`; set only
+    /// in `pump`.
     gone: Cell<bool>,
 }
 
@@ -471,6 +475,7 @@ impl Remote {
             received: Cell::new(0),
             connected: Cell::new(0),
             flight: RefCell::new(None),
+            proxy: p,
             gone: Cell::new(false),
         }
     }
@@ -541,6 +546,13 @@ impl Remote {
             moved |= input.len() > before;
         }
         drop(conn);
+        // After the connection's last bytes are read: what it answered
+        // counts, the rest fails.
+        if let Some(e) = self.proxy.ended()
+            && !self.gone.replace(true)
+        {
+            purebin_machine::klog!("cache: the proxy ended ({e:?}): every call fails");
+        }
         let mut flight = self.flight.borrow_mut();
         let Some((answered, done)) = flight.as_mut() else {
             return moved;
