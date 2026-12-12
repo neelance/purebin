@@ -70,7 +70,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
             .iter()
             .filter(|p| p.ends_with(".def"))
         {
-            let run = g.run(generate, &[path], &[input.into(), config.into()]);
+            let run = generate.run(&[path], &[input.into(), config.into()]);
             g.merge(run);
         }
     });

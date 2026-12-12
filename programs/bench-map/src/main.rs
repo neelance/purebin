@@ -60,7 +60,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
         for path in purebin_map::files(tree) {
             let name = path.trim_start_matches('/').trim_end_matches(".json");
             if name != "warmup" {
-                let run = g.run(render, &[name], &inputs);
+                let run = render.run(&[name], &inputs);
                 g.merge(run);
             }
         }

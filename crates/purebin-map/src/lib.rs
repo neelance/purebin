@@ -1,7 +1,8 @@
 //! A mapped build step: tools run per item of an input tree, each run
 //! decided on its own, and the outputs the mapping merges make the output
 //! tree. A run's output may be another's input, for a chain of runs per
-//! item.
+//! item. The map knows only the runs it merges: what they read is pulled
+//! through their inputs, as everywhere in the graph.
 //!
 //! ```ignore
 //! cache.use_for_runs();                      // runs answered from the action cache (else always executed)
@@ -10,8 +11,7 @@
 //! }).files("/bin", purebin_posix::fs::Tree::empty().file("/gen", GEN));
 //! let step = Map::new("codegen", input, move |tree, g| {
 //!     for path in purebin_map::files(tree).iter().filter(|p| p.ends_with(".def")) {
-//!         let run = g.run(generate, &[path], &[input.into()]);
-//!         g.merge(run);
+//!         g.merge(generate.run(&[path], &[input.into()]));
 //!     }
 //! });
 //! let site = serve.run(&[], &[step.reader().into()]); // the merged outputs, read-only; executes once published
@@ -21,9 +21,9 @@
 //!
 //! ```ignore
 //! let size = Tool::new(k, "/bin/size", &["/"], |p, fds, files| { /* ... */ }).files("/bin", purebin_posix::fs::Tree::empty().file("/size", SIZE));
-//! let a = g.run(generate, &[path], &[input.into()]);
-//! let b = g.run(size, &[&h], &[a.into()]);
-//! g.merge(b);                                // only b's output goes into the result
+//! let a = generate.run(&[path], &[input.into()]);
+//! let b = size.run(&[&h], &[a.output().into()]);
+//! g.merge(b);                                // only b's output goes into the result; a runs as b's input
 //! ```
 //!
 //! **The inputs** are variables ([`Var`]: a `Source`, another
@@ -33,11 +33,12 @@
 //! a different tree, by content hash.
 //!
 //! **The mapping**, a function in the harness, looks at the map's input
-//! tree and says which runs there are, each by its tool, arguments and
-//! inputs. What a run reads and writes is seen from the run. The mapping is
-//! called again whenever the map's input changes. A run asked for again
-//! (the same tool, arguments and inputs) is the same one, so its result
-//! stays.
+//! tree and merges runs ([`Graph::merge`]), each made by its tool with
+//! arguments and inputs (`tool.run`). A run made but neither merged nor
+//! read by a merged run isn't needed, so it doesn't run. What a run reads
+//! and writes is seen from the run. The mapping is called again whenever
+//! the map's input changes. A run asked for again (the same tool,
+//! arguments and inputs) is the same one, so its result stays.
 //!
 //! **A run** ([`Run`]) is decided by the engine the harness picked
 //! whenever its inputs change, as any run is. With the action cache
@@ -49,16 +50,17 @@
 //! behind a failure (`purebin_graph::Node::failed`): it never executes,
 //! and the runs beside it go on.
 //!
-//! **Its result.** Once every run has its result or is behind a failure,
-//! the merged runs' outputs
+//! **Its result.** Once every merged run has its result or is behind a
+//! failure, their outputs
 //! are overlaid, each on the ones before. Directories may be shared; of a
 //! path written by two runs, the later one's wins. The result is published
 //! as a [`Tree`], and [`reader`](Map::reader) is the map as a variable
 //! holding it, ready while it holds the tree for the inputs as they are.
 //! Programs that mount it start then, each run given the tree published
 //! when it started. Failed runs are a result too, without a tree, naming
-//! each run that failed (not those behind them): the map's exit code is 1,
-//! and its readers fail until the next change. Steps
+//! each merged run that failed, and for one behind a failure, where that
+//! failure starts: the map's exit code is 1, and its readers fail until
+//! the next change. Steps
 //! that depend on each other's whole outputs are several `Map`s, one's
 //! reader the next one's input.
 //!
@@ -71,43 +73,25 @@
 extern crate alloc;
 
 use alloc::boxed::Box;
-use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, OnceCell, RefCell};
 use core::{fmt, mem, ptr};
 
-use purebin_graph::{ExitCode, Node, Step};
+use purebin_graph::{ExitCode, List, Node, Step};
 use purebin_posix::fs::{Tree, Var};
-use purebin_run::{In, Run, Tool};
+use purebin_run::Run;
 
-/// What identifies a run: its tool, arguments and inputs.
-type Id = (usize, Vec<String>, Vec<usize>);
-
-/// The runs a mapping asks for ([`Map::new`]): runs of any tools, each an
-/// input of others or merged into the result.
+/// The runs a mapping merges ([`Map::new`]), in order: each made with
+/// `tool.run`, which gives the same run for the same arguments and inputs.
 pub struct Graph {
-    runs: BTreeMap<Id, &'static Run>,
     merged: Vec<&'static Run>,
 }
 
 impl Graph {
-    /// The run of `tool` with arguments `args` and `inputs`, one per mount
-    /// point of the tool (a variable, or a run's output). [`Tool`] keeps
-    /// one run for them, so asking twice for the same is one run.
-    pub fn run(&mut self, tool: &'static Tool, args: &[&str], inputs: &[In]) -> &'static Run {
-        let id: Id = (
-            tool as *const Tool as usize,
-            args.iter().map(|a| String::from(*a)).collect(),
-            inputs.iter().map(|i| i.id()).collect(),
-        );
-        self.runs
-            .entry(id)
-            .or_insert_with(|| tool.run(args, inputs))
-    }
-
-    /// Merges `run`'s output into the map's result.
+    /// Merges `run`'s output into the map's result: the map reads it, so
+    /// it runs, and so do the runs whose outputs it reads.
     pub fn merge(&mut self, run: &'static Run) {
         if !self.merged.iter().any(|r| ptr::eq(*r, run)) {
             self.merged.push(run);
@@ -128,9 +112,8 @@ pub struct Map {
     mapping: Box<dyn Fn(&Tree, &mut Graph)>,
     /// The input's tree's hash the evaluation is for.
     seen: Cell<Option<[u8; 32]>>,
-    /// The evaluation's runs, and those merged. The scheduler advances
-    /// the first that can go, in order.
-    runs: RefCell<BTreeMap<Id, &'static Run>>,
+    /// The evaluation's merged runs. The scheduler advances the first that
+    /// can go, in order.
     merged: RefCell<Vec<&'static Run>>,
     /// The output tree, or why there's none.
     result: RefCell<Option<Result<Tree, String>>>,
@@ -143,20 +126,20 @@ pub struct Map {
 }
 
 /// What a result was made from: each merged run's exit status and output
-/// tree's hash, or the runs that failed (label, status), or else those
-/// behind a failure outside the map (label).
+/// tree's hash, or the merged runs that failed (label, status), or else
+/// those behind a failure (label, where it starts).
 #[derive(PartialEq)]
 enum Made {
     Ran(u32, [u8; 32]),
     Failed(String, u32),
-    Behind(String),
+    Behind(String, String),
 }
 
 struct Reader(&'static Map);
 
 impl Map {
-    /// A step named `name` over `input`, whose `mapping` asks the
-    /// [`Graph`] for its runs and says which outputs make the result.
+    /// A step named `name` over `input`, whose `mapping` merges into the
+    /// [`Graph`] the runs whose outputs make the result.
     /// Lives for the rest of the run.
     pub fn new(
         name: &'static str,
@@ -168,7 +151,6 @@ impl Map {
             input,
             mapping: Box::new(mapping),
             seen: Cell::new(None),
-            runs: RefCell::default(),
             merged: RefCell::default(),
             result: RefCell::new(None),
             made_from: RefCell::default(),
@@ -188,12 +170,6 @@ impl Map {
         *self.reader.get().expect("map: its reader")
     }
 
-    /// The runs its mapping asked for when it last looked at its input, in
-    /// order: for showing them (`purebin_dashboard`'s groups).
-    pub fn runs(&self) -> Vec<&'static Run> {
-        self.runs.borrow().values().copied().collect()
-    }
-
     /// How often an output tree was published.
     pub fn publishes(&self) -> u32 {
         self.publishes.get()
@@ -204,11 +180,15 @@ impl Map {
         self.seen.get() == Some(self.input.tree().hash())
     }
 
-    /// The runs of its graph that ended with a nonzero status.
+    /// The merged runs, a copy: asking them may ask the map again.
+    fn merged(&self) -> Vec<&'static Run> {
+        self.merged.borrow().clone()
+    }
+
+    /// The merged runs that ended with a nonzero status.
     fn failures(&self) -> Vec<Made> {
-        self.runs
-            .borrow()
-            .values()
+        self.merged()
+            .iter()
             .filter_map(|r| {
                 r.outcome()
                     .filter(|(status, _)| *status != 0)
@@ -217,30 +197,27 @@ impl Map {
             .collect()
     }
 
-    /// What its result would be made from now, once every run is ready or
-    /// behind a failure: the runs that failed, if any; else those behind a
-    /// failure (of an input from outside the map); else the merged runs'
-    /// outcomes.
+    /// What its result would be made from now, once every merged run is
+    /// ready or behind a failure: those that failed, if any; else those
+    /// behind a failure; else their outcomes.
     fn outcomes(&self) -> Option<Vec<Made>> {
-        let runs = self.runs.borrow();
-        if !runs.values().all(|r| r.ready() || r.failed()) {
+        let merged = self.merged();
+        if !merged.iter().all(|r| r.ready() || r.failed()) {
             return None;
         }
         let failures = self.failures();
         if !failures.is_empty() {
             return Some(failures);
         }
-        let behind: Vec<Made> = runs
-            .values()
+        let behind: Vec<Made> = merged
+            .iter()
             .filter(|r| r.failed())
-            .map(|r| Made::Behind(r.label()))
+            .map(|&r| Made::Behind(r.label(), failure_start(r)))
             .collect();
         if !behind.is_empty() {
             return Some(behind);
         }
-        drop(runs);
-        self.merged
-            .borrow()
+        merged
             .iter()
             .map(|r| {
                 r.outcome()
@@ -250,34 +227,30 @@ impl Map {
     }
 
     /// A new evaluation for the input as it is now, with the runs the
-    /// mapping asks for. One asked for again is the same run and keeps its
-    /// result; one no evaluation uses lets go of its output.
+    /// mapping merges. One merged again is the same run and keeps its
+    /// result; a merged run no evaluation merges lets go of its output.
     fn evaluate(&self) {
         self.seen.set(Some(self.input.tree().hash()));
-        let mut g = Graph {
-            runs: BTreeMap::new(),
-            merged: Vec::new(),
-        };
+        let mut g = Graph { merged: Vec::new() };
         (self.mapping)(&self.input.tree(), &mut g);
-        let old = mem::replace(&mut *self.runs.borrow_mut(), g.runs);
-        let runs = self.runs.borrow();
-        for (id, run) in runs.iter() {
-            if !old.contains_key(id) {
+        let old = mem::replace(&mut *self.merged.borrow_mut(), g.merged);
+        let merged = self.merged();
+        let has = |runs: &[&'static Run], run: &Run| runs.iter().any(|r| ptr::eq(*r, run));
+        for run in &merged {
+            if !has(&old, run) {
                 run.used();
             }
         }
-        for (id, run) in old {
-            if !runs.contains_key(&id) {
+        for run in &old {
+            if !has(&merged, run) {
                 run.unused();
             }
         }
-        drop(runs);
-        *self.merged.borrow_mut() = g.merged;
         *self.result.borrow_mut() = None;
     }
 
-    /// Called once every run has its result or is behind a failure: sets
-    /// the merged outputs as the result, or the failed runs as why not.
+    /// Called once every merged run has its result or is behind a failure:
+    /// sets their outputs as the result, or the failed runs as why not.
     fn conclude(&self) {
         let made = self.outcomes().expect("map: every run ready or failed");
         let merged = self.merged.borrow();
@@ -286,7 +259,9 @@ impl Map {
             .filter_map(|m| match m {
                 Made::Ran(..) => None,
                 Made::Failed(label, status) => Some(format!("`{label}` failed (exit {status})")),
-                Made::Behind(label) => Some(format!("`{label}` is behind a failure")),
+                Made::Behind(label, start) => {
+                    Some(format!("`{label}` is behind a failure: {start}"))
+                }
             })
             .collect();
         let result = if failed.is_empty() {
@@ -305,6 +280,17 @@ impl Map {
         *self.made_from.borrow_mut() = made;
         *self.result.borrow_mut() = Some(result);
     }
+}
+
+/// Where the failure `run` is behind starts: what its inputs, all the way
+/// down, say of their own failures ([`Node::why_failed`]), inside the map
+/// or not.
+fn failure_start(run: &'static Run) -> String {
+    let mut list = List::new();
+    purebin_graph::walk(&[run], &mut list);
+    let mut why = Vec::new();
+    purebin_graph::failures(&list, &mut |w| why.push(format!("{w}")));
+    why.join("; ")
 }
 
 /// The runs' outputs in one tree, each overlaid on the ones before
@@ -326,8 +312,8 @@ fn merge(outputs: &[Tree]) -> Tree {
 
 impl Node for Map {
     /// True if the evaluation for the input as it is has its result, made
-    /// from its runs as they are: a tree with every run ready, or no tree
-    /// while the same runs have failed. Its reader is ready only with a
+    /// from its merged runs as they are: a tree with every one ready, or no
+    /// tree while the same ones have failed. Its reader is ready only with a
     /// tree.
     /// Kept for the graph pass under way, as a run's is.
     fn ready(&self) -> bool {
@@ -339,7 +325,7 @@ impl Node for Map {
         }
         let ready = self.evaluated()
             && match &*self.result.borrow() {
-                Some(Ok(_)) => self.runs.borrow().values().all(|r| r.ready()),
+                Some(Ok(_)) => self.merged().iter().all(|r| r.ready()),
                 Some(Err(_)) => true,
                 None => false,
             }
@@ -350,27 +336,27 @@ impl Node for Map {
         ready
     }
 
-    /// Its input and, once the evaluation is for it, its runs, so it
-    /// evaluates again before any run asks again. Not those behind a
-    /// failure: they never become ready, and are settled.
+    /// Its input and, once the evaluation is for it, its merged runs (and
+    /// through them what they read), so it evaluates again before any run
+    /// asks again. Not those behind a failure: they never become ready,
+    /// and are settled.
     fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
         each(self.input);
         if self.evaluated() {
-            for run in self.runs.borrow().values() {
+            for run in self.merged() {
                 if !run.failed() {
-                    each(*run);
+                    each(run);
                 }
             }
         }
     }
 
-    /// Its name and its runs, as the mapping last asked for them.
+    /// Its name and its merged runs, as the mapping last merged them.
     fn group(&self) -> Option<(&'static str, Vec<&'static dyn Node>)> {
         let runs = self
-            .runs
-            .borrow()
-            .values()
-            .map(|&r| r as &'static dyn Node)
+            .merged()
+            .into_iter()
+            .map(|r| r as &'static dyn Node)
             .collect();
         Some((self.name, runs))
     }
@@ -421,15 +407,13 @@ impl Var for Reader {
             _ => Tree::empty(),
         }
     }
-    /// All its runs decide again, since which one's output lost the file
-    /// isn't known. Those whose records hold their files hit.
+    /// All its merged runs decide again, since which one's output lost the
+    /// file isn't known. Those whose records hold their files hit.
     fn lost(&self) -> bool {
-        let runs: Vec<&'static Run> = self.0.runs.borrow().values().copied().collect();
-        runs.iter().fold(false, |any, r| r.lost() | any)
+        self.0.merged().iter().fold(false, |any, r| r.lost() | any)
     }
     fn used(&self) {
-        let runs: Vec<&'static Run> = self.0.runs.borrow().values().copied().collect();
-        for r in runs {
+        for r in self.0.merged() {
             Var::used(r.output());
         }
     }

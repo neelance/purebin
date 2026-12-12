@@ -39,8 +39,9 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
             purebin_machine::include_aligned!("../bin/slowcopy"),
         ),
     );
-    // The map keeps its runs in order (by arguments, then inputs), and the
-    // scheduler advances the first one that can go:
+    // The scheduler advances the first run that can go, in the order the
+    // map merges them, each after its input (slow, on_slow, quick,
+    // on_quick):
     // - slow (300 ms) and quick (50 ms) run at once; quick ends first.
     // - on_quick runs (its input is quick), in quick's released image.
     // - slow ends. on_slow, ahead of on_quick, has the same arguments (one
@@ -50,20 +51,12 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     //   just released, before on_quick has taken its result.
     // on_quick's y.txt must still come from quick's x.txt.
     let step = Map::new("reuse", input, move |_, g| {
-        let slow = g.run(copy, &["1", "300", "/a.txt", "/x.txt"], &[input.into()]);
-        let quick = g.run(copy, &["2", "50", "/b.txt", "/x.txt"], &[input.into()]);
-        let on_slow = g.run(
-            copy,
-            &["3", "400", "/x.txt", "/y.txt"],
-            &[slow.output().into()],
-        );
-        let on_quick = g.run(
-            copy,
-            &["3", "400", "/x.txt", "/y.txt"],
-            &[quick.output().into()],
-        );
-        let _ = on_slow;
-        g.merge(on_quick);
+        let slow = copy.run(&["1", "300", "/a.txt", "/x.txt"], &[input.into()]);
+        let quick = copy.run(&["2", "50", "/b.txt", "/x.txt"], &[input.into()]);
+        let on_slow = copy.run(&["3", "400", "/x.txt", "/y.txt"], &[slow.output().into()]);
+        let on_quick = copy.run(&["3", "400", "/x.txt", "/y.txt"], &[quick.output().into()]);
+        g.merge(on_slow);
+        g.merge(on_quick); // merged last: its y.txt wins
     });
     async move {
         let status = purebin_run::wait(step).await;
