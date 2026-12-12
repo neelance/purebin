@@ -652,7 +652,7 @@ impl Process {
                 self.state().image = image;
                 set_up(set_up_image, self);
                 // SAFETY: its new image, which only it has.
-                unsafe { (*image).cwd = self.cwd().into() };
+                unsafe { (*image).cwd = self.state().cwd.into() };
             }
         }
     }
@@ -1051,17 +1051,12 @@ impl Process {
         Domain(self.domain.load(Acquire))
     }
 
-    /// Its environment: the one `execve` gave it, else its program's.
-    pub fn environment(&self) -> &'static [&'static str] {
-        let own = self.state().envp;
-        own.unwrap_or_else(|| self.program().environment())
-    }
-
     /// Its working directory, without the leading `/` (empty: the root).
     /// `files.chdir()` sets it. A run starts at the root, a child in its
-    /// parent's, and an `execve` keeps it.
-    pub fn cwd(&self) -> &'static [u8] {
-        self.state().cwd
+    /// parent's, and an `execve` keeps it. A copy: its own is freed when
+    /// it changes directory, execs or is released.
+    pub fn cwd(&self) -> Vec<u8> {
+        self.state().cwd.into()
     }
 
     /// Sets its working directory ([`cwd`](Self::cwd)) to a copy of

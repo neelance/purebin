@@ -981,8 +981,8 @@ impl Files {
             true
         };
         if !path.starts_with(b"/") {
-            let cwd = purebin_machine::process::try_current_process().map_or(&[][..], |p| p.cwd());
-            if !push(cwd) {
+            let cwd = purebin_machine::process::try_current_process().map(|p| p.cwd());
+            if !push(&cwd.unwrap_or_default()) {
                 return Ok(None);
             }
         }
@@ -1042,13 +1042,15 @@ impl Files {
                 .map(|c| c.to_vec())
                 .collect()
         };
+        let cwd = match path.starts_with(b"/") {
+            true => Vec::new(),
+            false => purebin_machine::process::try_current_process()
+                .map(|p| p.cwd())
+                .unwrap_or_default(),
+        };
         let mut todo = comps(path); // a stack: the next component is last
-        if !path.starts_with(b"/") {
-            // Relative: from the calling process's current directory.
-            todo.extend(comps(
-                purebin_machine::process::try_current_process().map_or(&[][..], |p| p.cwd()),
-            ));
-        }
+        // Relative: from the calling process's current directory.
+        todo.extend(comps(&cwd));
         let mut cur: Vec<u8> = Vec::new();
         let mut links = 0;
         loop {
@@ -1394,7 +1396,7 @@ pub mod handlers {
         /// `getcwd(buf, size)`: the current directory. Returns the length
         /// including the NUL, like the raw Linux syscall.
         pub fn getcwd(this: &Files, ctx, buf: UserPtr<u8>, size: usize) -> SysResult {
-            let cwd = [&b"/"[..], ctx.caller().cwd(), b"\0"].concat();
+            let cwd = [&b"/"[..], &ctx.caller().cwd(), b"\0"].concat();
             if size < cwd.len() {
                 return Err(Errno::ERANGE);
             }

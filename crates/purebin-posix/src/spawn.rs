@@ -467,7 +467,7 @@ pub mod handlers {
                 path.clone()
             } else {
                 let cwd = ctx.caller().cwd();
-                String::from_utf8_lossy(&[&b"/"[..], cwd, if cwd.is_empty() { b"" } else { b"/" }, path.strip_prefix("./").unwrap_or(&path).as_bytes()].concat()).into_owned()
+                String::from_utf8_lossy(&[&b"/"[..], &cwd, if cwd.is_empty() { b"" } else { b"/" }, path.strip_prefix("./").unwrap_or(&path).as_bytes()].concat()).into_owned()
             };
             let e = Exec { path, full, argv: strings(ctx, argv)?, envp: strings(ctx, envp)? };
             let path = &e.path;
