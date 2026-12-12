@@ -100,6 +100,10 @@ pub(crate) struct PerCore {
     pub(crate) after_arg: AtomicUsize,
     /// Its syscall buffer is in use (`args`' scratch).
     pub(crate) scratch_busy: AtomicBool,
+    /// The handler it runs asked for the kernel lock
+    /// (`syscall::kernel_lock`): it runs again with it, whatever it
+    /// returned.
+    pub(crate) wants_kernel_lock: AtomicBool,
 }
 
 /// No process, no address space: a core's `process` and `space` while it
@@ -119,6 +123,7 @@ static PER_CORE: [PerCore; MAX_CORES] = [const {
         after_fn: AtomicUsize::new(0),
         after_arg: AtomicUsize::new(0),
         scratch_busy: AtomicBool::new(false),
+        wants_kernel_lock: AtomicBool::new(false),
     }
 }; MAX_CORES];
 

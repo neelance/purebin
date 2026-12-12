@@ -62,7 +62,9 @@ errnos! {
 
 impl Errno {
     /// Not an error the program sees: the handler needs the kernel lock
-    /// ([`Ctx::kernel_lock`]).
+    /// ([`Ctx::kernel_lock`]). What reruns the handler is the request
+    /// recorded on the core, not this value, so a caller that maps errors
+    /// (`map_err(|_| EBADF)`) can't lose it.
     const NEEDS_KERNEL_LOCK: Errno = Errno(u32::MAX);
 }
 
@@ -327,6 +329,7 @@ pub fn kernel_lock() -> Result<(), Errno> {
     if cores::held() {
         Ok(())
     } else {
+        cores::mine().wants_kernel_lock.store(true, Relaxed);
         Err(Errno::NEEDS_KERNEL_LOCK)
     }
 }
@@ -390,15 +393,19 @@ pub(crate) fn dispatch(frame: &mut TrapFrame) {
     let run =
         |h: &Registered, frame: &mut TrapFrame| (h.call)(&h.data, &mut Ctx { frame, nr, args }, args);
     let result = match handler {
-        Some(h) => match run(&h, frame) {
-            Err(Errno::NEEDS_KERNEL_LOCK) => {
+        Some(h) => {
+            let wants = &cores::mine().wants_kernel_lock;
+            wants.store(false, Relaxed);
+            let r = run(&h, frame);
+            if wants.swap(false, Relaxed) {
                 if !take_kernel_lock() {
                     return thread::schedule_if_needed(frame);
                 }
                 run(&h, frame)
+            } else {
+                r
             }
-            r => r,
-        },
+        }
         None if permissive => {
             klog!(
                 "{}unimplemented syscall {}, returning -ENOSYS (pc {})",
