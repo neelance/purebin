@@ -13,12 +13,16 @@
 //! length and body (gRPC-framed request messages). Every call of a batch
 //! is made at once; each answer, as it comes, is written to the file open
 //! at the answer descriptor, with one `write`: `u32` the call's index,
-//! `u32` gRPC status (14 if the remote cache couldn't be reached), `u32`
+//! `u32` gRPC status (14 if the remote cache couldn't be reached in a few
+//! tries, `RETRY_MS`; its connection is made again when it breaks), `u32`
 //! count of response messages, each `u64` length and the message
 //! (unframed); then the connection says so (`u64` its length). The
 //! format's other side: `purebin-cache`'s `remote.rs`.
 
 use std::net::SocketAddr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use bytes::{Buf, BufMut, Bytes, BytesMut};
 use h2::client::SendRequest;
@@ -46,7 +50,7 @@ fn main() {
         eprintln!("usage: cache-proxy <kernel address> <remote address> <batch descriptor> <answer descriptor>");
         std::process::exit(2);
     };
-    let rt = tokio::runtime::Builder::new_current_thread().enable_io().build().expect("cache-proxy: a runtime");
+    let rt = tokio::runtime::Builder::new_current_thread().enable_io().enable_time().build().expect("cache-proxy: a runtime");
     // SAFETY: the kernel opened this descriptor for us; nothing else uses it.
     let answers = unsafe { <std::fs::File as std::os::fd::FromRawFd>::from_raw_fd(answers) };
     if let Err(e) = rt.block_on(run(kernel, remote, fd, answers)) {
@@ -58,10 +62,7 @@ fn main() {
 async fn run(kernel: SocketAddr, remote: SocketAddr, fd: i32, mut answers: std::fs::File) -> Result<(), String> {
     let mut k = TcpStream::connect(kernel).await.map_err(|e| format!("connecting to the kernel at {kernel}: {e}"))?;
     k.set_nodelay(true).ok();
-    let grpc = Grpc::connect(remote).await;
-    if let Err(e) = &grpc {
-        eprintln!("cache-proxy: {e}: every call fails");
-    }
+    let grpc = Grpc::new(remote);
     loop {
         let len = match k.read_u64().await {
             Ok(n) => n as usize,
@@ -73,13 +74,10 @@ async fn run(kernel: SocketAddr, remote: SocketAddr, fd: i32, mut answers: std::
         let n = calls.len();
         let mut tasks = tokio::task::JoinSet::new();
         for (i, (path, size, body)) in calls.into_iter().enumerate() {
-            let g = grpc.as_ref().ok().cloned();
+            let g = grpc.clone();
             tasks.spawn(async move {
                 let t = now_ms();
-                let mut reply = match g {
-                    Some(g) => g.call(&path, body).await,
-                    None => (UNAVAILABLE, Vec::new()),
-                };
+                let mut reply = g.call(&path, body).await;
                 let received = now_ms() - t;
                 let compressed: usize = reply.1.iter().map(|m| m.len()).sum();
                 let u = now_ms();
@@ -220,15 +218,86 @@ fn put_varint(out: &mut Vec<u8>, mut v: u64) {
     out.push(v as u8);
 }
 
-/// A gRPC channel: one HTTP/2 connection.
+/// Waits before each try of a call after the first: one that fails
+/// without an answer (the connection broke or couldn't be made) or with
+/// UNAVAILABLE is made again, on a new connection if that one broke, so
+/// the remote cache restarting or the Mac sleeping costs a few seconds,
+/// not every later call.
+const RETRY_MS: [u64; 3] = [200, 1000, 3000];
+/// The longest connecting and the HTTP/2 handshake take.
+const CONNECT_MS: u64 = 5000;
+
+/// A gRPC channel to the remote cache: one HTTP/2 connection at a time,
+/// made when a call needs one and the last broke (or none was made).
 #[derive(Clone)]
 struct Grpc {
+    remote: SocketAddr,
+    conn: Arc<tokio::sync::Mutex<Option<Conn>>>,
+}
+
+/// An HTTP/2 connection to the remote cache.
+#[derive(Clone)]
+struct Conn {
     send: SendRequest<Bytes>,
-    authority: String,
+    /// Set once it broke: it ended, or a call on it failed.
+    broken: Arc<AtomicBool>,
 }
 
 impl Grpc {
-    async fn connect(remote: SocketAddr) -> Result<Grpc, String> {
+    fn new(remote: SocketAddr) -> Grpc {
+        Grpc { remote, conn: Arc::default() }
+    }
+
+    /// The connection, made again if it broke. Calls at once wait for
+    /// the one making it.
+    async fn conn(&self) -> Result<Conn, String> {
+        let mut conn = self.conn.lock().await;
+        if let Some(c) = conn.as_ref().filter(|c| !c.broken.load(Ordering::Relaxed)) {
+            return Ok(c.clone());
+        }
+        let made = tokio::time::timeout(Duration::from_millis(CONNECT_MS), Conn::connect(self.remote))
+            .await
+            .unwrap_or_else(|_| Err(format!("connecting to the remote cache at {}: timed out", self.remote)));
+        match &made {
+            Ok(c) => {
+                if conn.replace(c.clone()).is_some() {
+                    eprintln!("cache-proxy: connected to the remote cache again");
+                }
+            }
+            Err(e) => eprintln!("cache-proxy: {e}"),
+        }
+        made
+    }
+
+    /// Calls `path` with `body` (framed request messages): the gRPC
+    /// status and the response messages; UNAVAILABLE once every try
+    /// failed ([`RETRY_MS`]).
+    async fn call(&self, path: &str, body: Bytes) -> (u32, Vec<Bytes>) {
+        let mut waits = RETRY_MS.iter();
+        loop {
+            // A connection that can't be made is said by `conn`.
+            if let Ok(c) = self.conn().await {
+                match c.call(&self.remote.to_string(), path, body.clone()).await {
+                    Ok((UNAVAILABLE, _)) => {}
+                    Ok(r) => return r,
+                    Err(e) => {
+                        if !c.broken.swap(true, Ordering::Relaxed) {
+                            eprintln!("cache-proxy: {path}: {e}");
+                        }
+                    }
+                }
+            }
+            let Some(&ms) = waits.next() else {
+                eprintln!("cache-proxy: {path}: failed {} times", RETRY_MS.len() + 1);
+                return (UNAVAILABLE, Vec::new());
+            };
+            tokio::time::sleep(Duration::from_millis(ms)).await;
+        }
+    }
+}
+
+impl Conn {
+    async fn connect(remote: SocketAddr) -> Result<Conn, String> {
         let tcp = TcpStream::connect(remote).await.map_err(|e| format!("connecting to the remote cache at {remote}: {e}"))?;
         tcp.set_nodelay(true).ok();
         let (send, conn) = h2::client::Builder::new()
@@ -238,30 +307,22 @@ impl Grpc {
             .handshake(tcp)
             .await
             .map_err(|e| format!("HTTP/2 with the remote cache: {e}"))?;
+        let broken = Arc::new(AtomicBool::new(false));
+        let b = broken.clone();
         tokio::spawn(async move {
             if let Err(e) = conn.await {
                 eprintln!("cache-proxy: the connection to the remote cache ended: {e}");
             }
+            b.store(true, Ordering::Relaxed);
         });
-        Ok(Grpc { send, authority: remote.to_string() })
+        Ok(Conn { send, broken })
     }
 
-    /// Calls `path` with `body` (framed request messages): the gRPC
-    /// status and the response messages.
-    async fn call(&self, path: &str, body: Bytes) -> (u32, Vec<Bytes>) {
-        match self.try_call(path, body).await {
-            Ok(r) => r,
-            Err(e) => {
-                eprintln!("cache-proxy: {path}: {e}");
-                (UNAVAILABLE, Vec::new())
-            }
-        }
-    }
-
-    async fn try_call(&self, path: &str, body: Bytes) -> Result<(u32, Vec<Bytes>), h2::Error> {
+    /// One try of a call: `Err` if it got no answer.
+    async fn call(&self, authority: &str, path: &str, body: Bytes) -> Result<(u32, Vec<Bytes>), h2::Error> {
         let request = http::Request::builder()
             .method("POST")
-            .uri(format!("http://{}{path}", self.authority))
+            .uri(format!("http://{authority}{path}"))
             .header("content-type", "application/grpc")
             .header("te", "trailers")
             .body(())
