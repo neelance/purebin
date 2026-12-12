@@ -2,8 +2,8 @@
 
 Two runs of the tool "join" (`bin/join`, from `user/join.rs`: reads
 `/src/a.txt`, says so on stderr, sleeps 500 ms, reads `/src/b.txt`,
-writes both to `/out.txt`), each on a `Timeline` of its own. A goal
-of the harness (`EditWhileRunning`) moves each timeline on while that
+writes both to `/out.txt`), each on a `Source` of its own. A goal
+of the harness (`EditWhileRunning`) edits each source while that
 run's first execution sleeps (it has said "read a"): the idle core with
 the idle duty takes the scheduler's steps while the execution is in
 flight.

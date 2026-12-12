@@ -7,7 +7,7 @@ executes again.
 `make` writes `/out/big.bin` (1.5 MiB: a blob of its own, fetched when
 opened) and `/out/small.txt`; `sum` reads `make`'s output at `/in` and
 the input at `/in/src`. The input moves through three versions
-(`purebin_timeline`):
+(a `Source` the task sets to each):
 
 1. both execute;
 2. `/make.txt` edited: both execute again;

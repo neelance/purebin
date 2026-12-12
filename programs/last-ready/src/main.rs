@@ -1,5 +1,5 @@
 //! Kernel for an input's last good value. `check` copies `/in.txt` of a
-//! timeline, failing when it says "fail", and two runs copy check's output
+//! source set to three versions, failing when it says "fail", and two runs copy check's output
 //! on. `strict` takes the output, ready only after a success, so when
 //! check fails, strict waits. `lenient` takes `last_ready` of it, the last
 //! value it had while ready: a failure changes nothing for it, so it isn't
@@ -15,10 +15,9 @@ use alloc::string::String;
 use purebin_graph::ExitCode;
 use purebin_machine::{Kernel, Process, println};
 use purebin_posix::fd::Fds;
-use purebin_posix::fs::{Files, Tree, Var};
+use purebin_posix::fs::{Files, Source, Tree, Var};
 use purebin_posix::{fd, fs, mem, process};
 use purebin_run::{Run, Tool, graph};
-use purebin_timeline::Timeline;
 
 purebin_machine::entry!(setup);
 
@@ -39,11 +38,12 @@ fn show(name: &str, run: &'static Run) {
 
 fn setup(k: &mut Kernel) {
     let v0 = Tree::empty().file("/in.txt", b"one\n");
-    let input = Timeline::new(&[
-        ("the input", v0.clone()),
+    let input = Source::new();
+    input.set(v0.clone());
+    let edits = [
         ("make check fail", v0.file("/in.txt", b"fail\n")),
         ("a new input", v0.file("/in.txt", b"two\n")),
-    ]);
+    ];
     let copy = Tool::new(k, "/bin/copy", &["/"], c_syscalls).files(
         "/bin",
         Tree::empty().file("/copy", purebin_machine::include_aligned!("../bin/copy")),
@@ -57,14 +57,16 @@ fn setup(k: &mut Kernel) {
     // then waits, its status unknown.
     let all = graph::first_failure(&[check, strict, lenient]);
     k.exit_code(purebin_run::task(async move {
+        let mut edits = edits.into_iter();
         loop {
             let status = purebin_run::wait(all).await;
             show("check", check);
             show("strict", strict);
             show("lenient", lenient);
-            let Some(label) = input.advance() else {
+            let Some((label, tree)) = edits.next() else {
                 return status;
             };
+            input.set(tree);
             println!("-- {label}");
         }
     }));

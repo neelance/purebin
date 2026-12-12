@@ -10,10 +10,9 @@
 
 use purebin_machine::{Kernel, Process, println};
 use purebin_posix::fd::Fds;
-use purebin_posix::fs::{Files, Tree};
+use purebin_posix::fs::{Files, Source, Tree};
 use purebin_posix::{fd, fs, mem, process, thread};
 use purebin_run::{Run, Tool, graph};
-use purebin_timeline::Timeline;
 
 purebin_machine::entry!(setup);
 
@@ -24,10 +23,9 @@ fn setup(k: &mut Kernel) {
         .file("/in.txt", b"in\n")
         .file("/other.txt", b"other\n");
     let v1 = v0.file("/other.txt", b"other, edited\n");
-    let input = Timeline::new(&[
-        ("the input", v0),
-        ("/other.txt edited (neither reads it)", v1),
-    ]);
+    let input = Source::new();
+    input.set(v0);
+    let edits = [("/other.txt edited (neither reads it)", v1)];
     let plain = Tool::new(k, "/bin/copy", &["/src"], c_syscalls)
         .files("/bin", Tree::empty().file("/copy", COPY));
     let as_one = Tool::new(k, "/bin/copy", &["/src"], c_syscalls)
@@ -36,9 +34,10 @@ fn setup(k: &mut Kernel) {
     let b = as_one.run(&[], &[fs::cache_as_one(input).into()]);
     let both = graph::first_failure(&[a, b]);
     k.exit_code(purebin_run::task(async move {
+        let mut edits = edits.into_iter();
+        let mut step = 0;
         loop {
             let status = purebin_run::wait(both).await;
-            let step = input.at();
             if step == 0 {
                 show("plain", a);
                 show("cached as one", b);
@@ -48,10 +47,12 @@ fn setup(k: &mut Kernel) {
                 a.executions(),
                 b.executions()
             );
-            let Some(label) = input.advance() else {
+            let Some((label, tree)) = edits.next() else {
                 return status;
             };
+            input.set(tree);
             println!("-- {label}");
+            step += 1;
         }
     }));
 }

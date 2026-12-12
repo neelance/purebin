@@ -14,8 +14,8 @@
 //! kernel computes), `purebin-posix` (what a Linux program sees: files,
 //! descriptors, processes), `purebin-run` (tools, runs and the graph's
 //! evaluator), `purebin-net`, `purebin-cache`, `purebin-host`,
-//! `purebin-fetch`, `purebin-node`, `purebin-git`, `purebin-map`,
-//! `purebin-timeline`, and the dashboard's. The repository's `README.md`
+//! `purebin-fetch`, `purebin-node`, `purebin-git`, `purebin-map`, and the
+//! dashboard's. The repository's `README.md`
 //! lists them.
 //!
 //! **The goal**: run a specific Linux binary on a small kernel of its own,

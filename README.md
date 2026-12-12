@@ -362,7 +362,7 @@ Where to read on:
 | a program that makes a tree from its inputs (a build step) | `purebin_run::Tool`, `tool.run`: a run, mounted by the next | `programs/devserver` (npm), `programs/cache-hits` |
 | commands that change a tree one after another | a chain of runs, each one's input the last one's with its output over it (`purebin_posix::fs::overlay`) | `programs/git-clone` |
 | an input the harness builds, edited while a program runs | `purebin_posix::fs::Source` | `programs/trees`, `programs/reads` |
-| versions of an input, one after another (a test of what reruns) | `purebin_timeline::Timeline`, `purebin_run::task` | `programs/devserver`, `programs/codegen` |
+| versions of an input, one after another (a test of what reruns) | `purebin_posix::fs::Source` set by a `purebin_run::task` | `programs/devserver`, `programs/codegen` |
 | read a host directory | `purebin_host::Host`, `host_dir!` (`host_dir!(path, git_files)`: only the files git lists) | `programs/hostfs` |
 | a server, restarted when what it read changed | `tool.run` named with `k.serve`; `net.serving(port, run)`, an input of its clients' runs | `programs/devserver` (its server) |
 | keep an input's last good value when it fails | `purebin_posix::fs::last_ready(var)` | `programs/last-ready`, `programs/devserver` |
@@ -386,7 +386,7 @@ that mounts one executes once it's there. The model is in
 ```rust
 cache.use_for_runs();                                    // runs answered from the cache when they can be
 let npm = node.npm_tool(k, None, &["/app"], |_, _, _| {}); // npm's tool, its project at /app
-let deps = npm.install(&["--prefix", "/app"], &[app.into()]); // npm ci, its output what it wrote; app: a Timeline (or a host directory)
+let deps = npm.install(&["--prefix", "/app"], &[app.into()]); // npm ci, its output what it wrote; app: a Source (or a host directory)
 let node_modules = deps.output().at("/app/node_modules");  // that directory, as a variable
 let server_tool = node.node_tool(k, &["/nix/store", "/app", "/app/node_modules"], setup); // Node: the store, the app, its modules
 let server = server_tool.run(&["/app/server.js"], &[node.store().into(), app.into(), purebin_posix::fs::last_ready(node_modules).into()]);
@@ -417,9 +417,8 @@ consumer.
   - `purebin-dashboard`, `purebin-dashboard-files`: the dashboard of runs.
   - `purebin-fetch`: files from the internet, pinned by hash (downloads,
     Nix store paths, a mirror).
-  - `purebin-node`, `purebin-git`, `purebin-map`, `purebin-timeline`:
-    Node and npm as tools, a repository's tree, a tool run per item, a
-    test that moves an input through versions.
+  - `purebin-node`, `purebin-git`, `purebin-map`: Node and npm as tools,
+    a repository's tree, a tool run per item.
   - `purebin-all`: every crate, for `cargo doc`.
 - `programs/<name>/`: one crate per program: `src/main.rs` (the harness),
   `user/` (the binary's source, built into `bin/`), the expectations,

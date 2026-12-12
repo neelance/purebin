@@ -13,7 +13,7 @@ writes `/tmp/scratch.txt` and its result `/out/result.txt`.
   on stderr ("deleted /b.txt: not in its output").
 
 Then the input's second version changes `/keep/c.txt`, which the
-program never reads (a `Timeline`, moved on by `purebin_run::task`):
+program never reads (a `Source`, set by `purebin_run::task`):
 the run's result stands (one execution), and the overlay, computed
 again from the new input, shows the new contents.
 

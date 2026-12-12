@@ -18,7 +18,6 @@ extern crate purebin_host as _;
 extern crate purebin_map as _;
 extern crate purebin_node as _;
 extern crate purebin_run as _;
-extern crate purebin_timeline as _;
 
 use purebin_machine::{Handler, nr};
 

@@ -34,10 +34,9 @@ use purebin_graph::ExitCode;
 use purebin_machine::{Kernel, Process, println};
 use purebin_net::Net;
 use purebin_posix::fd::Fds;
-use purebin_posix::fs::{Files, Tree, Var};
+use purebin_posix::fs::{Files, Source, Tree, Var};
 use purebin_posix::{fd, mem, process, thread};
 use purebin_run::{Run, Tool, graph, wait};
-use purebin_timeline::Timeline;
 
 purebin_machine::entry!(setup);
 
@@ -67,10 +66,8 @@ fn setup(k: &mut Kernel) {
 /// `/src`.
 fn hits(k: &mut Kernel) -> impl Future<Output = u32> + 'static {
     let v0 = Tree::empty().file("/in.txt", b"one\n");
-    let src = Timeline::new(&[
-        ("the first", v0.clone()),
-        ("/src/in.txt edited", v0.file("/in.txt", b"two\n")),
-    ]);
+    let src = Source::new();
+    src.set(v0.clone());
     // a and b each execute: another tool's records aren't theirs, even
     // with the same binary, arguments and inputs.
     let a = copy(k).run(&[], &[src.into()]);
@@ -82,20 +79,18 @@ fn hits(k: &mut Kernel) -> impl Future<Output = u32> + 'static {
     // have), and c executes again with b's new output.
     let ran = graph::first_failure(&[a, b, c]);
     async move {
-        loop {
-            let status = wait(ran).await;
-            let Some(label) = src.advance() else {
-                println!(
-                    "a: ran {}x, {} cache hits; b: ran {}x, {} cache hits",
-                    a.executions(),
-                    a.hits(),
-                    b.executions(),
-                    b.hits()
-                );
-                return status;
-            };
-            println!("-- {label}");
-        }
+        wait(ran).await;
+        src.set(v0.file("/in.txt", b"two\n"));
+        println!("-- /src/in.txt edited");
+        let status = wait(ran).await;
+        println!(
+            "a: ran {}x, {} cache hits; b: ran {}x, {} cache hits",
+            a.executions(),
+            a.hits(),
+            b.executions(),
+            b.hits()
+        );
+        status
     }
 }
 

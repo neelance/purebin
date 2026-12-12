@@ -18,7 +18,6 @@ dependencies = [
  "purebin-net",
  "purebin-posix",
  "purebin-run",
- "purebin-timeline",
 ]
 
 [[package]]
@@ -133,7 +132,6 @@ dependencies = [
  "purebin-machine",
  "purebin-posix",
  "purebin-run",
- "purebin-timeline",
 ]
 
 [[package]]
@@ -146,7 +144,6 @@ dependencies = [
  "purebin-net",
  "purebin-posix",
  "purebin-run",
- "purebin-timeline",
 ]
 
 [[package]]
@@ -169,7 +166,6 @@ dependencies = [
  "purebin-machine",
  "purebin-posix",
  "purebin-run",
- "purebin-timeline",
 ]
 
 [[package]]
@@ -210,7 +206,6 @@ dependencies = [
  "purebin-net",
  "purebin-posix",
  "purebin-run",
- "purebin-timeline",
 ]
 
 [[package]]
@@ -300,7 +295,6 @@ dependencies = [
  "purebin-node",
  "purebin-posix",
  "purebin-run",
- "purebin-timeline",
 ]
 
 [[package]]
@@ -559,7 +553,6 @@ dependencies = [
  "purebin-machine",
  "purebin-posix",
  "purebin-run",
- "purebin-timeline",
 ]
 
 [[package]]
@@ -623,7 +616,6 @@ dependencies = [
  "purebin-net",
  "purebin-posix",
  "purebin-run",
- "purebin-timeline",
 ]
 
 [[package]]
@@ -652,7 +644,6 @@ dependencies = [
  "purebin-net",
  "purebin-posix",
  "purebin-run",
- "purebin-timeline",
 ]
 
 [[package]]
@@ -665,7 +656,6 @@ dependencies = [
  "purebin-net",
  "purebin-posix",
  "purebin-run",
- "purebin-timeline",
 ]
 
 [[package]]
@@ -783,7 +773,6 @@ dependencies = [
  "purebin-machine",
  "purebin-posix",
  "purebin-run",
- "purebin-timeline",
 ]
 
 [[package]]
@@ -853,7 +842,6 @@ dependencies = [
  "purebin-node",
  "purebin-posix",
  "purebin-run",
- "purebin-timeline",
 ]
 
 [[package]]
@@ -994,14 +982,6 @@ version = "0.1.0"
 dependencies = [
  "purebin-graph",
  "purebin-machine",
- "purebin-posix",
-]
-
-[[package]]
-name = "purebin-timeline"
-version = "0.1.0"
-dependencies = [
- "purebin-graph",
  "purebin-posix",
 ]
 
@@ -1155,7 +1135,6 @@ dependencies = [
  "purebin-machine",
  "purebin-posix",
  "purebin-run",
- "purebin-timeline",
 ]
 
 [[package]]

@@ -1,6 +1,6 @@
 //! Kernel for the dev-server scenario, as a test: npm installs the app's
 //! dependencies and a Node server runs (see `lib.rs`). The app is a
-//! timeline of versions, each an edit of the last, stepped through as a
+//! source set to versions, each an edit of the last, stepped through as a
 //! client's run fetches from the server serving each one; the run's input
 //! is what's served. Which edits restart what is the test. See NOTES.md.
 
@@ -16,11 +16,10 @@ use purebin_fetch::download::Downloads;
 use purebin_graph::{ExitCode, Node};
 use purebin_machine::{Bytes, Kernel, print, println};
 use purebin_net::{Net, Serving, Sockets};
-use purebin_posix::fs::{Tree, Var};
+use purebin_posix::fs::{Source, Tree, Var};
 use purebin_posix::{fd, fs, process};
 use purebin_run::execution::State;
 use purebin_run::{Run, Tool};
-use purebin_timeline::Timeline;
 
 purebin_machine::entry!(setup);
 
@@ -65,8 +64,9 @@ fn setup(k: &mut Kernel) {
         "/package.json",
         include_bytes!("../edits/package-unpinned.json"),
     );
-    let app = Timeline::new(&[
-        ("the app", v0),
+    let app = Source::new();
+    app.set(v0);
+    let edits = [
         ("edit lib/greet.js (the server read it)", v1),
         ("edit README.md (nobody read it)", v2),
         (
@@ -91,7 +91,7 @@ fn setup(k: &mut Kernel) {
             "the same package.json without semver pinned again (the failure from the cache)",
             v9,
         ),
-    ]);
+    ];
     // Node and npm from the Nix binary cache the first time, then from the
     // action cache.
     let net = Net::new();
@@ -132,9 +132,10 @@ fn setup(k: &mut Kernel) {
         npm: s.npm,
     }));
     k.exit_code(purebin_run::task(async move {
+        let mut edits = edits.into_iter();
+        let mut step = 0;
         loop {
             purebin_run::wait(observed).await;
-            let step = app.at();
             print!("{}", response(get));
             let npm = s.npm.last_execution();
             let npm_last = match npm.state {
@@ -156,10 +157,12 @@ fn setup(k: &mut Kernel) {
             if step == SEMVER {
                 fs::export_tree_from(&Var::tree(s.npm.output()), "/app/node_modules");
             }
-            let Some(next) = app.advance() else {
+            let Some((next, tree)) = edits.next() else {
                 break;
             };
+            app.set(tree);
             println!("-- {next}");
+            step += 1;
         }
         println!("-- {FILE_TREE}");
         let status = purebin_run::wait(tree).await;
@@ -214,7 +217,7 @@ impl ExitCode for Observed {
 /// What the server prints once it listens.
 const LISTENING: &[u8] = b"server: listening";
 
-/// The position in the timeline of the version with semver in
+/// The step of the version with semver in
 /// package.json and package-lock.json.
 const SEMVER: usize = 4;
 

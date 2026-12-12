@@ -12,10 +12,9 @@ use core::str;
 use purebin_machine::{Kernel, println};
 use purebin_map::Map;
 use purebin_net::Net;
-use purebin_posix::fs::Tree;
+use purebin_posix::fs::{Source, Tree};
 use purebin_posix::{fd, process};
 use purebin_run::Tool;
-use purebin_timeline::Timeline;
 
 purebin_machine::entry!(setup);
 
@@ -39,8 +38,9 @@ fn setup(k: &mut Kernel) {
     let v9 = v8.file("/schema/b.def", b"struct beta\nfield one\nfield two\n");
     let v10 = v9.file("/schema/b.def", b"struct beta\nfail\n");
     let v11 = v10.remove("/schema/b.def");
-    let input = Timeline::new(&[
-        ("the input", v0),
+    let input = Source::new();
+    input.set(v0);
+    let edits = [
         ("edit schema/b.def (only its run read it)", v1),
         ("edit common.inc (a.def and c.def include it)", v2),
         ("edit README (no run read it)", v3),
@@ -61,7 +61,7 @@ fn setup(k: &mut Kernel) {
             "remove schema/b.def (its run isn't asked for any more)",
             v11,
         ),
-    ]);
+    ];
 
     // One run of gen per .def file. What each reads (its .def, the files
     // it includes) and writes is seen from the run.
@@ -93,9 +93,10 @@ fn setup(k: &mut Kernel) {
     // The step's status, observed for each version of the input: what ran,
     // what came from the cache, parts of the tree.
     k.exit_code(purebin_run::task(async move {
+        let mut edits = edits.into_iter();
+        let mut n = 0;
         loop {
             let status = purebin_run::wait(step).await;
-            let n = input.at();
             println!(
                 "   [gen ran {}x, published {}x]",
                 generate.runs(),
@@ -115,10 +116,12 @@ fn setup(k: &mut Kernel) {
                 }
                 _ => {}
             }
-            let Some(label) = input.advance() else {
+            let Some((label, tree)) = edits.next() else {
                 return status;
             };
+            input.set(tree);
             println!("-- {label}");
+            n += 1;
         }
     }));
 }

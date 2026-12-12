@@ -1,7 +1,7 @@
 //! Kernel for a map whose runs are a chain per item: `gen` (codegen's
 //! tool) turns each `.def` into a `.h`, then a second step (`size`) reads that
 //! `.h` from gen's output and writes `<name>.size`. Only the sizes are
-//! merged into the result. The input is a timeline of edits; which runs go
+//! merged into the result. The input is a source set to one edit after another; which runs go
 //! again is the test. See NOTES.md.
 
 #![no_std]
@@ -15,10 +15,9 @@ use purebin_machine::{Kernel, Process, println};
 use purebin_map::{Map, files};
 use purebin_net::Net;
 use purebin_posix::fd::Fds;
-use purebin_posix::fs::{Files, Item, Tree};
+use purebin_posix::fs::{Files, Item, Source, Tree};
 use purebin_posix::{fd, mem, process};
 use purebin_run::Tool;
-use purebin_timeline::Timeline;
 
 purebin_machine::entry!(setup);
 
@@ -34,8 +33,9 @@ fn setup(k: &mut Kernel) {
         .file("/b.def", b"struct beta\nfail\n")
         .file("/a.def", b"struct alpha\nfield four\n");
     let v5 = v4.file("/b.def", b"struct beta\nfield two\nfield three\n");
-    let input = Timeline::new(&[
-        ("the input", v0),
+    let input = Source::new();
+    input.set(v0);
+    let edits = [
         ("edit b.def (its gen and its size run again)", v1),
         ("edit README (no run read it)", v2),
         (
@@ -50,7 +50,7 @@ fn setup(k: &mut Kernel) {
             "put back b.def (gen from the cache; size's result stands)",
             v5,
         ),
-    ]);
+    ];
     let net = Net::new();
     let cache = purebin_cache::open(k, net, purebin_cache::host_cache!());
     cache.use_for_runs(); // every run answered from the cache when it can be
@@ -87,6 +87,7 @@ fn setup(k: &mut Kernel) {
     });
 
     k.exit_code(purebin_run::task(async move {
+        let mut edits = edits.into_iter();
         loop {
             let status = purebin_run::wait(step).await;
             println!(
@@ -106,9 +107,10 @@ fn setup(k: &mut Kernel) {
                     );
                 }
             }
-            let Some(label) = input.advance() else {
+            let Some((label, tree)) = edits.next() else {
                 return status;
             };
+            input.set(tree);
             println!("-- {label}");
         }
     }));

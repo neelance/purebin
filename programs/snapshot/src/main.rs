@@ -14,11 +14,10 @@ use core::str;
 use purebin_graph::ExitCode;
 use purebin_machine::{Kernel, Process, println};
 use purebin_posix::fd::Fds;
-use purebin_posix::fs::{Files, Tree, Var};
+use purebin_posix::fs::{Files, Source, Tree, Var};
 use purebin_posix::poll::Poll;
 use purebin_posix::{fd, mem, process, signal, thread};
 use purebin_run::{Tool, graph};
-use purebin_timeline::Timeline;
 
 purebin_machine::entry!(setup);
 
@@ -27,7 +26,9 @@ const SNAP: &[u8] = purebin_machine::include_aligned!("../bin/snap");
 fn setup(k: &mut Kernel) {
     let v0 = Tree::empty().file("/config", b"1");
     let v1 = v0.file("/config", b"2");
-    let input = Timeline::new(&[("config 1", v0), ("config 2", v1)]);
+    let input = Source::new();
+    input.set(v0);
+    let edits = [("config 2", v1)];
     let snap = Tool::new(k, "/bin/snap", &["/in"], syscalls)
         .files("/bin", Tree::empty().file("/snap", SNAP))
         .snapshot(&[]);
@@ -35,6 +36,7 @@ fn setup(k: &mut Kernel) {
     let runs = ENTRIES.map(|(e, _)| snap.run(&[e], &[input.into()]));
     let all = graph::first_failure(&runs.map(|r| r as &'static dyn ExitCode));
     k.exit_code(purebin_run::task(async move {
+        let mut edits = edits.into_iter();
         loop {
             let status = purebin_run::wait(all).await;
             for (run, (_, path)) in runs.iter().zip(ENTRIES) {
@@ -52,9 +54,10 @@ fn setup(k: &mut Kernel) {
                 "executions {}: {taken} snapshots taken, {resumed} continued one",
                 snap.runs()
             );
-            let Some(label) = input.advance() else {
+            let Some((label, tree)) = edits.next() else {
                 return status;
             };
+            input.set(tree);
             println!("-- {label}");
         }
     }));

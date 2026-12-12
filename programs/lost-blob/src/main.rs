@@ -20,10 +20,9 @@ use alloc::vec::Vec;
 use purebin_machine::{Kernel, Process, hash, println};
 use purebin_net::Net;
 use purebin_posix::fd::Fds;
-use purebin_posix::fs::{Files, Tree};
+use purebin_posix::fs::{Files, Source, Tree};
 use purebin_posix::{fd, mem, process};
 use purebin_run::Tool;
-use purebin_timeline::Timeline;
 
 purebin_machine::entry!(setup);
 
@@ -36,11 +35,12 @@ fn setup(k: &mut Kernel) {
         .file("/sum.txt", b"sum\n");
     let v1 = v0.file("/make.txt", b"make, edited\n");
     let v2 = v0.file("/sum.txt", b"sum, edited\n");
-    let input = Timeline::new(&[
-        ("the input", v0),
+    let input = Source::new();
+    input.set(v0);
+    let edits = [
         ("/make.txt edited", v1),
         ("/make.txt back, /sum.txt edited; the host lost big.bin", v2),
-    ]);
+    ];
     let make = Tool::new(k, "/bin/make", &["/src"], c_syscalls).files(
         "/bin",
         Tree::empty().file("/make", purebin_machine::include_aligned!("../bin/make")),
@@ -58,9 +58,10 @@ fn setup(k: &mut Kernel) {
     let big: Vec<u8> = (0..1536 << 10).map(|i: usize| (i % 251) as u8).collect();
     let blob = hash::hex(&hash::sha256(&big)).into_bytes();
     k.exit_code(purebin_run::task(async move {
+        let mut edits = edits.into_iter();
+        let mut step = 0;
         loop {
             let status = purebin_run::wait(sum).await;
-            let step = input.at();
             println!(
                 "make: ran {}x, {} cache hits; sum: ran {}x",
                 make.executions(),
@@ -70,10 +71,12 @@ fn setup(k: &mut Kernel) {
             if step == 1 {
                 cache.evict(&blob);
             }
-            let Some(label) = input.advance() else {
+            let Some((label, tree)) = edits.next() else {
                 return status;
             };
+            input.set(tree);
             println!("-- {label}");
+            step += 1;
         }
     }));
 }

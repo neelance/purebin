@@ -26,7 +26,7 @@
 //! g.merge(b);                                // only b's output goes into the result
 //! ```
 //!
-//! **The inputs** are variables ([`Var`]: a `Source`, a timeline, another
+//! **The inputs** are variables ([`Var`]: a `Source`, another
 //! map's reader). The map's own input is what its mapping looks at. It
 //! isn't in the result; a step after the map mounts both. Each run mounts
 //! its own inputs at its tool's mount points ([`Tool::new`]). A change is

@@ -7,7 +7,7 @@ its `.def` file and the files its `include` lines name, and writes
 `<name>.h` and `<name>.count` next to it, in its own layer. The step merges every
 run's output (not the input) and publishes the result.
 
-The input is a `Timeline` of versions, each the last one with one edit.
+The input is a `Source` set to versions, each the last one with one edit.
 The step is observed for each (`purebin_run::task`): once it has settled
 for a version, the harness prints what ran, what came from the action
 cache and how often a tree was published, then moves the input on:

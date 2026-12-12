@@ -20,7 +20,6 @@ use purebin_net::Net;
 use purebin_posix::fs::{Source, Tree};
 use purebin_posix::{fd, process};
 use purebin_run::Tool;
-use purebin_timeline::Timeline;
 
 purebin_machine::entry!(setup);
 
@@ -29,10 +28,9 @@ fn setup(k: &mut Kernel) {
     input.file("/a.def", b"struct alpha\ninclude config/x.inc\n");
     // Two versions of the config: field one, then field two.
     let c0 = Tree::empty().file("/x.inc", b"field one\n");
-    let config = Timeline::new(&[
-        ("the first", c0.clone()),
-        ("edit /config/x.inc", c0.file("/x.inc", b"field two\n")),
-    ]);
+    let config = Source::new();
+    config.set(c0.clone());
+    let edits = [("edit /config/x.inc", c0.file("/x.inc", b"field two\n"))];
     let net = Net::new();
     let cache = purebin_cache::open(k, net, purebin_cache::host_cache!());
     cache.use_for_runs(); // every run answered from the cache when it can be
@@ -79,6 +77,7 @@ fn setup(k: &mut Kernel) {
     // The step's status, observed for each version of the config: a.h as
     // published, then the next version.
     k.exit_code(purebin_run::task(async move {
+        let mut edits = edits.into_iter();
         loop {
             let status = purebin_run::wait(step).await;
             let text = step.reader().tree().read("/a.h");
@@ -91,9 +90,10 @@ fn setup(k: &mut Kernel) {
             for line in str::from_utf8(text).unwrap_or("?").lines().skip(1) {
                 println!("  {line}");
             }
-            let Some(label) = config.advance() else {
+            let Some((label, tree)) = edits.next() else {
                 return status;
             };
+            config.set(tree);
             println!("-- {label}");
         }
     }));

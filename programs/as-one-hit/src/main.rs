@@ -14,10 +14,9 @@
 use purebin_machine::{Kernel, Process, println};
 use purebin_net::Net;
 use purebin_posix::fd::Fds;
-use purebin_posix::fs::{Files, Tree};
+use purebin_posix::fs::{Files, Source, Tree};
 use purebin_posix::{fd, fs, mem, process};
 use purebin_run::Tool;
-use purebin_timeline::Timeline;
 
 purebin_machine::entry!(setup);
 
@@ -29,11 +28,12 @@ fn setup(k: &mut Kernel) {
         .file("/make.txt", b"make\n")
         .file("/sum.txt", b"sum\n");
     let v1 = v0.file("/make.txt", b"make, edited\n");
-    let input = Timeline::new(&[
-        ("the input", v0.clone()),
+    let input = Source::new();
+    input.set(v0.clone());
+    let edits = [
         ("/make.txt edited", v1),
         ("/make.txt back; this boot's results forgotten", v0),
-    ]);
+    ];
     let make = Tool::new(k, "/bin/make", &["/src"], c_syscalls).files(
         "/bin",
         Tree::empty().file(
@@ -52,9 +52,10 @@ fn setup(k: &mut Kernel) {
     let out = fs::cache_as_one(make.output().at("/out"));
     let sum = sum.run(&[], &[out.into(), input.into()]);
     k.exit_code(purebin_run::task(async move {
+        let mut edits = edits.into_iter();
+        let mut step = 0;
         loop {
             let status = purebin_run::wait(sum).await;
-            let step = input.at();
             println!(
                 "make: ran {}x, {} hits; sum: ran {}x, {} hits; make's contents read {}x",
                 make.executions(),
@@ -66,10 +67,12 @@ fn setup(k: &mut Kernel) {
             if step == 1 {
                 cache.evict(b"none");
             }
-            let Some(label) = input.advance() else {
+            let Some((label, tree)) = edits.next() else {
                 return status;
             };
+            input.set(tree);
             println!("-- {label}");
+            step += 1;
         }
     }));
 }

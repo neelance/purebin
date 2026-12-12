@@ -7,7 +7,7 @@ file, `gen` (codegen's tool, `bin/gen` links to it) writes a `.h`, then
 result; gen's headers are inputs of the size runs, not outputs of the
 map.
 
-The input is a timeline of edits, stepped through once the map has its
+The input is a source set to versions, one edit each, stepped through once the map has its
 result for each (`purebin_run::task`), printing how often each
 tool ran:
 

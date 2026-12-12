@@ -12,8 +12,8 @@
 //! The block runs once, from top to bottom: what it reports is final.
 //! [`wait`] makes a node an input of the task until its code is known; a
 //! node the block hasn't waited for yet isn't needed by it, so it isn't
-//! evaluated before (a later step's run). A step that moves an input on
-//! (`Timeline::advance`) and waits again sees the code for the new
+//! evaluated before (a later step's run). A step that changes an input
+//! (`Source::set`) and waits again sees the code for the new
 //! version: each wait takes a step of the evaluator of its own, never an
 //! answer from before. The block's value is the task's exit code.
 //!

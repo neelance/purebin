@@ -18,11 +18,10 @@ use core::cell::Cell;
 
 use purebin_graph::{Node, Step};
 use purebin_machine::{Kernel, println};
-use purebin_posix::fs::{Tree, Var};
+use purebin_posix::fs::{Source, Tree, Var};
 use purebin_posix::{fd, mem, process, thread};
 use purebin_run::execution::State;
 use purebin_run::{Run, Tool, graph};
-use purebin_timeline::Timeline;
 
 purebin_machine::entry!(setup);
 
@@ -44,13 +43,14 @@ fn join(k: &mut Kernel) -> &'static Tool {
     )
 }
 
-/// A goal that moves `src` to its next version once `run`'s first
+/// A goal that sets `src` to `next` once `run`'s first
 /// execution has read `a.txt` (it said so) and sleeps: an edit while it
 /// executes. Notes whether the execution runs on its inputs as they are
 /// (`execution_ready`) before and right after the edit.
 struct EditWhileRunning {
     run: &'static Run,
-    src: &'static Timeline,
+    src: &'static Source,
+    next: Tree,
     done: Cell<bool>,
     ready: Cell<(bool, bool)>,
 }
@@ -65,7 +65,7 @@ impl Node for EditWhileRunning {
             return Step::Waits;
         }
         let before = self.run.execution_ready();
-        self.src.advance();
+        self.src.set(self.next.clone());
         self.ready.set((before, self.run.execution_ready()));
         self.done.set(true);
         Step::Moved
@@ -76,38 +76,42 @@ fn setup(k: &mut Kernel) {
     let v0 = Tree::empty()
         .file("/a.txt", b"a1\n")
         .file("/b.txt", b"b1\n");
-    let read = Timeline::new(&[
-        ("the first", v0.clone()),
-        ("a.txt edited", v0.file("/a.txt", b"a2\n")),
-    ]);
-    let unread = Timeline::new(&[
-        ("the first", v0.clone()),
-        ("b.txt edited", v0.file("/b.txt", b"b2\n")),
-    ]);
+    let (read, unread) = (Source::new(), Source::new());
+    read.set(v0.clone());
+    unread.set(v0.clone());
     let tool = join(k);
     let runs = [
-        (tool.run(&[], &[read.into()]), read, "a.txt (read) edited"),
+        (
+            tool.run(&[], &[read.into()]),
+            read,
+            v0.file("/a.txt", b"a2\n"),
+            "a.txt (read) edited",
+        ),
         (
             tool.run(&[], &[unread.into()]),
             unread,
+            v0.file("/b.txt", b"b2\n"),
             "b.txt (not read yet) edited",
         ),
     ];
-    let edits = runs.map(|(run, src, _)| -> &'static EditWhileRunning {
-        Box::leak(Box::new(EditWhileRunning {
-            run,
-            src,
-            done: Cell::new(false),
-            ready: Cell::new((false, false)),
-        }))
-    });
+    let edits = runs
+        .clone()
+        .map(|(run, src, next, _)| -> &'static EditWhileRunning {
+            Box::leak(Box::new(EditWhileRunning {
+                run,
+                src,
+                next,
+                done: Cell::new(false),
+                ready: Cell::new((false, false)),
+            }))
+        });
     for e in edits {
         graph::goal(e);
     }
     let both = graph::first_failure(&[runs[0].0, runs[1].0]);
     k.exit_code(purebin_run::task(async move {
         let status = purebin_run::wait(both).await;
-        for ((run, _, edit), e) in runs.iter().zip(edits) {
+        for ((run, _, _, edit), e) in runs.iter().zip(edits) {
             let out = run.output().tree().read("/out.txt").map(|b| String::from_utf8_lossy(&b[..]).replace('\n', " ")).unwrap_or_default();
             let (before, after) = e.ready.get();
             println!("{edit}: execution ready before the edit {before}, after {after}; executed {}x, {} cancelled; out.txt: {}", run.executions(), run.cancels(), out.trim_end());

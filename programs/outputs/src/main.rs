@@ -19,10 +19,9 @@ use core::str;
 use purebin_graph::ExitCode;
 use purebin_machine::{Kernel, Process, println};
 use purebin_posix::fd::Fds;
-use purebin_posix::fs::{Files, Item, Tree, Var};
+use purebin_posix::fs::{Files, Item, Source, Tree, Var};
 use purebin_posix::{fd, process};
 use purebin_run::Tool;
-use purebin_timeline::Timeline;
 
 purebin_machine::entry!(setup);
 
@@ -41,15 +40,17 @@ fn show(name: &str, tree: &Tree) {
 }
 
 fn setup(k: &mut Kernel) {
-    let input = Tree::empty()
+    let first = Tree::empty()
         .file("/a.txt", b"a\n")
         .file("/b.txt", b"b\n")
         .file("/keep/c.txt", b"c\n")
         .dir("/tmp")
         .dir("/out");
     // The second version changes only what the program never reads.
-    let edited = input.file("/keep/c.txt", b"c, edited\n");
-    let input = Timeline::new(&[("the input", input), ("/keep/c.txt edited", edited)]);
+    let edited = first.file("/keep/c.txt", b"c, edited\n");
+    let input = Source::new();
+    input.set(first);
+    let edits = [("/keep/c.txt edited", edited)];
     let tool = Tool::new(k, "/bin/change", &["/"], c_syscalls).files(
         "/bin",
         Tree::empty().file(
@@ -59,9 +60,10 @@ fn setup(k: &mut Kernel) {
     );
     let run = tool.run(&[], &[input.into()]);
     k.exit_code(purebin_run::task(async move {
+        let mut edits = edits.into_iter();
+        let mut step = 0;
         loop {
             let status = purebin_run::wait(run).await;
-            let step = input.at();
             let overlaid = input.tree().overlay(&run.output().tree());
             if step == 0 {
                 show(
@@ -83,10 +85,12 @@ fn setup(k: &mut Kernel) {
                 show("the input with it overlaid", &overlaid);
                 println!("executions: {}", run.executions());
             }
-            let Some(label) = input.advance() else {
+            let Some((label, tree)) = edits.next() else {
                 return status;
             };
+            input.set(tree);
             println!("-- {label}");
+            step += 1;
         }
     }));
 }
