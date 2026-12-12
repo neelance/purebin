@@ -183,7 +183,8 @@ fn alarm(frame: &TrapFrame, _: u64) -> Result<u64, Errno> {
 /// program's stack, under its 128-byte red zone, where the thread keeps
 /// nothing.
 fn scratch(frame: &TrapFrame) -> u64 {
-    (frame.sp() - 128 - 64) & !15
+    // Wrapping: an sp near 0 gives an address `put` refuses.
+    frame.sp().wrapping_sub(128 + 64) & !15
 }
 
 /// Writes `words` at `at`; false if that faults.

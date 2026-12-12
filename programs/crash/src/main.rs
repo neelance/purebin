@@ -3,14 +3,16 @@
 //! and two not. One of those runs beside the crash, the other after it,
 //! in setup's `async` block: the crash fails its run (status 139) and nothing else, and
 //! the kernel's exit code is the last run's, 0. A fault ends its process,
-//! never the kernel.
+//! never the kernel. Nor do values a program controls: a SIGSEGV handler
+//! with the stack pointer near 0 (no room for its frame: killed by
+//! SIGSEGV), a misaligned clear-child-tid address (not written).
 
 #![no_std]
 #![no_main]
 
 use purebin_machine::{Kernel, println};
 use purebin_posix::fs::Tree;
-use purebin_posix::{mem, process};
+use purebin_posix::{mem, process, signal, thread};
 use purebin_run::{Tool, wait};
 
 purebin_machine::entry!(setup);
@@ -19,6 +21,17 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let crash = Tool::new(k, "/bin/crash", &[], |p, _fds, _files| {
         process::startup(p);
         mem::heap(p);
+        purebin_machine::syscalls!(p, {
+            RT_SIGACTION   => signal::rt_sigaction,
+            RT_SIGPROCMASK => signal::rt_sigprocmask_ignore,
+            RT_SIGRETURN   => signal::rt_sigreturn,
+            EXIT           => thread::exit_thread,
+            // Shortcut: kill(_, sig) sends sig to the caller.
+            KILL           => |ctx, args| {
+                ctx.caller().raise(args[1] as u32);
+                Ok(0)
+            },
+        });
     })
     .identity("crash 1")
     .files(
@@ -29,6 +42,10 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     async move {
         let status = wait(crash.run(&["crash"], &[])).await;
         println!("crash: exit {status}");
+        let status = wait(crash.run(&["sp0"], &[])).await;
+        println!("handler with sp near 0: exit {status}");
+        let status = wait(crash.run(&["ctid"], &[])).await;
+        println!("misaligned clear-child-tid: exit {status}");
         let status = wait(crash.run(&[], &[])).await;
         println!("after it: exit {status}");
         status

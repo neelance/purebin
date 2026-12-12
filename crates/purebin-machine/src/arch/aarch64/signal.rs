@@ -51,7 +51,9 @@ pub(crate) fn enter_handler(
     handler: u64,
     restorer: Option<u64>,
 ) -> bool {
-    let base = (frame.sp - FRAME_SIZE as u64) & !15;
+    // The program's sp: wrapping, so one near 0 gives an address no
+    // program has, which the copy below refuses.
+    let base = frame.sp.wrapping_sub(FRAME_SIZE as u64) & !15;
     let mut buf = [0u8; FRAME_SIZE];
     let f = &mut buf[..];
     f[0..4].copy_from_slice(&sig.to_le_bytes()); // si_signo

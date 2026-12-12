@@ -936,10 +936,9 @@ pub fn exit_current(status: u32) {
         let cur = t.current();
         let process = t.slots[cur].process;
         let ctid = t.slots[cur].clear_child_tid;
-        if ctid != 0 && mmu::user_range(ctid as usize, 4, true) {
-            // SAFETY: mapped and writable (made so just above); the
-            // program's own address, in the current space.
-            unsafe { (ctid as *mut u32).write_volatile(0) };
+        // The program's address, unchecked until here: aligned, mapped
+        // and writable, or nothing is written or woken.
+        if ctid != 0 && mmu::put_user_u32(ctid as usize, 0) {
             wake_in(t, ctid, usize::MAX);
         }
         ended(&mut t.slots[cur]);

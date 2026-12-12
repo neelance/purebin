@@ -97,10 +97,12 @@ pub(crate) fn enter_handler(
     handler: u64,
     restorer: Option<u64>,
 ) -> bool {
-    let below_red_zone = frame.rsp - 128;
-    let fp_at = (below_red_zone - (FP_SIZE + 4) as u64) & !63;
+    // The program's rsp: wrapping, so one near 0 gives an address no
+    // program has, which the copies below refuse.
+    let below_red_zone = frame.rsp.wrapping_sub(128);
+    let fp_at = below_red_zone.wrapping_sub((FP_SIZE + 4) as u64) & !63;
     // At the handler's entry, rsp + 8 is 16-byte aligned, as after a call.
-    let base = ((fp_at - FRAME_SIZE as u64) & !15) - 8;
+    let base = (fp_at.wrapping_sub(FRAME_SIZE as u64) & !15).wrapping_sub(8);
 
     let mut fp = FpState::ZERO;
     simd::save_program(&mut fp);
@@ -151,7 +153,7 @@ pub(crate) fn enter_handler(
 /// those a program may set. `EFAULT` ends the process (`SIGSEGV`), as
 /// Linux would.
 pub fn rt_sigreturn(ctx: &mut Ctx<'_>) -> SysResult {
-    let base = ctx.frame.rsp - 8;
+    let base = ctx.frame.rsp.wrapping_sub(8); // as in `enter_handler`
     let p = ctx.caller();
     let mut buf = [0u8; INFO];
     if !copy_in(base, &mut buf) {

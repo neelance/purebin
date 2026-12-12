@@ -986,13 +986,21 @@ pub fn switch_space(idx: usize) {
 pub fn write_user_u32(space: usize, va: usize, value: u32) -> bool {
     let previous = current_space();
     switch_space(space);
+    let ok = put_user_u32(va, value);
+    switch_space(previous);
+    ok
+}
+
+/// Writes `value` at the program's `va` in the current space, if it is
+/// aligned, mapped and writable; false otherwise, writing nothing. Every
+/// write of a word at an address a program gave goes through here.
+pub(crate) fn put_user_u32(va: usize, value: u32) -> bool {
     let ok = va.is_multiple_of(4) && user_range(va, 4, true);
     if ok {
-        // SAFETY: `va` is aligned, mapped and writable in `space` (made
-        // so just above); `space` is the current one.
+        // SAFETY: `va` is aligned, mapped and writable in the current
+        // space (made so just above).
         unsafe { ptr::write_volatile(va as *mut u32, value) };
     }
-    switch_space(previous);
     ok
 }
 
