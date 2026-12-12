@@ -308,7 +308,9 @@ impl Downloads {
             nix: Cell::new(None),
             curl: Cell::new(None),
         }));
-        graph::goal(d); // the scheduler starts its fetcher
+        // A goal for good: the mirror and `file`'s callers ask for files
+        // outside the graph, so no wait reaches it.
+        graph::goal(d);
         let nix = Nix::create(d);
         d.nix.set(Some(nix));
         let [curl_rec, cacert_rec] = curl_paths;

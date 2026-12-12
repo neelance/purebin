@@ -195,13 +195,6 @@ Reference paths are relative to the upstream repositories:
   `Run` dropping its result there instead of counting users,
   purebin-map without `Graph::run`, the six programs, docs).
 
-## Goals
-
-- **Library goals**: the downloads and git make themselves
-  goals for good (`purebin_run::graph::goal`), ready for whoever asks.
-  Each is probably reached through a run some wait waits for, so they
-  could go, leaving the goals exactly the pending waits'; check each.
-
 ## Action cache
 
 - **Skipping unchanged directories when checking reads**: remembering the

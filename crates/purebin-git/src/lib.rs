@@ -80,7 +80,7 @@ use purebin_machine::{Bytes, Kernel, leak_str};
 use purebin_net::{HostOutbound, Net, Sockets};
 use purebin_posix::fs::{Dev, Mounted, Tree, Var};
 use purebin_posix::spawn::Processes;
-use purebin_run::{In, Run, Tool, graph};
+use purebin_run::{In, Run, Tool};
 
 pub mod syscalls;
 
@@ -179,12 +179,14 @@ enum Phase {
 
 /// A repository at a revision.
 pub struct Checkout {
+    /// What fetches it.
+    git: &'static Git,
     url: &'static str,
     rev: Rev,
     commit: RefCell<Option<String>>,
     tree: RefCell<Tree>,
     phase: Cell<Phase>,
-    /// A goal reaches it. Until then, git doesn't work on it.
+    /// A wait reaches it. Until then, git doesn't work on it.
     demanded: Cell<bool>,
     /// The cache lookup in [`Phase::Lookup`].
     lookup: RefCell<Option<Rc<Lookup>>>,
@@ -264,16 +266,18 @@ impl Node for Checkout {
             report(format_args!("git: {} couldn't be checked out", self.url));
         }
     }
-    /// Marks it needed, so git works on it from now on. `Git`, a goal
-    /// node, does the work; it waits on the store paths, DNS and the
-    /// remote, so the kernel stays up.
+    /// Once needed, `Git`, which does the work, until it's done.
+    fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
+        if self.demanded.get() && !self.done() && !Checkout::failed(self) {
+            each(self.git);
+        }
+    }
+    /// Marks it needed, so git works on it from now on.
     fn advance(&self) -> Step {
-        if !self.demanded.replace(true) {
-            Step::Moved
-        } else if self.failed() {
+        if self.demanded.replace(true) {
             Step::Waits
         } else {
-            Step::WaitsOutside
+            Step::Moved
         }
     }
 }
@@ -372,7 +376,6 @@ impl Git {
             checkouts: RefCell::default(),
             running: RefCell::new(None),
         }));
-        graph::goal(git); // the scheduler runs git
         git
     }
 
@@ -390,6 +393,7 @@ impl Git {
     pub fn checkout(&'static self, url: &'static str, rev: impl Into<Rev>) -> &'static Checkout {
         let rev = rev.into();
         let c: &'static Checkout = Box::leak(Box::new(Checkout {
+            git: self,
             url,
             rev,
             commit: RefCell::new(None),
@@ -555,8 +559,9 @@ impl Git {
     }
 }
 
-/// git's work is a goal of the kernel's graph, ready while no checkout
-/// waits for it. The scheduler runs git, one command at a time.
+/// git's work, an input of each needed checkout until it's done: ready
+/// while no checkout waits for it. The scheduler runs git, one command at
+/// a time.
 impl Node for Git {
     fn ready(&self) -> bool {
         self.running.borrow().is_none() && self.next().is_none()
@@ -576,7 +581,8 @@ impl Node for Git {
     }
 
     /// Takes the clone's result once it has one. Otherwise the first
-    /// checkout that isn't done takes its next step.
+    /// checkout that isn't done takes its next step; one that can't waits
+    /// on the store paths, DNS or the remote, so the kernel stays up.
     fn advance(&self) -> Step {
         let outcome = self.running.borrow().as_ref().map(|(_, run)| run.outcome());
         match outcome {
@@ -588,10 +594,10 @@ impl Node for Git {
             }
             None => {}
         }
-        if self.next().is_some_and(|c| self.step(c)) {
-            Step::Moved
-        } else {
-            Step::Waits
+        match self.next() {
+            Some(c) if self.step(c) => Step::Moved,
+            Some(_) => Step::WaitsOutside,
+            None => Step::Waits,
         }
     }
 }

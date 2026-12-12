@@ -111,9 +111,11 @@ pub(crate) fn graph() -> &'static Evaluator {
 }
 
 /// Makes `node` a goal for good: it's kept ready whatever the waits need.
-/// For library nodes that must stay ready on their own: the downloads
-/// and git, which serve whoever asks. Harnesses name what they need with
-/// [`wait`](crate::wait) (returned by setup, `k.serve`).
+/// For a node that serves what isn't a node, which no wait can reach: the
+/// downloads, asked for files by the mirror (a subsystem) and through
+/// `Downloads::file`. A service nodes use is their input instead, while
+/// they need it (git, of each checkout). Harnesses name what they need
+/// with [`wait`](crate::wait) (returned by setup, `k.serve`).
 pub fn goal(node: &'static dyn Node) {
     graph().goal(node);
 }

@@ -114,8 +114,8 @@ extern "C" fn __purebin_kmain() -> ! {
     {
         crate::exit(code);
     }
-    // The harness's goals begin: its processes start, and its graphs' nodes
-    // become goals, whose evaluator starts what they need.
+    // The harness's goals begin: its processes start, and its waits make
+    // their nodes goals, which the evaluator steps toward in the idle loop.
     goals::begin();
     start_cores();
     cores::unlock();
