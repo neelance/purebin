@@ -33,6 +33,13 @@
 //! path: [`Tree::named`]) is compared by identity while the run decides,
 //! so it's fetched only if the run must execute.
 //!
+//! **Holding a result.** A run keeps its result while it's held
+//! ([`Hold`]): by the harness, which holds every run it asks for for good,
+//! by a map that merges it, or by a held run that reads it, so a chain is
+//! held as a whole. With its last hold gone (a map's evaluation no longer
+//! needs it), it lets go of its result and of its inputs; asked for again,
+//! it decides again.
+//!
 //! A run's result (its exit status and output tree) is what the action
 //! cache keeps, so the harness makes it deterministic: the same inputs
 //! give the same result. Programs see the real time and randomness
@@ -57,16 +64,16 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, OnceCell, RefCell};
-use core::{fmt, ptr, str};
+use core::{fmt, mem, ptr, str};
 
 pub use engine::{Answer, Engine, RunKey, Set, use_engine};
 use execution::{Execution, State as ExecutionState, TERMINAL_KEPT};
 use purebin_graph::{ExitCode, Node, Step};
 use purebin_machine::{clock, hash};
 use purebin_posix::fs;
-use purebin_posix::fs::{FileSystem, Mounted, Reads, Subtree, Tree, Var};
-pub use tool::Tool;
+use purebin_posix::fs::{FileSystem, Held, Hold, Mounted, Reads, Subtree, Tree, Var};
 use tool::Worker;
+pub use tool::{Tool, mapping};
 pub use wait::wait;
 pub use world::{World, world};
 
@@ -187,9 +194,15 @@ pub struct Run {
     /// Its readiness, cached for one graph pass: (pass, ready, and
     /// whether it failed once asked).
     pub(crate) ready_in: Cell<Option<(u64, bool, Option<bool>)>>,
-    /// How many maps' evaluations use it. With none, it drops its result
-    /// and asks the engine again when asked for again.
-    users: Cell<u32>,
+    /// How many holds it has ([`Hold`]): its consumers', a map's that
+    /// merges it, the harness's. With none, it drops its result and asks
+    /// the engine again when asked for again.
+    holds: Cell<u32>,
+    /// While held: the holds on its inputs, so they keep their results.
+    inputs_held: RefCell<Vec<Hold>>,
+    /// True once the harness asked for it (outside a mapping): it holds
+    /// it for good.
+    pinned: Cell<bool>,
     /// Itself as `&'static`, which `&self` methods hand to workers and
     /// nodes.
     me: OnceCell<&'static Run>,
@@ -289,6 +302,10 @@ impl Run {
         }
         *self.state.borrow_mut() = State::Ended(status, out);
         self.ready_in.set(None);
+        if self.holds.get() == 0 {
+            // Released while it executed: stored, but nothing keeps it.
+            self.drop_result();
+        }
     }
 
     /// What its result read: one exported set per input.
@@ -460,12 +477,6 @@ impl Run {
         self.tool.last.get()
     }
 
-    /// An evaluation uses it.
-    #[doc(hidden)]
-    pub fn used(&self) {
-        self.users.set(self.users.get() + 1);
-    }
-
     /// A file of its output can't be had (the engine's copy is gone): it
     /// drops its result and decides again; consumers wait meanwhile.
     /// Always true: it will make its output again.
@@ -484,12 +495,17 @@ impl Run {
         true
     }
 
-    /// An evaluation no longer uses it. With no user left it drops its
-    /// result; an execution in flight still ends and is stored.
-    #[doc(hidden)]
-    pub fn unused(&self) {
-        self.users.set(self.users.get() - 1);
-        if self.users.get() == 0 && matches!(*self.state.borrow(), State::Ended(..)) {
+    /// The harness asked for it: it holds it for good.
+    pub(crate) fn pin(&'static self) {
+        if !self.pinned.replace(true) {
+            mem::forget(Hold::new(self));
+        }
+    }
+
+    /// Lets go of its result, if it has one: asked for again, it asks the
+    /// engine again.
+    fn drop_result(&self) {
+        if matches!(*self.state.borrow(), State::Ended(..)) {
             *self.state.borrow_mut() = State::Asking;
             *self.seen.borrow_mut() = None;
             self.ready_in.set(None);
@@ -920,6 +936,35 @@ impl Var for RunOutput {
     /// The engine keeps it ([`Engine::keep`]).
     fn used(&self) {
         engine::engine().keep(&self.0.good.borrow());
+    }
+    /// The run, which keeps its result while its consumers hold it.
+    fn hold(&self, holds: &mut Vec<Hold>) {
+        holds.push(Hold::new(self.0));
+    }
+}
+
+/// Holding a run holds its inputs: a chain is kept as a whole. Its last
+/// hold gone, it lets go of its result (an execution in flight still ends
+/// and is stored, then let go of) and of its inputs.
+impl Held for Run {
+    fn take(&self) {
+        self.holds.set(self.holds.get() + 1);
+        if self.holds.get() == 1 {
+            let mut held = Vec::new();
+            for i in &self.inputs {
+                i.var().hold(&mut held);
+            }
+            *self.inputs_held.borrow_mut() = held;
+        }
+    }
+    fn release(&self) {
+        self.holds.set(self.holds.get() - 1);
+        if self.holds.get() == 0 {
+            self.drop_result();
+            // Dropped once not borrowed: releasing them may release more.
+            let held = mem::take(&mut *self.inputs_held.borrow_mut());
+            drop(held);
+        }
     }
 }
 

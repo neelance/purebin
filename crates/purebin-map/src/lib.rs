@@ -38,7 +38,13 @@
 //! read by a merged run isn't needed, so it doesn't run. What a run reads
 //! and writes is seen from the run. The mapping is called again whenever
 //! the map's input changes. A run asked for again (the same tool,
-//! arguments and inputs) is the same one, so its result stays.
+//! arguments and inputs) is the same one, so its result stays: the map
+//! holds the runs it merges ([`Hold`]), and each holds the runs it reads,
+//! and the last evaluation's holds stay while the mapping runs. Then they
+//! go, and a run neither merged nor read by a merged run any more lets go
+//! of its result (asked for again later, it decides again: a cache hit,
+//! or an execution with the plain engine). The runs the harness asks for
+//! itself, outside a mapping, keep theirs for good.
 //!
 //! **A run** ([`Run`]) is decided by the engine the harness picked
 //! whenever its inputs change, as any run is. With the action cache
@@ -80,13 +86,15 @@ use core::cell::{Cell, OnceCell, RefCell};
 use core::{fmt, mem, ptr};
 
 use purebin_graph::{ExitCode, List, Node, Step};
-use purebin_posix::fs::{Tree, Var};
+use purebin_posix::fs::{Hold, Tree, Var};
 use purebin_run::Run;
 
 /// The runs a mapping merges ([`Map::new`]), in order: each made with
 /// `tool.run`, which gives the same run for the same arguments and inputs.
+/// It holds them ([`Hold`]), and through them what they read.
 pub struct Graph {
     merged: Vec<&'static Run>,
+    holds: Vec<Hold>,
 }
 
 impl Graph {
@@ -95,6 +103,7 @@ impl Graph {
     pub fn merge(&mut self, run: &'static Run) {
         if !self.merged.iter().any(|r| ptr::eq(*r, run)) {
             self.merged.push(run);
+            self.holds.push(Hold::new(run));
         }
     }
 }
@@ -115,6 +124,8 @@ pub struct Map {
     /// The evaluation's merged runs. The scheduler advances the first that
     /// can go, in order.
     merged: RefCell<Vec<&'static Run>>,
+    /// The holds on them, which keep them and what they read.
+    holds: RefCell<Vec<Hold>>,
     /// The output tree, or why there's none.
     result: RefCell<Option<Result<Tree, String>>>,
     made_from: RefCell<Vec<Made>>,
@@ -152,6 +163,7 @@ impl Map {
             mapping: Box::new(mapping),
             seen: Cell::new(None),
             merged: RefCell::default(),
+            holds: RefCell::default(),
             result: RefCell::new(None),
             made_from: RefCell::default(),
             publishes: Cell::new(0),
@@ -227,25 +239,20 @@ impl Map {
     }
 
     /// A new evaluation for the input as it is now, with the runs the
-    /// mapping merges. One merged again is the same run and keeps its
-    /// result; a merged run no evaluation merges lets go of its output.
+    /// mapping merges. The last evaluation's holds stay while the mapping
+    /// runs, so a run it asks for again is the same one with its result.
+    /// Then they go: a run neither merged nor read by a merged run any
+    /// more lets go of its result.
     fn evaluate(&self) {
         self.seen.set(Some(self.input.tree().hash()));
-        let mut g = Graph { merged: Vec::new() };
-        (self.mapping)(&self.input.tree(), &mut g);
-        let old = mem::replace(&mut *self.merged.borrow_mut(), g.merged);
-        let merged = self.merged();
-        let has = |runs: &[&'static Run], run: &Run| runs.iter().any(|r| ptr::eq(*r, run));
-        for run in &merged {
-            if !has(&old, run) {
-                run.used();
-            }
-        }
-        for run in &old {
-            if !has(&merged, run) {
-                run.unused();
-            }
-        }
+        let mut g = Graph {
+            merged: Vec::new(),
+            holds: Vec::new(),
+        };
+        purebin_run::mapping(|| (self.mapping)(&self.input.tree(), &mut g));
+        *self.merged.borrow_mut() = g.merged;
+        let old = mem::replace(&mut *self.holds.borrow_mut(), g.holds);
+        drop(old);
         *self.result.borrow_mut() = None;
     }
 

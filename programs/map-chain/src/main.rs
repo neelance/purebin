@@ -33,6 +33,8 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
         .file("/b.def", b"struct beta\nfail\n")
         .file("/a.def", b"struct alpha\nfield four\n");
     let v5 = v4.file("/b.def", b"struct beta\nfield two\nfield three\n");
+    let v6 = v5.remove("/b.def");
+    let v7 = v5.clone();
     let input = Source::new();
     input.set(v0);
     let edits = [
@@ -49,6 +51,14 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
         (
             "put back b.def (gen from the cache; size's result stands)",
             v5,
+        ),
+        (
+            "remove b.def (its chain isn't merged: both runs let go of their results)",
+            v6,
+        ),
+        (
+            "put back b.def unchanged (both decide again: cache hits)",
+            v7,
         ),
     ];
     let net = Net::new();
@@ -91,9 +101,11 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
         loop {
             let status = purebin_run::wait(step).await;
             println!(
-                "   [gen ran {}x, size ran {}x, published {}x, exit {status}]",
+                "   [gen ran {}x, {} hits; size ran {}x, {} hits; published {}x, exit {status}]",
                 generate.runs(),
+                generate.hits(),
                 size.runs(),
+                size.hits(),
                 step.publishes()
             );
             let out = step.reader().tree();

@@ -53,6 +53,47 @@ pub trait Var: Node {
     /// for a run's output, the engine stores it if it hasn't. Does nothing
     /// by default.
     fn used(&self) {}
+
+    /// Adds to `holds` a [`Hold`] on what makes its tree, so that it keeps
+    /// its result while something reads this variable: a run's output
+    /// holds the run, and a variable made of others holds theirs. Nothing
+    /// by default: a source, a constant or a host directory keeps its tree
+    /// anyway.
+    fn hold(&self, _holds: &mut Vec<Hold>) {}
+}
+
+/// Something that keeps its result while it's held ([`Hold`]): a run.
+pub trait Held {
+    /// One more hold.
+    fn take(&self);
+    /// One hold less; with none left, it lets go of its result.
+    fn release(&self);
+}
+
+/// A hold on what makes a tree, counted as an `Rc` is: cloned, it's one
+/// more; dropped, one less. A run whose last hold goes lets go of its
+/// result and releases its inputs' holds; asked for again, it decides
+/// again. A run's consumers hold it ([`Var::hold`]), a map holds the runs
+/// it merges, and the harness holds the runs it makes.
+pub struct Hold(&'static dyn Held);
+
+impl Hold {
+    pub fn new(held: &'static dyn Held) -> Hold {
+        held.take();
+        Hold(held)
+    }
+}
+
+impl Clone for Hold {
+    fn clone(&self) -> Hold {
+        Hold::new(self.0)
+    }
+}
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        self.0.release();
+    }
 }
 
 /// A tree shown as a file system, made once per tree held. Replaced by
@@ -327,6 +368,9 @@ impl Var for LastReady {
     fn used(&self) {
         self.input.used()
     }
+    fn hold(&self, holds: &mut Vec<Hold>) {
+        self.input.hold(holds);
+    }
 }
 
 /// The tree at a path of what a variable holds, as a variable of its own
@@ -410,6 +454,9 @@ impl Var for Subtree {
     fn as_one(&self) -> bool {
         self.var.as_one()
     }
+    fn hold(&self, holds: &mut Vec<Hold>) {
+        self.var.hold(holds);
+    }
 }
 
 pub struct AsOne(&'static dyn Var);
@@ -447,6 +494,9 @@ impl Var for AsOne {
     }
     fn as_one(&self) -> bool {
         true
+    }
+    fn hold(&self, holds: &mut Vec<Hold>) {
+        self.0.hold(holds);
     }
 }
 
@@ -507,6 +557,11 @@ impl Var for Overlaid {
     fn used(&self) {
         for l in &self.layers {
             l.used();
+        }
+    }
+    fn hold(&self, holds: &mut Vec<Hold>) {
+        for l in &self.layers {
+            l.hold(holds);
         }
     }
 }

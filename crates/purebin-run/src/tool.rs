@@ -38,6 +38,29 @@ fn executing(p: &Process) -> Option<&'static Worker> {
     EXECUTING.0.borrow().get(p.index()).copied().flatten()
 }
 
+/// True while a map's mapping runs ([`mapping`]).
+struct Mapping(Cell<bool>);
+
+// SAFETY: the kernel lock: the kernel never runs concurrently with itself.
+unsafe impl Sync for Mapping {}
+
+static MAPPING: Mapping = Mapping(Cell::new(false));
+
+fn in_mapping() -> bool {
+    MAPPING.0.get()
+}
+
+/// Runs a map's `mapping`: the runs it asks for are the map's to hold
+/// (it holds those it merges), not the harness's, which holds every run
+/// it asks for itself for good ([`Tool::run`]).
+#[doc(hidden)]
+pub fn mapping<R>(mapping: impl FnOnce() -> R) -> R {
+    let outer = MAPPING.0.replace(true);
+    let r = mapping();
+    MAPPING.0.set(outer);
+    r
+}
+
 fn set_executing(p: &Process, worker: Option<&'static Worker>) {
     let mut all = EXECUTING.0.borrow_mut();
     let i = p.index();
@@ -543,7 +566,10 @@ impl Tool {
     }
 
     /// Its run with arguments `args` on `inputs` (one per mount point),
-    /// made on the first ask and the same one after. `argv[0]` is the
+    /// made on the first ask and the same one after. Asked for by the
+    /// harness, it keeps its result for good; asked for by a map's mapping
+    /// ([`mapping`]), only while something holds it
+    /// ([`Hold`](purebin_posix::fs::Hold)). `argv[0]` is the
     /// binary's file name, as a shell gives it: run a multi-call binary
     /// through a link with the name it needs. Mount the run, or give it to
     /// another run, to use its output; as an exit code it's its status.
@@ -560,7 +586,11 @@ impl Tool {
             .map(String::from)
             .collect();
         let id = (argv, inputs.iter().map(|i| i.id()).collect::<Vec<_>>());
-        if let Some(run) = self.runs.borrow().get(&id) {
+        let found = self.runs.borrow().get(&id).copied();
+        if let Some(run) = found {
+            if !in_mapping() {
+                run.pin();
+            }
             return run;
         }
         let key = RunKey {
@@ -576,7 +606,9 @@ impl Tool {
             state: RefCell::new(State::Asking),
             seen: RefCell::new(None),
             ready_in: Cell::new(None),
-            users: Cell::new(0),
+            holds: Cell::new(0),
+            inputs_held: RefCell::default(),
+            pinned: Cell::new(false),
             me: OnceCell::new(),
             output: OnceCell::new(),
             binary: OnceCell::new(),
@@ -596,6 +628,9 @@ impl Tool {
         }));
         let _ = run.me.set(run);
         self.runs.borrow_mut().insert(id, run);
+        if !in_mapping() {
+            run.pin();
+        }
         run
     }
 

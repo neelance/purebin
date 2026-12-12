@@ -62,10 +62,10 @@ use core::{fmt, mem, str};
 pub use dev::Dev;
 pub use generated::Generated;
 use overlay::{Resolved, Under, Written};
+use purebin_machine::line::Line;
 use purebin_machine::process::Label;
 use purebin_machine::subsystem::Subsystem;
 use purebin_machine::thread::OnWake;
-use purebin_machine::line::Line;
 use purebin_machine::{Process, console, nr, subsystem};
 #[doc(hidden)]
 pub use ram::Ram;
@@ -73,8 +73,8 @@ pub use reads::{ReadSet, Reads};
 pub use source::Source;
 pub use tree::{Fetch, Item, Listed, Listing, Load, Tree, TreeBuilder, TreeFs};
 pub use var::{
-    AsOne, LastReady, Overlaid, Subtree, Var, at, cache_as_one, keep_parts_with, last_ready,
-    overlay,
+    AsOne, Held, Hold, LastReady, Overlaid, Subtree, Var, at, cache_as_one, keep_parts_with,
+    last_ready, overlay,
 };
 
 use crate::{fd, process, thread};

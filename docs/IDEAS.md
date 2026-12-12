@@ -160,32 +160,6 @@ Reference paths are relative to the upstream repositories:
 - **Durability** (Salsa's): skip verifying groups of inputs that rarely
   change (the store, embedded files) when only others moved.
 
-## Maps
-
-- **Dropping results of what nothing needs, at the graph level**, not in
-  maps: the evaluator already walks what its goals need before each
-  step; a node that leaves that list gets a new `Node` hook (say
-  `unneeded()`, empty by default), where a run lets go of its result
-  (what `Run::unused` does at zero users). A map counts only the runs it
-  merges as users, so a chain's first runs (map-chain's `generate`,
-  afilio's) keep their results after an evaluation stops reading them,
-  until this drops them. The goals are what the
-  pending waits wait for (`purebin_run::wait`), so a result is dropped
-  once no goal needs it (a map re-evaluated after an edit no longer
-  reading a deleted file's run), and also once the wait for a step's run
-  answered: a harness reads such a run's output right after its wait,
-  before the next step drops it. Disposing of a whole graph would be an
-  explicit action of its own, not needed yet.
-- Two things to settle first. A map re-evaluating lists only its input
-  until it has, so every run would leave the list for those steps and
-  drop its result: count only nodes that left between two steps that
-  moved nothing. And any run whose wait answered drops its result at the
-  next such step, so a harness that awaits something else and then
-  mounts that run again decides it again (the plain engine executes it).
-- Size: about +80 −60 (purebin-graph's hook, the quiet-step rule and a
-  host test, `Run` dropping its result there instead of counting users,
-  docs).
-
 ## Action cache
 
 - **Skipping unchanged directories when checking reads**: remembering the
