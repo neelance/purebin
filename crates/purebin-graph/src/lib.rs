@@ -416,6 +416,48 @@ pub fn in_pass<R>(changes: u64, f: impl FnOnce() -> R) -> R {
     f()
 }
 
+/// An answer a node keeps for the pass under way ([`pass`]): within a
+/// pass a node's answers hold, so a node whose answer is costly (it asks
+/// its inputs, which other nodes share) or depends on more than its
+/// inputs' readiness (the clock) asks once per pass. Outside a pass it
+/// keeps nothing.
+pub struct InPass<T>(RefCell<Option<(u64, T)>>);
+
+impl<T> Default for InPass<T> {
+    fn default() -> InPass<T> {
+        InPass::new()
+    }
+}
+
+impl<T> InPass<T> {
+    pub const fn new() -> InPass<T> {
+        InPass(RefCell::new(None))
+    }
+    /// Forgets the kept answer: the node changed within the pass (as its
+    /// own advance).
+    pub fn forget(&self) {
+        *self.0.borrow_mut() = None;
+    }
+}
+
+impl<T: Clone> InPass<T> {
+    /// The answer kept in this pass, or `f`'s, kept for the rest of it.
+    pub fn get(&self, f: impl FnOnce() -> T) -> T {
+        let pass = pass();
+        if let Some(p) = pass
+            && let Some((q, v)) = &*self.0.borrow()
+            && *q == p
+        {
+            return v.clone();
+        }
+        let v = f();
+        if let Some(p) = pass {
+            *self.0.borrow_mut() = Some((p, v.clone()));
+        }
+        v
+    }
+}
+
 /// The passes' state. The kernel's evaluator runs under its lock, so the
 /// kernel has one; host tests run on several threads at once, so each
 /// thread has its own there ([`passes`]).

@@ -705,3 +705,22 @@ fn a_goal_made_twice_stays_one_until_dropped_twice() {
     e.step();
     assert_eq!(*l.borrow(), ["a"]);
 }
+
+#[test]
+fn an_answer_is_kept_for_the_pass_only() {
+    let kept: InPass<u32> = InPass::new();
+    let asked = Cell::new(0);
+    let ask = || {
+        asked.set(asked.get() + 1);
+        asked.get()
+    };
+    // Outside a pass: asked each time.
+    assert_eq!((kept.get(ask), kept.get(ask)), (1, 2));
+    in_pass(0, || {
+        assert_eq!((kept.get(ask), kept.get(ask)), (3, 3));
+        kept.forget();
+        assert_eq!(kept.get(ask), 4);
+    });
+    // Another pass: asked again.
+    in_pass(1, || assert_eq!(kept.get(ask), 5));
+}

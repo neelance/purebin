@@ -108,7 +108,7 @@ pub struct Map {
     reader: OnceCell<&'static Reader>,
     /// Whether it was ready in a graph pass ([`purebin_graph::pass`]):
     /// asking looks at every layer.
-    ready_in: Cell<Option<(u64, bool)>>,
+    ready_in: purebin_graph::InPass<bool>,
 }
 
 /// A variable the mapping returned, with the holds that keep what makes
@@ -143,7 +143,7 @@ impl Map {
             result: RefCell::new(None),
             made_from: RefCell::default(),
             publishes: Cell::new(0),
-            ready_in: Cell::new(None),
+            ready_in: purebin_graph::InPass::new(),
             reader: OnceCell::new(),
         }));
         let _ = map.reader.set(Box::leak(Box::new(Reader(map))));
@@ -279,23 +279,15 @@ impl Node for Map {
     /// tree.
     /// Kept for the graph pass under way, as a run's is.
     fn ready(&self) -> bool {
-        let pass = purebin_graph::pass();
-        if let (Some(p), Some((q, ready))) = (pass, self.ready_in.get())
-            && p == q
-        {
-            return ready;
-        }
-        let ready = self.evaluated()
-            && match &*self.result.borrow() {
-                Some(Ok(_)) => self.layers().iter().all(|l| l.ready()),
-                Some(Err(_)) => true,
-                None => false,
-            }
-            && self.outcomes().as_ref() == Some(&*self.made_from.borrow());
-        if let Some(p) = pass {
-            self.ready_in.set(Some((p, ready)));
-        }
-        ready
+        self.ready_in.get(|| {
+            self.evaluated()
+                && match &*self.result.borrow() {
+                    Some(Ok(_)) => self.layers().iter().all(|l| l.ready()),
+                    Some(Err(_)) => true,
+                    None => false,
+                }
+                && self.outcomes().as_ref() == Some(&*self.made_from.borrow())
+        })
     }
 
     /// Its input and, once the evaluation is for it, its layers (and

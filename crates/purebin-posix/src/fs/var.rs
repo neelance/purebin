@@ -270,45 +270,14 @@ impl Tree {
 }
 
 /// A derived variable's answers, kept for the graph pass under way
-/// ([`purebin_graph::pass`]) as a run keeps its readiness: within a pass
-/// only an advance changes a tree, and an advance begins a new pass. A
-/// map's runs share their inputs, and each asks them in every pass: they
-/// then work their way down to the variables they derive from once per
-/// pass, not once per run (1,600 runs: 1.6 ms a pass).
+/// ([`purebin_graph::InPass`]). A map's runs share their inputs, and each
+/// asks them in every pass: they then work their way down to the
+/// variables they derive from once per pass, not once per run (1,600
+/// runs: 1.6 ms a pass).
 #[derive(Default)]
 struct InPass {
-    ready: Cell<Option<(u64, bool)>>,
-    tree: RefCell<Option<(u64, Tree)>>,
-}
-
-impl InPass {
-    fn ready(&self, f: impl FnOnce() -> bool) -> bool {
-        let pass = purebin_graph::pass();
-        if let (Some(p), Some((q, ready))) = (pass, self.ready.get())
-            && p == q
-        {
-            return ready;
-        }
-        let ready = f();
-        if let Some(p) = pass {
-            self.ready.set(Some((p, ready)));
-        }
-        ready
-    }
-
-    fn tree(&self, f: impl FnOnce() -> Tree) -> Tree {
-        let pass = purebin_graph::pass();
-        if let (Some(p), Some((q, tree))) = (pass, &*self.tree.borrow())
-            && p == *q
-        {
-            return tree.clone();
-        }
-        let tree = f();
-        if let Some(p) = pass {
-            *self.tree.borrow_mut() = Some((p, tree.clone()));
-        }
-        tree
-    }
+    ready: purebin_graph::InPass<bool>,
+    tree: purebin_graph::InPass<Tree>,
 }
 
 /// A variable that keeps the last value its input had while ready
@@ -345,7 +314,7 @@ impl LastReady {
 
 impl Node for LastReady {
     fn ready(&self) -> bool {
-        self.in_pass.ready(|| {
+        self.in_pass.ready.get(|| {
             self.refresh();
             self.last.borrow().is_some()
         })
@@ -357,7 +326,7 @@ impl Node for LastReady {
 
 impl Var for LastReady {
     fn tree(&self) -> Tree {
-        self.in_pass.tree(|| {
+        self.in_pass.tree.get(|| {
             self.refresh();
             self.last.borrow().clone().unwrap_or_else(Tree::empty)
         })
@@ -417,7 +386,7 @@ pub fn at(var: &'static dyn Var, path: &'static str) -> &'static Subtree {
 
 impl Node for Subtree {
     fn ready(&self) -> bool {
-        self.in_pass.ready(|| self.var.ready())
+        self.in_pass.ready.get(|| self.var.ready())
     }
     fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
         each(self.var);
@@ -426,7 +395,7 @@ impl Node for Subtree {
 
 impl Var for Subtree {
     fn tree(&self) -> Tree {
-        self.in_pass.tree(|| {
+        self.in_pass.tree.get(|| {
             let base = self.var.tree();
             if let Some((b, out)) = &*self.last.borrow()
                 && b.is(&base)
@@ -523,7 +492,9 @@ pub fn overlay(layers: &[&'static dyn Var]) -> &'static Overlaid {
 
 impl Node for Overlaid {
     fn ready(&self) -> bool {
-        self.in_pass.ready(|| self.layers.iter().all(|l| l.ready()))
+        self.in_pass
+            .ready
+            .get(|| self.layers.iter().all(|l| l.ready()))
     }
     fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
         for &l in &self.layers {
@@ -534,7 +505,7 @@ impl Node for Overlaid {
 
 impl Var for Overlaid {
     fn tree(&self) -> Tree {
-        self.in_pass.tree(|| {
+        self.in_pass.tree.get(|| {
             let trees: Vec<Tree> = self.layers.iter().map(|l| l.tree()).collect();
             if let Some((last, out)) = &*self.last.borrow()
                 && last.iter().zip(&trees).all(|(a, b)| a.same_node(b, ""))

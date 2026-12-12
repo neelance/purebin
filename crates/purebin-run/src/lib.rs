@@ -194,9 +194,9 @@ pub struct Run {
     state: RefCell<State>,
     /// The inputs' hashes its state is for.
     seen: RefCell<Option<Vec<[u8; 32]>>>,
-    /// Its readiness, cached for one graph pass: (pass, ready, and
-    /// whether it failed once asked).
-    pub(crate) ready_in: Cell<Option<(u64, bool, Option<bool>)>>,
+    /// Its readiness and whether it failed, kept for the graph pass.
+    ready_in: purebin_graph::InPass<bool>,
+    failed_in: purebin_graph::InPass<bool>,
     /// How many holds it has ([`Hold`]): its consumers', a map's whose
     /// layer it is, the harness's. With none, it drops its result and asks
     /// the engine again when asked for again.
@@ -286,7 +286,7 @@ impl Run {
         if matches!(*self.state.borrow(), State::Running(w) if ptr::eq(w, worker)) {
             *self.state.borrow_mut() = State::Asking;
             *self.seen.borrow_mut() = None;
-            self.ready_in.set(None);
+            self.forget_pass();
         }
     }
 
@@ -304,11 +304,17 @@ impl Run {
             self.goods.set(self.goods.get() + 1);
         }
         *self.state.borrow_mut() = State::Ended(status, out);
-        self.ready_in.set(None);
+        self.forget_pass();
         if self.holds.get() == 0 {
             // Released while it executed: stored, but nothing keeps it.
             self.drop_result();
         }
+    }
+
+    /// Forgets what it kept for the pass: it changed within it.
+    pub(crate) fn forget_pass(&self) {
+        self.ready_in.forget();
+        self.failed_in.forget();
     }
 
     /// What its result read: one exported set per input.
@@ -493,7 +499,7 @@ impl Run {
             );
             *self.state.borrow_mut() = State::Asking;
             *self.seen.borrow_mut() = None;
-            self.ready_in.set(None);
+            self.forget_pass();
         }
         true
     }
@@ -511,7 +517,7 @@ impl Run {
         if matches!(*self.state.borrow(), State::Ended(..)) {
             *self.state.borrow_mut() = State::Asking;
             *self.seen.borrow_mut() = None;
-            self.ready_in.set(None);
+            self.forget_pass();
             *self.good.borrow_mut() = Tree::empty();
         }
     }
@@ -585,12 +591,12 @@ impl Run {
                         .contents
                         .get_or_init(|| Box::leak(Box::new(Contents(me)))),
                 );
-                self.ready_in.set(None);
+                self.forget_pass();
                 return;
             }
             Err(None) => {
                 *self.state.borrow_mut() = State::Asking;
-                self.ready_in.set(None);
+                self.forget_pass();
                 return;
             }
             Ok(()) => {}
@@ -681,7 +687,7 @@ impl Run {
             }
         };
         *self.state.borrow_mut() = state;
-        self.ready_in.set(None);
+        self.forget_pass();
     }
 }
 
@@ -689,20 +695,12 @@ impl Node for Run {
     /// Cached for the graph pass under way ([`purebin_graph::pass`]):
     /// asking recurses into inputs that other runs share.
     fn ready(&self) -> bool {
-        let pass = purebin_graph::pass();
-        if let (Some(p), Some((q, ready, _))) = (pass, self.ready_in.get())
-            && p == q
-        {
-            return ready;
-        }
-        let ready = matches!(*self.state.borrow(), State::Ended(..))
-            && self.saw_inputs_as_they_are()
-            && !self.retry_due()
-            && self.inputs_ready();
-        if let Some(p) = pass {
-            self.ready_in.set(Some((p, ready, None)));
-        }
-        ready
+        self.ready_in.get(|| {
+            matches!(*self.state.borrow(), State::Ended(..))
+                && self.saw_inputs_as_they_are()
+                && !self.retry_due()
+                && self.inputs_ready()
+        })
     }
 
     /// True while an input failed, named ones too: it neither executes
@@ -713,18 +711,8 @@ impl Node for Run {
         if self.ready() {
             return false;
         }
-        if let Some((p, _, Some(failed))) = self.ready_in.get()
-            && Some(p) == purebin_graph::pass()
-        {
-            return failed;
-        }
-        let failed = self.inputs.iter().any(|In(v)| v.failed());
-        if let Some((p, ready, _)) = self.ready_in.get()
-            && Some(p) == purebin_graph::pass()
-        {
-            self.ready_in.set(Some((p, ready, Some(failed))));
-        }
-        failed
+        self.failed_in
+            .get(|| self.inputs.iter().any(|In(v)| v.failed()))
     }
 
     /// Named inputs are listed only once it must execute (`Fetching`,
@@ -782,7 +770,7 @@ impl Node for Run {
             self.cancels.set(self.cancels.get() + 1);
             w.cancel(&self.key);
             *self.seen.borrow_mut() = now;
-            self.ready_in.set(None);
+            self.forget_pass();
             self.again.set(true);
             self.ask();
             return Step::Moved;
@@ -794,7 +782,7 @@ impl Node for Run {
                 && self.still_holds();
             let again = self.seen.borrow().is_some();
             *self.seen.borrow_mut() = now;
-            self.ready_in.set(None);
+            self.forget_pass();
             if stands {
                 return Step::MovedOn;
             }
