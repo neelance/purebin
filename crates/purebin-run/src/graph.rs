@@ -1,7 +1,8 @@
 //! The graph a kernel evaluates, glued to the machine (its types, `Node`,
 //! `Step`, `ExitCode`, are `purebin_graph`'s, named there): one evaluator
-//! per kernel, stepped by the futures that wait for its nodes
-//! ([`wait`](crate::wait)).
+//! per kernel, a [`Subsystem`] that takes a step whenever the kernel is
+//! idle, over the nodes the futures that wait for them make goals
+//! ([`wait`](crate::wait)) and what they need.
 //!
 //! ```ignore
 //! purebin_run::wait(tool.run(&[], &[src.into()]))  // returned by setup: a run's code
@@ -9,12 +10,15 @@
 //! async move { purebin_run::wait(a).await }        // the harness's steps
 //! ```
 //!
-//! The machine knows none of this: it polls the futures it was given
-//! while no thread can run, and a pending wait takes a step. The
-//! evaluator is a [`Subsystem`] only for the kernel's decision to go on:
-//! whether a node waits for the outside ([`Subsystem::keeps_alive`]: it
-//! said [`Step::WaitsOutside`]), and what failed when it can't
-//! ([`Subsystem::failed`]: the nodes behind a failure, exit code 105).
+//! The machine knows none of this: while no thread can run, it asks its
+//! subsystems to act ([`Subsystem::idle`]: the evaluator's step) and polls
+//! the futures it was given (a wait answers once a step moved nothing).
+//! The kernel's decision to go on asks the evaluator too: whether a node
+//! waits for the outside ([`Subsystem::keeps_alive`]: the last step that
+//! moved nothing found one that said [`Step::WaitsOutside`]), and what
+//! failed when it can't ([`Subsystem::failed`]: the nodes behind a
+//! failure, exit code 105). The step is the only one, taken whatever the
+//! goals are, so that answer is always about the goals there are.
 
 use alloc::boxed::Box;
 use core::cell::Cell;
@@ -24,17 +28,17 @@ use purebin_graph::{Evaluator, ExitCode, FirstFailure, Node, Step};
 use purebin_machine::{Subsystem, clock, cores, subsystem};
 
 /// The kernel's evaluator: the goals, and the scheduler's state between
-/// steps; and how many waits are pending, which step it.
-struct Graph(Evaluator, Cell<usize>);
+/// steps; and how many steps moved nothing, which a wait counts.
+struct Graph(Evaluator, Cell<u64>);
 
 /// One step of the scheduler over what the goals need: the first needed
 /// node that isn't ready while its inputs are and makes progress (a run
 /// executes or is answered from the cache, a fetch starts). True if it
 /// moved, or was cut short: a step over a big graph is cut after
 /// [`SLICE_NS`] and goes on at the next call ([`Evaluator::step_for`]), so
-/// the kernel polls its devices meanwhile. A pending [`wait`](crate::wait)
-/// takes it, each time the kernel polls it.
-pub(crate) fn step() -> bool {
+/// the kernel polls its devices meanwhile. The graph's
+/// [`Subsystem::idle`] takes it.
+fn step() -> bool {
     // From the first node asked: the walk before it isn't cut. The yield
     // to a waiting core counts from the last node that moved: a run
     // started takes about that long, and the step goes on to start the
@@ -55,12 +59,18 @@ pub(crate) fn step() -> bool {
 }
 
 impl Subsystem for Graph {
+    /// A step ([`step`]): it acted if it moved or was cut short.
+    fn idle(&self) -> bool {
+        let moved = step();
+        if !moved {
+            self.1.set(self.1.get() + 1);
+        }
+        moved
+    }
     /// A needed node waits for something outside (the last step that
     /// moved nothing): a download waiting for DNS, a store path fetched.
-    /// Only while a wait is pending: the waits step the evaluator, so
-    /// with none, that step's answer is about goals gone.
     fn keeps_alive(&self) -> bool {
-        self.1.get() > 0 && self.0.waits_outside()
+        self.0.waits_outside()
     }
     /// Why each node the goals need failed, where a failure starts
     /// ([`Node::why_failed`]).
@@ -112,17 +122,10 @@ pub(crate) fn graph() -> &'static Evaluator {
     &g.0
 }
 
-/// Makes `code` the goal of a pending [`wait`](crate::wait), or drops
-/// it as one (`pending` false): the waits pending step the evaluator.
-pub(crate) fn wait_goal(code: &'static dyn ExitCode, pending: bool) {
-    let g = GRAPH.0.get().expect("a wait makes the graph");
-    if pending {
-        g.0.goal(code);
-        g.1.set(g.1.get() + 1);
-    } else {
-        g.0.drop_goal(code);
-        g.1.set(g.1.get() - 1);
-    }
+/// How many steps moved nothing so far: a [`wait`](crate::wait) answers
+/// after one taken since it asked.
+pub(crate) fn still_steps() -> u64 {
+    GRAPH.0.get().map_or(0, |g| g.1.get())
 }
 
 /// Makes `node` a goal for good: it's kept ready whatever the waits need.

@@ -68,15 +68,14 @@ pub trait Subsystem {
     /// (`purebin_run::graph`) or unpacking a fetched store path. True if it
     /// did.
     ///
-    /// Subsystems are asked in registration order, and the first that acts
-    /// ends the round. Rounds follow one another until nothing acts, a
+    /// Every subsystem is asked in each round, in registration order. Rounds follow one another until nothing acts, a
     /// thread can run, a thread's deadline comes or 20 ms passed; only then
     /// are the devices polled, so what the rounds ask of the host goes
     /// together. So each call must be short: work that takes longer is cut
     /// into calls that say they acted, and goes on at the next ([`changes`]
     /// says what may have changed in between). The kernel's goals are
-    /// polled in each round too, after the subsystems (a graph's waits
-    /// step its evaluator, `purebin_run::wait`). While the
+    /// polled in each round too, after the subsystems (a graph's wait
+    /// answers once its evaluator's step moved nothing, `purebin_run::wait`). While the
     /// CPU stays idle, it's called again every
     /// [`IDLE_POLL_NS`](purebin_duty::IDLE_POLL_NS).
     fn idle(&self) -> bool {

@@ -75,7 +75,8 @@ impl<F: Future<Output = u32>> Goal for Polled<F> {
 }
 
 /// True if a goal polled since the last call woke itself: it made
-/// progress (a graph's step moved) and wants another poll soon.
+/// progress (a graph's wait made its node a goal) and wants another
+/// round soon.
 pub(crate) fn woken() -> bool {
     WOKEN.swap(false, Relaxed)
 }

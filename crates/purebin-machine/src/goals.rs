@@ -49,8 +49,8 @@ pub(crate) fn failures(each: &mut dyn FnMut(fmt::Arguments<'_>)) {
 
 /// While no thread can run, when the idle duty's pace says so
 /// (`purebin_duty::Pace`): asks the subsystems to act
-/// ([`Subsystem::idle`]) and polls the pending goals (a graph's wait takes
-/// a step). If nothing did anything and the exit code is known, it exits
+/// ([`Subsystem::idle`]: a graph's evaluator takes a step) and polls the
+/// pending goals. If nothing did anything and the exit code is known, it exits
 /// with it. True if something was done: a subsystem acted, or a goal woke
 /// itself ([`exit_code::woken`]).
 pub(crate) fn idle() -> bool {
@@ -58,7 +58,7 @@ pub(crate) fn idle() -> bool {
     for hook in unsafe { (*addr_of!(IDLE_HOOKS)).iter().flatten() } {
         hook();
     }
-    let acted = subsystems().any(|s| s.idle());
+    let acted = subsystems().fold(false, |acted, s| s.idle() | acted);
     for &g in get().goals.as_slice() {
         g.poll();
     }

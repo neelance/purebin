@@ -11,11 +11,12 @@
 //! ```
 //!
 //! The kernel polls the futures it was given, and a [`wait`] polled
-//! drives the evaluator: its node is a goal while the wait is pending,
-//! and each poll takes a step. The goals are exactly what the pending
-//! waits wait for: a node no step has waited for yet isn't needed, so it
-//! isn't evaluated before (a later step's run). A wait answers only after
-//! a step that moved nothing, taken on a later poll than the one that
+//! makes its node a goal of the evaluator while it's pending; the
+//! evaluator takes its steps whenever the kernel is idle
+//! ([`graph`](crate::graph)). The goals are what the pending waits wait
+//! for (and the library's few for good): a node no step has waited for
+//! yet isn't needed, so it isn't evaluated before (a later step's run). A
+//! wait answers only after a step that moved nothing, taken since it
 //! asked: a step that changes an input (`Source::set`) and waits again
 //! sees the code for the new version, never an answer from before.
 //!
@@ -38,37 +39,38 @@ use crate::graph;
 /// so does a wait.
 pub fn wait(code: &'static dyn ExitCode) -> Wait {
     graph::graph();
-    Wait { code, goal: false }
+    Wait { code, asked: None }
 }
 
 /// A node's exit code as a future ([`wait`]).
 pub struct Wait {
     code: &'static dyn ExitCode,
-    /// True while `code` is a goal: from the first poll until the code is
-    /// known.
-    goal: bool,
+    /// While `code` is a goal (from the first poll until the code is
+    /// known): how many steps had moved nothing when it became one
+    /// ([`graph::still_steps`]).
+    asked: Option<u64>,
 }
 
 impl Future for Wait {
     type Output = u32;
-    /// The first poll makes the node a goal; each later one takes a step,
-    /// and answers once a step moved nothing and the code is known. A
-    /// step that moved wakes the future: the kernel polls it again soon.
+    /// The first poll makes the node a goal, and wakes the future: the
+    /// kernel goes on to step. A later one answers once a step taken since
+    /// moved nothing and the code is known. The kernel polls its pending
+    /// goals at each round of its idle work, after the evaluator's step.
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<u32> {
-        if !self.goal {
-            graph::wait_goal(self.code, true);
-            self.goal = true;
+        let Some(asked) = self.asked else {
+            graph::graph().goal(self.code);
+            self.asked = Some(graph::still_steps());
             cx.waker().wake_by_ref();
             return Poll::Pending;
-        }
-        if graph::step() {
-            cx.waker().wake_by_ref();
+        };
+        if graph::still_steps() == asked {
             return Poll::Pending;
         }
         match graph::in_pass(|| status_of(self.code)) {
             Some(code) => {
-                graph::wait_goal(self.code, false);
-                self.goal = false;
+                graph::graph().drop_goal(self.code);
+                self.asked = None;
                 Poll::Ready(code)
             }
             None => Poll::Pending,
@@ -79,8 +81,8 @@ impl Future for Wait {
 /// A wait dropped while pending: what it waited for is no goal any more.
 impl Drop for Wait {
     fn drop(&mut self) {
-        if self.goal {
-            graph::wait_goal(self.code, false);
+        if self.asked.is_some() {
+            graph::graph().drop_goal(self.code);
         }
     }
 }

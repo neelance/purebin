@@ -450,8 +450,9 @@ consumer.
   `Subsystem::idle`, the decision in `thread::pick`), under the kernel
   lock.
 - While no thread can run, the subsystems act (`Subsystem::idle`) and
-  the kernel polls its goals, the futures setup returned and served: a
-  pending `purebin_run::wait` steps the graph's evaluator
+  the kernel polls its goals, the futures setup returned and served: the
+  graph's evaluator takes a step as a subsystem, and a pending
+  `purebin_run::wait` answers once one moved nothing
   (`purebin_run::graph`). `thread::pick` is
   the one place that decides to go on, exit, report a deadlock or stop
   behind a failure; the `thread` and `goals` module docs describe it.
