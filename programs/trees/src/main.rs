@@ -188,6 +188,20 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
         deep.at("/x").read("").as_deref() == Some(&b"odd\n"[..])
     );
     drop(deep);
+    // An overlay of variables is made again when a layer's tree is
+    // another, also one that only took a name.
+    let (lower, top) = (Source::new(), Source::new());
+    lower.set(t2.clone());
+    top.set(upper.clone());
+    let over = purebin_posix::fs::overlay(&[lower, top]);
+    let before = over.tree().identity();
+    lower.set(t2.clone().named("t2"));
+    println!(
+        "an overlay of variables, a layer named: a new identity {}, its layers' {}",
+        over.tree().identity() != before,
+        over.tree().identity()
+            == Tree::overlay(&[t2.clone().named("t2"), upper.clone()]).identity()
+    );
 
     // `user/show.rs`: prints files of /data, then /src/a.txt twice.
     let p = k.process(purebin_machine::include_aligned!("../bin/show"), &["show"]);

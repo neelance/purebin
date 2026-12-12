@@ -280,6 +280,29 @@ struct InPass {
     tree: purebin_graph::InPass<Tree>,
 }
 
+/// A tree made from other trees, kept while they are the same trees
+/// ([`Tree::is`]: the same root and name, not merely shared nodes), so
+/// the same value is returned and what was learned of it (its version,
+/// its identity) stays.
+#[derive(Default)]
+struct Derived(RefCell<Option<(Vec<Tree>, Tree)>>);
+
+impl Derived {
+    /// The tree `make` made of `inputs`, or the last one if the inputs
+    /// are the same trees as then.
+    fn get(&self, inputs: Vec<Tree>, make: impl FnOnce(&[Tree]) -> Tree) -> Tree {
+        if let Some((last, out)) = &*self.0.borrow()
+            && last.len() == inputs.len()
+            && last.iter().zip(&inputs).all(|(a, b)| a.is(b))
+        {
+            return out.clone();
+        }
+        let out = make(&inputs);
+        *self.0.borrow_mut() = Some((inputs, out.clone()));
+        out
+    }
+}
+
 /// A variable that keeps the last value its input had while ready
 /// ([`last_ready`]).
 pub struct LastReady {
@@ -347,10 +370,8 @@ impl Var for LastReady {
 pub struct Subtree {
     var: &'static dyn Var,
     path: &'static str,
-    /// The last tree `var` held and the tree at `path` of it. Kept so
-    /// that the same value is returned while `var` holds the same tree,
-    /// and what was learned of it (its version, its identity) stays.
-    last: RefCell<Option<(Tree, Tree)>>,
+    /// The tree at `path` of the tree `var` held last.
+    last: Derived,
     in_pass: InPass,
 }
 
@@ -379,7 +400,7 @@ pub fn at(var: &'static dyn Var, path: &'static str) -> &'static Subtree {
     Box::leak(Box::new(Subtree {
         var,
         path,
-        last: RefCell::new(None),
+        last: Derived::default(),
         in_pass: InPass::default(),
     }))
 }
@@ -396,15 +417,8 @@ impl Node for Subtree {
 impl Var for Subtree {
     fn tree(&self) -> Tree {
         self.in_pass.tree.get(|| {
-            let base = self.var.tree();
-            if let Some((b, out)) = &*self.last.borrow()
-                && b.is(&base)
-            {
-                return out.clone();
-            }
-            let out = base.at(self.path);
-            *self.last.borrow_mut() = Some((base, out.clone()));
-            out
+            let base = alloc::vec![self.var.tree()];
+            self.last.get(base, |base| base[0].at(self.path))
         })
     }
     fn lost(&self) -> bool {
@@ -471,9 +485,8 @@ impl Var for AsOne {
 
 pub struct Overlaid {
     layers: Box<[&'static dyn Var]>,
-    /// The last trees overlaid and the result, returned again while they
-    /// are the same.
-    last: RefCell<Option<(Vec<Tree>, Tree)>>,
+    /// The last trees overlaid and the result.
+    last: Derived,
     in_pass: InPass,
 }
 
@@ -485,7 +498,7 @@ pub struct Overlaid {
 pub fn overlay(layers: &[&'static dyn Var]) -> &'static Overlaid {
     Box::leak(Box::new(Overlaid {
         layers: layers.into(),
-        last: RefCell::new(None),
+        last: Derived::default(),
         in_pass: InPass::default(),
     }))
 }
@@ -506,19 +519,14 @@ impl Node for Overlaid {
 impl Var for Overlaid {
     fn tree(&self) -> Tree {
         self.in_pass.tree.get(|| {
-            let trees: Vec<Tree> = self.layers.iter().map(|l| l.tree()).collect();
-            if let Some((last, out)) = &*self.last.borrow()
-                && last.iter().zip(&trees).all(|(a, b)| a.same_node(b, ""))
-            {
-                return out.clone();
-            }
-            let out = if trees.is_empty() {
-                Tree::empty()
-            } else {
-                Tree::overlay(&trees)
-            };
-            *self.last.borrow_mut() = Some((trees, out.clone()));
-            out
+            let trees = self.layers.iter().map(|l| l.tree()).collect();
+            self.last.get(trees, |trees| {
+                if trees.is_empty() {
+                    Tree::empty()
+                } else {
+                    Tree::overlay(trees)
+                }
+            })
         })
     }
     fn lost(&self) -> bool {

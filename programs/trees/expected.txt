@@ -19,6 +19,7 @@ three layers: ["/a/y", "/keep"]; grouped either way, the same identity: true
 middle to come: /a/y here true, /keep to come true
 middle here: true, /keep the bottom's true, the whole as three's true
 2000 layers: /keep the bottom's true, /x the last's true
+an overlay of variables, a layer named: a new identity true, its layers' true
 /data/src/a.txt: alpha
 /data/src/b.txt: beta
 /data/link: alpha
