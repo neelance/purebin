@@ -81,7 +81,8 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
         Tree::empty().file("/codegen", purebin_machine::include_aligned!("../bin/gen")),
     );
     let step = Map::new("codegen", input, move |tree| {
-        purebin_map::files(tree)
+        tree.files()
+            .into_iter()
             .filter(|p| p.ends_with(".def"))
             .map(|path| generate.run(&[&path], &[input.into()]).into())
             .collect()
@@ -126,7 +127,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
 /// The output tree: its files and sizes.
 fn show(step: &'static Map) {
     let out = step.reader().tree();
-    for path in purebin_map::files(&out) {
+    for path in out.files() {
         let size = out.read(&path).map_or(0, |d| d.len());
         println!("   {path} ({size} bytes)");
     }

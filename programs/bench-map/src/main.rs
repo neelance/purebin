@@ -57,7 +57,8 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let inputs = [node.store().into(), items.into()];
     let warmup = render.run(&["warmup"], &inputs);
     let map = Map::new("items", items, move |tree| {
-        purebin_map::files(tree)
+        tree.files()
+            .into_iter()
             .filter(|path| path != "/warmup.json")
             .map(|path| {
                 let name = path.trim_start_matches('/').trim_end_matches(".json");

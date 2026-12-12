@@ -47,7 +47,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
         }
         println!("{URL} at {}", src.commit().unwrap_or_default());
         let tree = Var::tree(src);
-        for path in purebin_map::files(&tree) {
+        for path in tree.files() {
             let text = tree.read(&path);
             let text = text.as_deref().unwrap_or(b"");
             println!("  {path} ({} bytes)", text.len());

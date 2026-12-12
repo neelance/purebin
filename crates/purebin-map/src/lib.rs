@@ -10,7 +10,7 @@
 //!     purebin_machine::syscalls!(p, { OPENAT => files.openat(), READ => fds.read(), /* ... */ });
 //! }).files("/bin", purebin_posix::fs::Tree::empty().file("/gen", GEN));
 //! let step = Map::new("codegen", input, move |tree| {
-//!     purebin_map::files(tree).filter(|p| p.ends_with(".def"))
+//!     tree.files().into_iter().filter(|p| p.ends_with(".def"))
 //!         .map(|path| generate.run(&[&path], &[input.into()]).into()) // each run's output, a layer
 //!         .collect()
 //! });
@@ -82,7 +82,7 @@ extern crate alloc;
 use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
-use alloc::vec::{self, Vec};
+use alloc::vec::Vec;
 use core::any::Any;
 use core::cell::{Cell, OnceCell, RefCell};
 use core::{fmt, mem, ptr};
@@ -90,12 +90,6 @@ use core::{fmt, mem, ptr};
 use purebin_graph::{ExitCode, List, Node, Step};
 use purebin_posix::fs::{Hold, Tree, Var};
 use purebin_run::{In, Run};
-
-/// The paths of the regular files in `tree`, absolute and sorted, for
-/// mappings. Nothing is fetched.
-pub fn files(tree: &Tree) -> vec::IntoIter<String> {
-    tree.files().into_iter()
-}
 
 /// A mapped build step.
 pub struct Map {

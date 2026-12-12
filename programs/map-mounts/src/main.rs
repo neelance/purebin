@@ -66,7 +66,8 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     // The config is an input of every run besides the map's own, at
     // /config.
     let step = Map::new("gen", input, move |tree| {
-        purebin_map::files(tree)
+        tree.files()
+            .into_iter()
             .filter(|p| p.ends_with(".def"))
             .map(|path| {
                 generate

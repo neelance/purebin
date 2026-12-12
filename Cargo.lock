@@ -395,7 +395,6 @@ dependencies = [
  "purebin-fetch",
  "purebin-git",
  "purebin-machine",
- "purebin-map",
  "purebin-net",
  "purebin-posix",
  "purebin-run",

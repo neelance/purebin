@@ -12,7 +12,7 @@ extern crate alloc;
 use core::str;
 
 use purebin_machine::{Kernel, Process, println};
-use purebin_map::{Map, files};
+use purebin_map::Map;
 use purebin_net::Net;
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{Files, Item, Source, Tree};
@@ -88,7 +88,8 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
 
     // Per .def, gen on the input, then size on gen's output.
     let step = Map::new("chain", input, move |tree| {
-        files(tree)
+        tree.files()
+            .into_iter()
             .filter(|p| p.ends_with(".def"))
             .map(|path| {
                 let a = generate.run(&[&path], &[input.into()]);
