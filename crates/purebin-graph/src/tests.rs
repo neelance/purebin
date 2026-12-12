@@ -101,6 +101,23 @@ fn walk_lists_inputs_before_what_needs_them() {
     assert_eq!(walked(&[c]), ["a", "b", "c"]);
 }
 
+/// A node with no state: two leaked share an address.
+struct Unit;
+
+impl Node for Unit {
+    fn ready(&self) -> bool {
+        true
+    }
+}
+
+#[test]
+#[should_panic(expected = "zero-sized")]
+fn walk_rejects_a_zero_sized_node() {
+    let (a, b): (&'static dyn Node, &'static dyn Node) =
+        (Box::leak(Box::new(Unit)), Box::leak(Box::new(Unit)));
+    walk(&[a, b], &mut List::new());
+}
+
 #[test]
 fn walk_lists_a_shared_input_once() {
     let l = log();

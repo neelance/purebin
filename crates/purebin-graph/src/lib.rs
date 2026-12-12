@@ -282,14 +282,21 @@ impl Deref for List {
     }
 }
 
+/// A node's identity: its address. Zero-sized nodes leaked all share one
+/// (`Box::leak` of a unit struct), so they would be taken for one node:
+/// panics on them.
 fn address(node: &'static dyn Node) -> usize {
+    assert!(
+        size_of_val(node) > 0,
+        "graph: a node is zero-sized; nodes are told apart by address, and zero-sized ones share one (give it a field)"
+    );
     node as *const dyn Node as *const () as usize
 }
 
 /// Puts into `list` every node `goals` reach, each once, inputs before
 /// what needs them, from the goals in their order.
 ///
-/// Panics on a cycle. A node takes its inputs when it's made, so the API
+/// Panics on a cycle, and on a zero-sized node. A node takes its inputs when it's made, so the API
 /// can't build one; a harness could only through interior mutability (a
 /// mapping reading its own map's reader out of a `OnceCell`). Such a
 /// graph would never become ready, and its runs would hold each other's
