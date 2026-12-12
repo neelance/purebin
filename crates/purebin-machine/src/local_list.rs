@@ -7,6 +7,9 @@
 // that needs more asks for the kernel lock there (`Ctx::kernel_lock`).
 // Included by `syscall.rs` (the names `core::any::type_name` gives) and
 // by `crates/purebin-all` (which checks that every path names a handler).
+// `programs/files` prints whether a plain and a bound one matched: a
+// change in `type_name`'s format would make them all non-local, slower
+// and with no other error.
 &[
     // Memory.
     f!(purebin_posix::mem::mmap),

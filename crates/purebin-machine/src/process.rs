@@ -430,6 +430,14 @@ impl Process {
         self
     }
 
+    /// True if its handler for syscall `nr` runs without the kernel lock
+    /// (on the local list, `local_list.rs`, matched by the handler's type
+    /// name). For a test of that matching: `programs/files` prints it.
+    #[doc(hidden)]
+    pub fn syscall_is_local(&self, nr: usize) -> bool {
+        self.state().image().syscalls[nr].is_some_and(|h| h.local)
+    }
+
     /// Makes unknown syscalls return `-ENOSYS`, logged, instead of stopping
     /// the kernel. Set on its program, for every process of it.
     pub fn permissive(&self) -> &Self {

@@ -3,7 +3,7 @@
 #![no_std]
 #![no_main]
 
-use purebin_machine::Kernel;
+use purebin_machine::{Kernel, nr};
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{Files, Tree};
 use purebin_posix::{fd, mem, process};
@@ -39,5 +39,14 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
         UNLINKAT   => files.unlinkat(),
         FCNTL      => fds.fcntl(),
     });
+    // The local list matches by type name (`local_list.rs`): a plain
+    // handler, a bound one, and one that isn't on it.
+    let local = |nr| p.syscall_is_local(nr);
+    purebin_machine::println!(
+        "local: brk {}, read {}, openat {}",
+        local(nr::BRK),
+        local(nr::READ),
+        local(nr::OPENAT)
+    );
     p
 }

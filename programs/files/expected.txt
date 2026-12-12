@@ -1,3 +1,4 @@
+local: brk true, read true, openat false
 1. create and write
   tmp_a.txt = "hello|" (6 bytes)
 2. append
