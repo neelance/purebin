@@ -78,8 +78,9 @@
 //! read, extended and replaced; another kernel's addition at the same
 //! moment may be lost, which is a later miss, never a wrong result. Blobs
 //! are checked when read: one whose content doesn't hash to its name, or
-//! isn't its size, counts as missing. Tests share the remote cache; their
-//! kernels' identities are their own.
+//! isn't its size, counts as missing, and so does a pack in which a `p`
+//! line's file doesn't have its own hash. Tests share the remote cache;
+//! their kernels' identities are their own.
 //!
 //! **The engine.** As the engine of runs ([`Cache::use_for_runs`]), the
 //! cache is asked by a run whenever its inputs changed in a way its result
@@ -1079,7 +1080,7 @@ impl Cache {
             });
             let index = {
                 let mut parts = blob.parts.borrow_mut();
-                parts.push(at);
+                parts.push((at, sha));
                 parts.len() - 1
             };
             tree.file_fetched(
@@ -1458,8 +1459,13 @@ impl Ref {
 struct Blob {
     cache: &'static Cache,
     r: Ref,
-    /// Where each of its files is in it.
-    parts: RefCell<Vec<Range<usize>>>,
+    /// Where each of its files is in it, and its bytes' SHA-256: a
+    /// manifest's `p` line names the file and the place apart, so a wrong
+    /// offset would be wrong bytes under the file's hash ([`fill`]
+    /// checks).
+    ///
+    /// [`fill`]: Self::fill
+    parts: RefCell<Vec<(Range<usize>, [u8; 32])>>,
     /// Its read, while asked for.
     lookup: RefCell<Option<Rc<Lookup>>>,
     /// Its files' bytes once read. `None` if it's missing or damaged.
@@ -1493,16 +1499,23 @@ impl Blob {
         Some(self.fill(data.as_deref()))
     }
 
-    /// Its files' bytes from `data`, the blob read, or `None` if it's
-    /// missing.
+    /// Its files' bytes from `data`, the blob read (checked against its
+    /// hash), or `None` if it's missing or a file's part of it doesn't
+    /// have the file's hash. Then none of its files can be had, and it's
+    /// recorded lost: a miss for every tree in it this boot, never a
+    /// wrong byte. A part that is the whole blob under the blob's own
+    /// hash (an `f` line) isn't hashed again.
     fn fill(&self, data: Option<&[u8]>) -> &Option<Vec<Bytes>> {
         self.got.get_or_init(|| {
             let parts = self.parts.borrow();
-            let got = data
-                .filter(|d| parts.iter().all(|p| p.end <= d.len()))
-                .and_then(|d| {
-                    Bytes::pack(&parts.iter().map(|p| &d[p.clone()]).collect::<Vec<_>>())
-                });
+            let own = unhex(&self.r.hash);
+            let ok = |d: &[u8], (at, sha): &(Range<usize>, [u8; 32])| {
+                at.end <= d.len()
+                    && (*at == (0..d.len()) && own == Some(*sha) || sha256(&d[at.clone()]) == *sha)
+            };
+            let got = data.filter(|d| parts.iter().all(|p| ok(d, p))).and_then(|d| {
+                Bytes::pack(&parts.iter().map(|(at, _)| &d[at.clone()]).collect::<Vec<_>>())
+            });
             if got.is_none() {
                 purebin_machine::klog!(
                     "cache: blob {} missing or damaged: its files can't be read",
@@ -1532,7 +1545,7 @@ impl Fetch for Part {
 
     /// Its blob and offset, as a manifest's `p` line has them.
     fn stored_at(&self) -> Option<Vec<u8>> {
-        let at = self.blob.parts.borrow()[self.index].start;
+        let at = self.blob.parts.borrow()[self.index].0.start;
         Some([&self.blob.r.text()[..], format!(" {at}").as_bytes()].concat())
     }
 }

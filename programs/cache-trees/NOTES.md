@@ -35,6 +35,14 @@ files it read, their bytes and an FNV-1a hash over paths and contents
 (not `/in/bin`, whose bytes are the compiler's): the expected line was
 computed on the Mac from the same files.
 
+Last, a tree of one file is stored with a `p` line that puts the file
+at the start of `/large.bin`'s blob, where other bytes are (a `Fetch`
+whose `stored_at` says so: what a damaged or forged manifest would hold).
+Read back, the slice doesn't have the file's hash, so the tree isn't read
+back; without that check it was, with `/large.bin`'s bytes as the file's.
+It comes last because the blob is then lost for the boot (a miss for any
+tree in it).
+
 The keys and blobs are the same in every boot and every test (the key is
 the tree's hash), so a later boot reads what an earlier one wrote: the
 read is tested either way.

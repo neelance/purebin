@@ -27,7 +27,7 @@ use purebin_graph::{ExitCode, Node, Step};
 use purebin_machine::{Bytes, Kernel, Process, hash, println};
 use purebin_net::Net;
 use purebin_posix::fd::Fds;
-use purebin_posix::fs::{Files, Tree, TreeBuilder, Var};
+use purebin_posix::fs::{Fetch, Files, Tree, TreeBuilder, Var};
 use purebin_posix::{fd, mem, process};
 use purebin_run::{Tool, graph};
 
@@ -93,6 +93,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     // The two trees are read back together, and each says what it found
     // once both have: their answers come in either order.
     let both = graph::first_failure(&codes);
+    let forged = forged(cache);
     async move {
         purebin_run::wait(both).await;
         read.iter().for_each(|r| r.say());
@@ -105,8 +106,47 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
             "a file written, overlaid on unwritten ones (exit {code}): the rest {}",
             if same { "kept as they were" } else { "changed" }
         );
-        purebin_run::wait(sum).await
+        let code = purebin_run::wait(sum).await;
+        // Last, as a blob found damaged is lost for the boot: a manifest
+        // whose `p` line puts a file where its bytes aren't.
+        purebin_run::wait(forged).await;
+        forged.say();
+        code
     }
+}
+
+/// A tree of one file, `hello\n`, stored with a `p` line that says it's
+/// at the start of `/large.bin`'s blob (`Fetch::stored_at`), where other
+/// bytes are: read back, that slice doesn't have the file's hash, so the
+/// tree isn't read back (it would be, with `/large.bin`'s bytes as the
+/// file's).
+fn forged(cache: &'static Cache) -> &'static ReadBack {
+    struct Elsewhere;
+    impl Fetch for Elsewhere {
+        fn get(&self) -> Result<Bytes, Option<u64>> {
+            Err(None)
+        }
+        fn stored_at(&self) -> Option<Vec<u8>> {
+            let large = hash::hex(&hash::sha256(&[7; 400 << 10]));
+            Some(format!("{large} {} 0", 400 << 10).into_bytes())
+        }
+    }
+    let mut b = TreeBuilder::new();
+    b.file_fetched("/hello", 6, hash::sha256(b"hello\n"), Rc::new(Elsewhere));
+    let tree = b.finish();
+    let key = hash::hex(&hash::sha256(&[&b"cache-trees forged\0"[..], &tree.hash()].concat()));
+    cache.put_named_tree(key.as_bytes(), &tree.view()).expect("stored");
+    Box::leak(Box::new(ReadBack {
+        name: "a file at another's offset",
+        cache,
+        key: key.into_bytes(),
+        tree,
+        again: None,
+        lookup: RefCell::new(None),
+        status: RefCell::new(None),
+        got: RefCell::new(None),
+        said: RefCell::new(None),
+    }))
 }
 
 /// What `sum` (musl, stdio) calls.
