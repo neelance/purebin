@@ -429,7 +429,7 @@ fn now_runs(t: &mut Threads, next: usize) {
 }
 
 /// Thread `s` ended (under `SCHED`); the core running it sees so at its
-/// next trap ([`current_gone`]).
+/// next trap ([`current_gone`]), which an interrupt brings at once.
 fn ended(s: &mut Thread) {
     s.state = State::Free;
     s.wait = None;
@@ -437,6 +437,11 @@ fn ended(s: &mut Thread) {
     s.frozen = false;
     if s.on != NOT_ON {
         cores::of(s.on as usize).gone.store(true, Release);
+        // Its core leaves it at its next trap: brought now, not at the
+        // slice's end (up to SLICE_NS of a process that ended).
+        if s.on as usize != cores::index() {
+            irq::wake(s.on as usize);
+        }
     }
 }
 

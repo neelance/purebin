@@ -8,7 +8,9 @@
 //! by SIGSEGV. With "fs" (x86_64), `arch_prctl(ARCH_SET_FS)` to such an
 //! address: it exits with the errno, 1 (EPERM). With "dit" (AArch64), it
 //! sets PSTATE.DIT, runs a SIGUSR1 handler, and exits 0 if DIT is still
-//! set after it (or the CPU has none), 1 if not. Without, it exits 0.
+//! set after it (or the CPU has none), 1 if not. With "spinner", a
+//! thread that spins forever without a syscall, then the main thread
+//! exits 0 while it does. Without, it exits 0.
 
 #![no_std]
 #![no_main]
@@ -89,6 +91,21 @@ unsafe extern "C" fn main(argc: c_int, argv: *const *const c_char) -> c_int {
             let word = [0u32; 2];
             syscall(SYS_SET_TID_ADDRESS, (word.as_ptr() as usize) + 1);
             syscall(SYS_EXIT, 0);
+        }
+        if is(arg, c"spinner") {
+            const FLAGS: usize = 0x100 | 0x800 | 0x10000; // CLONE_VM | CLONE_SIGHAND | CLONE_THREAD
+            let stack = [0u64; 64];
+            let top = stack.as_ptr() as usize + 512;
+            // Raw clone: the child spins on its return, touching no memory.
+            #[cfg(target_arch = "aarch64")]
+            asm!("svc #0", "cbnz x0, 3f", "2: b 2b", "3:", in("x8") 220usize, inlateout("x0") FLAGS => _, in("x1") top, in("x2") 0usize, in("x3") 0usize, in("x4") 0usize);
+            #[cfg(target_arch = "x86_64")]
+            asm!("syscall", "test rax, rax", "jnz 3f", "2: jmp 2b", "3:", inlateout("rax") 56usize => _, in("rdi") FLAGS, in("rsi") top, in("rdx") 0usize, in("r10") 0usize, in("r8") 0usize, out("rcx") _, out("r11") _);
+            // Long enough for the spinner to be on a core of its own.
+            for i in 0..300_000_000u64 {
+                core::hint::black_box(i);
+            }
+            return 0;
         }
         if is(arg, c"rip") {
             let act = SigAction {

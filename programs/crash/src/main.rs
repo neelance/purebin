@@ -55,6 +55,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
             RT_SIGPROCMASK => signal::rt_sigprocmask_ignore,
             RT_SIGRETURN   => signal::rt_sigreturn,
             EXIT           => thread::exit_thread,
+            CLONE          => thread::clone,
             // Shortcut: kill(_, sig) sends sig to the caller.
             KILL           => |ctx, args| {
                 ctx.caller().raise(args[1] as u32);
@@ -88,6 +89,8 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
         println!("misaligned clear-child-tid: exit {status}");
         let status = wait(crash.run(&["rip"], &[])).await;
         println!("handler returning to a bad pc: exit {status}");
+        let status = wait(crash.run(&["spinner"], &[])).await;
+        println!("exit while a thread spins: exit {status}");
         #[cfg(target_arch = "aarch64")]
         {
             let status = wait(crash.run(&["dit"], &[])).await;

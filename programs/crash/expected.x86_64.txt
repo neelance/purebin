@@ -2,6 +2,7 @@ crash: exit 139
 handler with sp near 0: exit 139
 misaligned clear-child-tid: exit 0
 handler returning to a bad pc: exit 139
+exit while a thread spins: exit 0
 arch_prctl to a bad FS base: exit 1
 a script as the binary: exit 104
 a truncated ELF: exit 104
