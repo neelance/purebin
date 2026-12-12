@@ -32,5 +32,5 @@ fn setup(k: &mut Kernel) {
     );
     let src = Source::new();
     src.file("/input.txt", b"one\n");
-    k.exit_code(purebin_run::evaluate(tool.run(&[], &[src.into()])));
+    k.exit_code(purebin_run::wait(tool.run(&[], &[src.into()])));
 }

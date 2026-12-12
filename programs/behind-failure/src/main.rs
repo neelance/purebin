@@ -48,5 +48,5 @@ fn setup(k: &mut Kernel) {
         Tree::empty().file("/show", purebin_machine::include_aligned!("../bin/show")),
     );
     let shown = show.run(&[], &[made.output().into()]); // its output: ready only after a success
-    k.exit_code(purebin_run::evaluate(shown));
+    k.exit_code(purebin_run::wait(shown));
 }

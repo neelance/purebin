@@ -1,11 +1,11 @@
 //! The graph a kernel evaluates, glued to the machine (its types, `Node`,
 //! `Step`, `ExitCode`, are `purebin_graph`'s, named there): one evaluator per kernel, a
 //! [`Subsystem`] that takes the scheduler's step whenever the kernel is
-//! idle, and a graph's code as the kernel's exit code ([`evaluate`]).
+//! idle, and a graph's code as the kernel's exit code ([`wait`](crate::wait)).
 //!
 //! ```ignore
-//! k.exit_code(purebin_run::evaluate(tool.run(&[], &[src.into()])));  // a run's code
-//! k.exit_code(purebin_run::evaluate(purebin_run::graph::first_failure(&[a, b])));   // 0 once both are
+//! k.exit_code(purebin_run::wait(tool.run(&[], &[src.into()])));  // a run's code
+//! k.exit_code(purebin_run::wait(purebin_run::graph::first_failure(&[a, b])));   // 0 once both are
 //! k.exit_code(purebin_run::task(async move { purebin_run::wait(a).await }));         // the harness's steps
 //! ```
 //!
@@ -20,7 +20,7 @@ use core::cell::Cell;
 use core::fmt;
 
 use purebin_graph::{Evaluator, ExitCode, FirstFailure, Node, Step};
-use purebin_machine::{Job, Subsystem, clock, cores, subsystem};
+use purebin_machine::{Subsystem, clock, cores, subsystem};
 
 /// The kernel's evaluator: the goals, and the scheduler's state between
 /// steps.
@@ -89,7 +89,7 @@ unsafe impl Sync for Slot {}
 static GRAPH: Slot = Slot(Cell::new(None));
 
 /// The kernel's evaluator, made and registered (in setup) the first time
-/// something is evaluated, made a goal or a task.
+/// something is waited for, made a goal or a task.
 pub(crate) fn graph() -> &'static Graph {
     if let Some(g) = GRAPH.0.get() {
         return g;
@@ -107,7 +107,7 @@ pub(crate) fn graph() -> &'static Graph {
 /// Makes `node` a goal: it's kept ready whatever the exit code needs.
 /// For library nodes that must stay ready on their own: the downloads
 /// and git, which serve whoever asks. Harnesses name their goals with
-/// [`evaluate`] (`k.exit_code`, `k.serve`).
+/// [`wait`](crate::wait) (`k.exit_code`, `k.serve`).
 pub fn goal(node: &'static dyn Node) {
     graph().0.goal(node);
 }
@@ -128,29 +128,6 @@ pub fn needed(each: &mut dyn FnMut(&'static dyn Node)) {
 /// asked the map's 1633 runs 53 times (3.5 s).
 pub fn in_pass<R>(f: impl FnOnce() -> R) -> R {
     purebin_graph::in_pass(subsystem::changes(), f)
-}
-
-/// A graph as a job ([`evaluate`]).
-pub struct Evaluated(&'static dyn ExitCode);
-
-impl Job for Evaluated {
-    fn begin(&self) {
-        goal(self.0);
-    }
-    /// In a pass ([`purebin_graph::in_pass`]), the last step's when nothing
-    /// changed since: a map's status asks each of its runs, several times,
-    /// and the kernel asks after every step that moved nothing.
-    fn status(&self) -> Option<u32> {
-        in_pass(|| purebin_graph::status_of(self.0))
-    }
-}
-
-/// `code`, a node of the graph (a tool's run, [`first_failure`] of
-/// several, a [`task`](crate::task())), as a job for `k.exit_code` or
-/// `k.serve`. The evaluator computes it once it's begun.
-pub fn evaluate(code: &'static dyn ExitCode) -> &'static Evaluated {
-    graph();
-    Box::leak(Box::new(Evaluated(code)))
 }
 
 /// 0 once every one of `codes` is 0; known as soon as one isn't, which

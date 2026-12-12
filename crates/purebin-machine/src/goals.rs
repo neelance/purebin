@@ -13,27 +13,29 @@ use crate::cores;
 use crate::kernel::get;
 use crate::subsystem::subsystems;
 
-/// Panics at boot if the harness made processes but named no job (no exit
+/// Panics at boot if the harness made processes but named no goal (no exit
 /// code, nothing served), so nothing would ever run.
 pub(crate) fn check_goals() {
     let k = get();
     assert!(
-        k.processes.len() == 0 || k.jobs.len() > 0,
+        k.processes.len() == 0 || k.goals.len() > 0,
         "no goal: say what to compute, e.g. k.exit_code(p) for a process's exit status"
     );
 }
 
-/// Begins the harness's jobs, at boot once setup is done.
+/// Polls the harness's goals once, at boot once setup is done: they
+/// begin (a process starts, a graph's node becomes a goal of its
+/// evaluator).
 pub(crate) fn begin() {
-    for &s in get().jobs.as_slice() {
-        s.begin();
+    for &g in get().goals.as_slice() {
+        g.poll();
     }
 }
 
 /// The kernel's exit status once nothing can run any more: its exit code's,
 /// or 0 without one. `None` if it isn't known (a process never ran).
 pub(crate) fn final_status() -> Option<u32> {
-    get().result.get(0).map_or(Some(0), |c| c.status())
+    get().result.get(0).map_or(Some(0), |c| c.poll())
 }
 
 /// Exits with `code`, the exit code's. Behind a failure
@@ -115,7 +117,7 @@ pub fn at_idle(hook: fn()) {
 /// inputs). It waits only while a subsystem holds the exit
 /// ([`Subsystem::holds_exit`]: writes to the host in flight).
 fn exit_code_known() {
-    if let Some(code) = get().result.get(0).and_then(|c| c.status())
+    if let Some(code) = get().result.get(0).and_then(|c| c.poll())
         && !subsystems().any(|s| s.holds_exit())
     {
         exit(code)

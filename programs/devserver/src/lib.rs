@@ -92,7 +92,7 @@ pub fn setup(
             fs::last_ready(node_modules).into(),
         ],
     );
-    k.serve(purebin_run::evaluate(server));
+    k.serve(purebin_run::wait(server));
 
     // A dashboard showing what each program read, why it restarted and what
     // its last run printed, linked to a program showing the app and the

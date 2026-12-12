@@ -65,7 +65,7 @@ fn setup(k: &mut Kernel) {
     // rule or a cache key would hold it.
     let reads = files.inputs()[1]; // [0]: the root's
     k.exit_code(purebin_run::task(async move {
-        let status = purebin_run::job(parent).await;
+        let status = parent.await;
         println!("-- the program's reads of /src:");
         for line in reads.lines() {
             println!("{line}");

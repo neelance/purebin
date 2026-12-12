@@ -1,5 +1,5 @@
 //! The build engine: tools, their runs, and the graph's evaluator
-//! ([`graph`], [`evaluate`]).
+//! ([`graph`], [`task`](task()), [`wait`]).
 //!
 //! A [`Tool`] is a program, the harness's setup for its processes, and the
 //! mount points where each execution gets its inputs. A [`Run`] is a tool
@@ -9,7 +9,7 @@
 //! gives its run the result when the process exits.
 //!
 //! A server is a run whose execution doesn't end
-//! (`k.serve(purebin_run::evaluate(run))`). Its clients see it through
+//! (`k.serve(purebin_run::wait(run))`). Its clients see it through
 //! [`Run::execution_ready`] and [`Run::identity`], as `purebin_net`'s
 //! `Net::serving` does.
 //!
@@ -61,12 +61,11 @@ use core::{fmt, ptr, str};
 
 pub use engine::{Answer, Engine, RunKey, Set, use_engine};
 use execution::{Execution, State as ExecutionState, TERMINAL_KEPT};
-pub use graph::evaluate;
 use purebin_graph::{ExitCode, Node, Step};
 use purebin_machine::{clock, hash};
 use purebin_posix::fs;
 use purebin_posix::fs::{FileSystem, Mounted, Reads, Subtree, Tree, Var};
-pub use task::{job, task, wait};
+pub use task::{task, wait};
 pub use tool::Tool;
 use tool::Worker;
 pub use world::{World, world};

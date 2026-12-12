@@ -8,9 +8,9 @@
 //! keeps an [`Evaluator`] as a subsystem of the machine
 //! (`purebin_run::graph`) and steps it when no thread can run; the machine
 //! itself doesn't know it. A process isn't a node. The graph and processes
-//! meet only at the kernel's exit code, which a process gives, or a graph
-//! evaluated (`purebin_run::evaluate`, a harness's steps as a
-//! `purebin_run::task`, which may wait for a process). Tested on the host
+//! meet only at the kernel's exit code, a future the machine polls: a
+//! process's status, or a graph's (`purebin_run::wait`, a harness's steps
+//! as a `purebin_run::task`, which may await a process). Tested on the host
 //! with `cargo test -p purebin-graph`.
 //!
 //! The model is a lazy language's. *Leaves* change only from outside: a
@@ -119,7 +119,7 @@ pub enum Step {
 }
 
 /// A node with an exit code, known once it's done: a tool's run once it
-/// has its result, or several combined. `purebin_run::evaluate` makes one
+/// has its result, or several combined. `purebin_run::wait` makes one
 /// the kernel's exit code.
 pub trait ExitCode: Node {
     /// The code, once known.

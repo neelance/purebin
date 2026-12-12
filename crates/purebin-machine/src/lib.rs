@@ -5,7 +5,7 @@
 //! timer, the cores and the threads on them, and the syscall table and its dispatch
 //! (stop reports, traces, the exit summary). It holds programs and their
 //! processes ([`Program`], [`Process`], their images and the
-//! [`Subsystem`] hooks), grouped in [`domain`]s with ids of their own, the ELF and dynamic loaders, the kernel's jobs
+//! [`Subsystem`] hooks), grouped in [`domain`]s with ids of their own, the ELF and dynamic loaders, the kernel's goals
 //! and idle loop, and the devices it needs (console, virtio, clock). A
 //! graph is evaluated above it, by `purebin_run::graph`. Harnesses use
 //! it directly.
@@ -77,7 +77,8 @@
 //! A program crate configures a [`Kernel`] in its setup function: the
 //! [`Process`] to run, that program's syscall handlers, and its exit code
 //! ([`Kernel::exit_code`]). The exit code is a process's status or a
-//! graph's code (`purebin_run::evaluate`); see [`exit_code`].
+//! graph's code (`purebin_run::wait`, `purebin_run::task`), a future the
+//! kernel polls; see [`exit_code`].
 //!
 //! ```ignore
 //! purebin_machine::entry!(setup);
@@ -103,7 +104,7 @@
 //! execution's), `lock`, [`Program`], [`Process`] (`process::load`: the
 //! ELF and dynamic loaders), [`Subsystem`], [`syscall`] (dispatch,
 //! [`syscalls!`], stop reports), [`args`] ([`handler!`]), [`exit_code`]
-//! ([`Job`]), [`goals`] (the idle loop), [`thread`], [`mmu`], [`trap`],
+//! (its futures), [`goals`] (the idle loop), [`thread`], [`mmu`], [`trap`],
 //! [`signal`], [`bytes`], and [`record`](mod@record) ([`record!`], behind every
 //! channel's macro). The crate's `user/` is the vDSO
 //! ([`Process::no_vdso`]), built into `bin/vdso.so`.
@@ -149,7 +150,7 @@ use core::panic::PanicInfo;
 
 pub use args::{CHUNK, FdNum, Plain, UserPtr};
 pub use bytes::Bytes;
-pub use exit_code::Job;
+pub use exit_code::Status;
 pub use kernel::Kernel;
 pub use process::{Abort, Ended, Process, StateRef};
 pub use program::Program;
@@ -162,7 +163,7 @@ pub const KERNEL_PANIC_EXIT_CODE: u32 = 101;
 /// Stops the machine, printing the syscall summary first. xtask exits with
 /// `code` ([`console::exit`] hands it over).
 ///
-/// The code is the exit code's job's ([`Kernel::exit_code`]), unless the
+/// The code is the exit code's future's ([`Kernel::exit_code`]), unless the
 /// kernel stops for one of its own reasons:
 /// - 101, [`KERNEL_PANIC_EXIT_CODE`]: the kernel panicked or faulted.
 /// - 102, [`EXIT_UNIMPLEMENTED`](syscall::EXIT_UNIMPLEMENTED): a program

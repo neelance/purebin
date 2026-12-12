@@ -233,8 +233,8 @@ purebin_machine::handler! {
 ```
 
 - **Say what to compute.** The kernel's output is its exit code, from
-  one job: `k.exit_code(p)`, a process's exit status, or
-  `k.exit_code(purebin_run::evaluate(run))`, a graph's. `k.serve(..)`
+  one future: `k.exit_code(p)`, a process's exit status, or
+  `k.exit_code(purebin_run::wait(run))`, a graph's. `k.serve(..)`
   names a server. `purebin_machine::exit_code`'s docs show the forms
   (`first_failure`, `purebin_run::task`) and when a program must be a tool's run
   rather than a process started at boot. A consumer of a failed run's
@@ -375,7 +375,7 @@ Where to read on:
 | a program from the Nix store | `purebin_fetch::nix` | `programs/nix-hello` |
 | a git repository's tree | `purebin_git::Git` | `programs/git-tree` |
 | a file pinned by hash | `purebin_fetch::download` | |
-| report once the output is known, steps one after another | `purebin_run::task` (an `async` block: `wait`, `job`) | `programs/child-reads`, `programs/nix-hello` |
+| report once the output is known, steps one after another | `purebin_run::task` (an `async` block: `wait`, `p.await`) | `programs/child-reads`, `programs/nix-hello` |
 | watch it live | `purebin_dashboard`, `purebin_dashboard_files` | `programs/devserver-host` |
 
 Work runs on demand: a value (an output, a map's tree, a checkout, a
@@ -390,7 +390,7 @@ let deps = npm.install(&["--prefix", "/app"], &[app.into()]); // npm ci, its out
 let node_modules = deps.output().at("/app/node_modules");  // that directory, as a variable
 let server_tool = node.node_tool(k, &["/nix/store", "/app", "/app/node_modules"], setup); // Node: the store, the app, its modules
 let server = server_tool.run(&["/app/server.js"], &[node.store().into(), app.into(), purebin_posix::fs::last_ready(node_modules).into()]);
-k.serve(purebin_run::evaluate(server));                          // starts once deps has its result; restarts when what it read changed
+k.serve(purebin_run::wait(server));                          // starts once deps has its result; restarts when what it read changed
 ```
 
 Only what a program actually read counts: an edit to a file nobody read

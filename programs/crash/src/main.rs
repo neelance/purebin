@@ -25,7 +25,7 @@ fn setup(k: &mut Kernel) {
         "/bin",
         Tree::empty().file("/crash", purebin_machine::include_aligned!("../bin/crash")),
     );
-    k.serve(purebin_run::evaluate(crash.run(&["beside"], &[])));
+    k.serve(wait(crash.run(&["beside"], &[])));
     k.exit_code(purebin_run::task(async move {
         let status = wait(crash.run(&["crash"], &[])).await;
         println!("crash: exit {status}");

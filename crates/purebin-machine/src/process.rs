@@ -77,7 +77,7 @@ impl<T> Guarded<T> {
 /// Where a process's run is: `Waiting → Running → Ended`. It runs once.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Life {
-    /// Waits for its job to begin it, or code to start it.
+    /// Waits for its future to be polled, or code to start it.
     Waiting,
     Running,
     Ended(Ended),
@@ -456,8 +456,8 @@ impl Process {
 }
 
 impl Process {
-    /// Starts a waiting process, when its [`Job`](crate::exit_code::Job)
-    /// begins. Does nothing if it has started already. Subsystems prepare
+    /// Starts a waiting process, when its future is first polled
+    /// ([`Status`](crate::exit_code::Status)). Does nothing if it has started already. Subsystems prepare
     /// the run first ([`Subsystem::run_starting`]); then its binary is
     /// loaded into a fresh address space with a main thread.
     pub(crate) fn start(&self) {
@@ -829,7 +829,7 @@ fn end_process(p: &'static Process) {
     cores::event();
 }
 
-/// A process's code as a [`Job`](crate::exit_code::Job) when its run was
+/// A process's code ([`Status`](crate::exit_code::Status)) when its run was
 /// aborted ([`Process::abort`]) and nothing started it again. The kernel
 /// exits with it if its exit code comes from that process.
 pub const EXIT_ABORTED: u32 = 104;

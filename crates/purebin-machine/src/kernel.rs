@@ -1,12 +1,13 @@
 //! The [`Kernel`] a harness configures in its setup function.
 
 use core::cell::Cell;
+use core::future::IntoFuture;
 use core::ptr::addr_of_mut;
 use core::sync::atomic::Ordering::{Acquire, Relaxed, Release};
 use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize};
 use core::{ptr, slice};
 
-use crate::exit_code::Job;
+use crate::exit_code::{Goal, goal};
 use crate::process::{Life, Process};
 use crate::program::{Binary, Image, Program, ProgramState};
 use crate::subsystem::Subsystem;
@@ -14,7 +15,7 @@ use crate::{cores, domain, mmu};
 
 /// The kernel a harness configures in its setup function
 /// ([`entry!`](crate::entry)): the programs and processes it runs, the
-/// subsystems that take part outside syscalls, and its jobs. A handle: what
+/// subsystems that take part outside syscalls, and its goals. A handle: what
 /// it configures is the kernel's ([`Config`]), shared with the code that
 /// reads it, so no `&mut` to that exists.
 pub struct Kernel(());
@@ -30,10 +31,10 @@ pub(crate) struct Config {
     /// Processes to release once the kernel is idle
     /// ([`Process::release_when_idle`]).
     pub(crate) releasing: Table<&'static Process>,
-    /// Begun at boot.
-    pub(crate) jobs: Table<&'static dyn Job>,
+    /// Polled from boot on.
+    pub(crate) goals: Table<&'static dyn Goal>,
     /// Where the kernel's exit code comes from: none or one.
-    pub(crate) result: Table<&'static dyn Job>,
+    pub(crate) result: Table<&'static dyn Goal>,
 }
 
 /// A list that grows while `setup` adds to it and is frozen after
@@ -151,7 +152,7 @@ impl Config {
             subsystems: Table::new(),
             free: Table::new(),
             releasing: Table::new(),
-            jobs: Table::new(),
+            goals: Table::new(),
             result: Table::new(),
         }
     }
@@ -163,20 +164,24 @@ impl Kernel {
         Kernel(())
     }
 
-    /// The kernel's output: its exit code comes from `job`
-    /// ([`exit_code`](crate::exit_code)). That's a process's exit status, a
-    /// graph's code (`purebin_run::evaluate`), or the harness's steps one
-    /// after another (`purebin_run::task`). Once the code is known and
-    /// nothing more can happen, the kernel exits with it, also while a
-    /// server or a run it doesn't depend on still runs or watches. Called
-    /// once.
-    pub fn exit_code(&mut self, job: &'static dyn Job) {
+    /// The kernel's output: its exit code is what `code` gives
+    /// ([`exit_code`](crate::exit_code)), a future polled from boot on.
+    /// That's a process's exit status, a graph's code (`purebin_run::wait`),
+    /// or the harness's steps one after another (`purebin_run::task`).
+    /// Once the code is known and nothing more can happen, the kernel
+    /// exits with it, also while a server or a run it doesn't depend on
+    /// still runs or watches. Called once.
+    pub fn exit_code<F: IntoFuture<Output = u32>>(&mut self, code: F)
+    where
+        F::IntoFuture: 'static,
+    {
         assert!(
             get().result.len() == 0,
             "exit_code: the kernel has one exit code; merge several (purebin_machine::exit_code)"
         );
-        get().jobs.push(job, "jobs");
-        get().result.push(job, "exit codes");
+        let goal = goal(code.into_future());
+        get().goals.push(goal, "goals");
+        get().result.push(goal, "exit codes");
     }
 
     /// Leaves out of the summary at exit the programs' syscalls, the
@@ -189,11 +194,14 @@ impl Kernel {
         crate::syscall::SYSCALL_SUMMARY.store(false, Relaxed);
     }
 
-    /// Runs `job` as a server, for what it does: a process (started at
-    /// boot), or a graph (`purebin_run::evaluate` of a tool's run whose
-    /// execution doesn't end). Its status isn't the kernel's exit code.
-    pub fn serve(&mut self, job: &'static dyn Job) {
-        get().jobs.push(job, "jobs");
+    /// Runs `server` as a server, for what it does: a process (started at
+    /// boot), or a graph (`purebin_run::wait` of a tool's run whose
+    /// execution doesn't end). Its code isn't the kernel's exit code.
+    pub fn serve<F: IntoFuture<Output = u32>>(&mut self, server: F)
+    where
+        F::IntoFuture: 'static,
+    {
+        get().goals.push(goal(server.into_future()), "goals");
     }
 
     /// Adds a process of a new program: an AArch64 Linux ELF (static or
@@ -206,9 +214,9 @@ impl Kernel {
     /// what their handlers share (e.g. a pipe in their descriptor tables, a
     /// file system).
     ///
-    /// It runs only if the harness names it as a job: the kernel's exit
+    /// It runs only if something polls it: the kernel's exit
     /// code comes from it ([`exit_code`](Self::exit_code), at boot or when
-    /// a task waits for it: `purebin_run::job`), or the harness serves it
+    /// a task awaits it), or the harness serves it
     /// ([`serve`](Self::serve)). What it mounts must be ready when it
     /// starts ([`exit_code`](crate::exit_code)). It runs once: a program to
     /// run again with other arguments is a tool's run each time.
@@ -231,12 +239,12 @@ impl Kernel {
         );
         program.state().binary = binary;
         // Made as a process kernel code starts, in a domain of its own, but
-        // waiting for its job, with an image of its own: its instances
+        // waiting to be polled, with an image of its own: its instances
         // (setup's) are its program's.
         let p = program.made(domain::new(), None).0;
         let mut s = p.state();
         s.argv = argv;
-        s.life = Life::Waiting; // until its job begins it
+        s.life = Life::Waiting; // until it's polled
         s.image = Image::alloc(false);
         drop(s);
         p
@@ -276,6 +284,17 @@ impl Kernel {
         };
         get().programs.push(t, "programs");
         t
+    }
+}
+
+/// `value` moved for good into memory of its own from the page allocator,
+/// so the machine needs no heap.
+pub(crate) fn leak_in_frames<T: 'static>(value: T) -> &'static T {
+    let p = alloc_frames::<T>("a value");
+    // SAFETY: fresh memory, big enough and page-aligned, never freed.
+    unsafe {
+        p.write(value);
+        &*p
     }
 }
 

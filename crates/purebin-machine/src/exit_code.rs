@@ -1,46 +1,99 @@
 //! The kernel's output: its exit code. The harness names where it comes
-//! from, once ([`Kernel::exit_code`](crate::Kernel::exit_code)): a
-//! [`Job`], such as a process or a graph (`purebin_run::evaluate`). The
-//! kernel begins it at boot and exits with its code once that is known
-//! and nothing more can happen.
+//! from, once ([`Kernel::exit_code`](crate::Kernel::exit_code)): a future
+//! of the code, such as a process (its exit status) or a graph's
+//! (`purebin_run::wait`, `purebin_run::task`). The kernel polls it at
+//! boot and whenever it may have changed, and exits with the code once
+//! it's ready and nothing more can happen.
 //!
 //! ```ignore
 //! k.exit_code(p);                                                  // p's exit status
-//! k.exit_code(purebin_run::evaluate(tool.run(&[], &[src.into()])));  // a graph's code
-//! k.exit_code(purebin_run::evaluate(purebin_run::graph::first_failure(&[a, b])));   // 0 once both are; known at the first failure
+//! k.exit_code(purebin_run::wait(tool.run(&[], &[src.into()])));      // a graph's code
+//! k.exit_code(purebin_run::wait(purebin_run::graph::first_failure(&[a, b]))); // 0 once both are; known at the first failure
 //! k.exit_code(purebin_run::task(async move { /* wait, report, return a code */ })); // steps one after another
 //! ```
 //!
 //! A process and a graph meet only here: a process isn't a node of the
-//! graph. It starts when begun (at boot, or when a task waits for it:
-//! `purebin_run::job`), so what it mounts must be ready then. A program
-//! that waits for what the graph computes is a tool's run, and several
-//! runs whose codes combine are a graph
-//! (`purebin_run::graph::first_failure`). There is no implicit rule.
+//! graph. It starts when first polled (at boot, or when a task awaits
+//! it), so what it mounts must be ready then. A program that waits for
+//! what the graph computes is a tool's run, and several runs whose codes
+//! combine are a graph (`purebin_run::graph::first_failure`). There is no
+//! implicit rule.
 
+use core::cell::{Cell, RefCell};
+use core::future::{Future, IntoFuture};
+use core::pin::Pin;
+use core::task::{Context, Poll, Waker};
+
+use crate::kernel;
 use crate::process::{self, Process};
 
-/// Something begun once that ends with a code: a process, a graph
-/// evaluated. The kernel's exit code comes from one
-/// ([`Kernel::exit_code`](crate::Kernel::exit_code)), and a server is one
-/// ([`Kernel::serve`](crate::Kernel::serve)). It's begun at boot (a
-/// process also when a task waits for it), and asked for its code
-/// whenever the kernel is idle.
-pub trait Job {
-    /// Called once.
-    fn begin(&self);
-    /// Its code, once known.
-    fn status(&self) -> Option<u32>;
+/// A future the kernel polls, kept with its code once ready (a future
+/// isn't polled again after that).
+pub(crate) trait Goal {
+    /// Its code, once known; polls it until then. Nothing wakes the
+    /// kernel through the waker: it polls when something may have changed.
+    fn poll(&self) -> Option<u32>;
 }
 
-/// Its code is its exit status, or
-/// [`EXIT_ABORTED`](crate::process::EXIT_ABORTED) for an aborted run.
-impl Job for Process {
-    fn begin(&self) {
-        self.start();
+/// `future` as a goal, in memory from the page allocator: the machine
+/// allocates nothing on the heap (a kernel without one doesn't link it).
+pub(crate) fn goal(future: impl Future<Output = u32> + 'static) -> &'static dyn Goal {
+    kernel::leak_in_frames(Polled {
+        future: RefCell::new(future),
+        code: Cell::new(None),
+    })
+}
+
+struct Polled<F> {
+    future: RefCell<F>,
+    code: Cell<Option<u32>>,
+}
+
+impl<F: Future<Output = u32>> Goal for Polled<F> {
+    fn poll(&self) -> Option<u32> {
+        if self.code.get().is_none() {
+            let mut cx = Context::from_waker(Waker::noop());
+            let mut future = self.future.borrow_mut();
+            // SAFETY: it lives for good where `goal` put it, never moved.
+            let future = unsafe { Pin::new_unchecked(&mut *future) };
+            if let Poll::Ready(code) = future.poll(&mut cx) {
+                self.code.set(Some(code));
+            }
+        }
+        self.code.get()
     }
-    fn status(&self) -> Option<u32> {
-        self.ended()
-            .map(|e| e.status().unwrap_or(process::EXIT_ABORTED))
+}
+
+/// A process's exit status, or
+/// [`EXIT_ABORTED`](crate::process::EXIT_ABORTED) for an aborted run; it
+/// starts when first polled.
+impl IntoFuture for &'static Process {
+    type Output = u32;
+    type IntoFuture = Status;
+    fn into_future(self) -> Status {
+        Status {
+            process: self,
+            started: false,
+        }
+    }
+}
+
+/// A process's status as a future (`p.await`, `k.exit_code(p)`).
+pub struct Status {
+    process: &'static Process,
+    started: bool,
+}
+
+impl Future for Status {
+    type Output = u32;
+    fn poll(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<u32> {
+        if !self.started {
+            self.started = true;
+            self.process.start();
+        }
+        match self.process.ended() {
+            Some(e) => Poll::Ready(e.status().unwrap_or(process::EXIT_ABORTED)),
+            None => Poll::Pending,
+        }
     }
 }

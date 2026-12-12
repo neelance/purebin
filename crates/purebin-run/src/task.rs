@@ -19,25 +19,27 @@
 //!
 //! The evaluator polls the block when the task's inputs are ready, from
 //! the task's [`Node::advance`], so it needs no executor: a future it
-//! awaits that isn't a [`wait`] (a process ending, [`job`]) is polled at
-//! every step.
+//! awaits that isn't a [`wait`] (a process ending, `p.await`) is polled
+//! at every step. A task is a future of its code itself (`t.await` is
+//! `wait(t)`), and so is a [`wait`] outside a task: the kernel's exit
+//! code polls it (`k.exit_code(wait(run))`), and its node is a goal of
+//! the kernel's evaluator from the first poll on.
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
-use core::future::Future;
+use core::future::{Future, IntoFuture};
 use core::pin::Pin;
 use core::ptr;
 use core::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
 
 use purebin_graph::{ExitCode, Node, Step, status_of};
-use purebin_machine::Job;
 
 use crate::graph;
 
 /// `steps` as a node of the graph, its code the block's value (the
-/// module's docs). It's a job for `k.exit_code` or `k.serve` too, and
-/// another task may [`wait`] for it.
+/// module's docs). Awaited, it's [`wait`] of it: in another task, or as
+/// the kernel's exit code (`k.exit_code(task(..))`) or a server.
 pub fn task(steps: impl Future<Output = u32> + 'static) -> &'static Task {
     graph::graph();
     Box::leak(Box::new(Task {
@@ -49,24 +51,14 @@ pub fn task(steps: impl Future<Output = u32> + 'static) -> &'static Task {
     }))
 }
 
-/// `code`'s exit code, once known, in a [`task`]: it's the task's input
-/// until then. A node behind a failure is known as
+/// `code`'s exit code, once known. In a [`task`], `code` is the task's
+/// input until then; polled by anything else (the kernel's exit code, a
+/// server: `k.exit_code(wait(run))`), it's a goal of the kernel's
+/// evaluator from the first poll on. A node behind a failure is known as
 /// [`BEHIND_FAILURE`](purebin_graph::BEHIND_FAILURE).
-pub fn wait(code: &'static dyn ExitCode) -> impl Future<Output = u32> {
+pub fn wait(code: &'static dyn ExitCode) -> Wait {
+    graph::graph();
     Wait { code, asked: false }
-}
-
-/// `job`'s code once known, begun when first polled: a process, which
-/// isn't a node of the graph. The task asks for it at every step.
-pub fn job(job: &'static dyn Job) -> impl Future<Output = u32> {
-    let mut begun = false;
-    core::future::poll_fn(move |_| {
-        if !begun {
-            begun = true;
-            job.begin();
-        }
-        job.status().map_or(Poll::Pending, Poll::Ready)
-    })
 }
 
 /// A [`task`]: an `async` block as a node of the graph.
@@ -133,15 +125,12 @@ impl ExitCode for Task {
     }
 }
 
-/// Begun, it's a goal: the kernel's evaluator keeps it ready.
-impl Job for Task {
-    fn begin(&self) {
-        // SAFETY: only `task` makes one, and it lives for the rest of the
-        // run.
-        graph::goal(unsafe { &*(self as *const Task) });
-    }
-    fn status(&self) -> Option<u32> {
-        self.done.get()
+/// [`wait`] of it.
+impl IntoFuture for &'static Task {
+    type Output = u32;
+    type IntoFuture = Wait;
+    fn into_future(self) -> Wait {
+        wait(self)
     }
 }
 
@@ -163,7 +152,8 @@ impl Node for Known {
     }
 }
 
-struct Wait {
+/// A node's exit code as a future ([`wait`]).
+pub struct Wait {
     code: &'static dyn ExitCode,
     /// False until polled once: the first poll only asks, so the code
     /// comes from a step after what the block did before it.
@@ -173,27 +163,34 @@ struct Wait {
 impl Future for Wait {
     type Output = u32;
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<u32> {
-        if self.asked
-            && let Some(code) = status_of(self.code)
-        {
-            return Poll::Ready(code);
+        let task = polling(cx);
+        if self.asked {
+            // Outside a task, in a pass: the kernel asks after every step
+            // that moved nothing, and a map's status asks each of its runs.
+            let code = match task {
+                Some(_) => status_of(self.code),
+                None => graph::in_pass(|| status_of(self.code)),
+            };
+            if let Some(code) = code {
+                return Poll::Ready(code);
+            }
+        }
+        match task {
+            Some(task) => task.wait_for(self.code),
+            None if !self.asked => graph::goal(self.code),
+            None => {}
         }
         self.asked = true;
-        polling(cx).wait_for(self.code);
         Poll::Pending
     }
 }
 
-/// The task polling, which put itself in the waker.
-fn polling(cx: &Context<'_>) -> &'static Task {
+/// The task polling, which put itself in the waker, if it's one.
+fn polling(cx: &Context<'_>) -> Option<&'static Task> {
     let w = cx.waker();
-    assert!(
-        ptr::eq(w.vtable(), &VTABLE),
-        "purebin_run::wait: awaited outside a purebin_run::task"
-    );
     // SAFETY: only `waker` makes a waker with this table, from a task
     // that lives for the rest of the run.
-    unsafe { &*(w.data() as *const Task) }
+    ptr::eq(w.vtable(), &VTABLE).then(|| unsafe { &*(w.data() as *const Task) })
 }
 
 /// The evaluator polls a task when its inputs are ready, so waking does

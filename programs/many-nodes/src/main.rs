@@ -52,5 +52,5 @@ fn setup(k: &mut Kernel) {
             status
         });
     }
-    k.exit_code(purebin_run::evaluate(code));
+    k.exit_code(purebin_run::wait(code));
 }
