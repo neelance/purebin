@@ -452,7 +452,8 @@ impl Cache {
     /// ([`decide`](Engine::decide)): its tool's position unless the tool
     /// is labelled, its arguments and environment, the kernel image (the
     /// cache's identity), and the kernel arguments given at boot
-    /// ([`keyed`](purebin_machine::kernel_args::keyed)).
+    /// ([`keyed`](purebin_machine::kernel_args::keyed)), and the version of
+    /// the read sets' text ([`Reads::FORMAT`]).
     fn key(&'static self, run: &RunKey) -> (Vec<u8>, &'static PerKey) {
         let mut id = Vec::new();
         if run.identity.is_none() {
@@ -484,7 +485,9 @@ impl Cache {
             .concat(),
             None => self.identity.clone(),
         };
-        let l1 = hex(&sha256(&[&b"shapes\0"[..], &identity, b"\0", &id].concat())).into_bytes();
+        // The read sets' format too: a record in another is a miss.
+        let shapes = [&b"shapes "[..], Reads::FORMAT.as_bytes(), b"\0"].concat();
+        let l1 = hex(&sha256(&[&shapes[..], &identity, b"\0", &id].concat())).into_bytes();
         let per = *self.keys.borrow_mut().entry(l1.clone()).or_insert_with(|| {
             Box::leak(Box::new(PerKey {
                 flight: Flight {

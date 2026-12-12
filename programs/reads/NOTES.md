@@ -4,8 +4,8 @@ Kernel for read tracking: `src` is a `Source` mounted at `/src`, an
 input, so its `Files` records what the program sees of it
 (`files.inputs()`), and `Reads::changed()`
 says whether that is still what it would see. A static program (musl,
-`rustc`, source in `user/`) reads two files (one through a link), lists a
-directory, stats a file without reading it and looks for two missing
+`rustc`, source in `user/`) reads four files (two through links, one
+named with a tab), lists a directory, stats a file without reading it and looks for two missing
 paths. Its `exit_group` is a handler in the harness: it prints the
 recorded reads, then edits `src` from the kernel and prints what
 `changed()` reports after each edit:
@@ -29,6 +29,12 @@ computed, as a host directory's trees are (its listings give the
 hashes): an identical one re-reads nothing, one with `lib/c.js` changed
 re-reads the root, `lib` and that file. One check per edit compares
 trees (12 in all).
+
+Last, the reads as the cache stores them (`Reads::export`'s text) are
+checked against the source as the run found it (`Reads::hold_in`): the
+program also read a link whose target is `-` and a file whose name holds
+a tab, values the text escapes. They hold; a new target of that link
+doesn't.
 
 `expected.txt` is this kernel's own output (nothing to compare with on
 Linux); the SHA-256 prefixes match `shasum -a 256` on the host.

@@ -118,6 +118,8 @@ unsafe extern "C" fn main() -> c_int {
         cat(c"/src/a.js".as_ptr());
         cat(c"/src/lib/c.js".as_ptr());
         cat(c"/src/link".as_ptr());
+        cat(c"/src/dash".as_ptr());
+        cat(c"/src/tab\tname".as_ptr());
         let d = opendir(c"/src/lib".as_ptr());
         let mut entries: c_int = 0;
         while !readdir(d).is_null() {

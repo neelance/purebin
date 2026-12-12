@@ -114,6 +114,12 @@ pub struct Reads {
 }
 
 impl Reads {
+    /// The version of [`export`](Self::export)'s text. A store of it
+    /// keys by it, so text written in another version is a miss, never
+    /// misread.
+    #[doc(hidden)]
+    pub const FORMAT: &'static str = "escaped";
+
     /// The reads from `fs`, a per-run view of `latest` or `latest`
     /// itself, mounted at `at`; of `var` shown by `shows`, if it's a
     /// variable.
@@ -403,7 +409,8 @@ impl Reads {
     /// The observations as text for the cache, one line per path, sorted.
     /// Each line holds, separated by tabs, the path within the file
     /// system, kind, mode and size, content hash, link target, identity
-    /// and whole hash; `-` for what wasn't observed.
+    /// and whole hash; `-` for what wasn't observed. Values are escaped
+    /// (`field`): a backslash, tab or newline, and a value `-`.
     /// [`hold_in`](Self::hold_in) checks it against an input again.
     #[doc(hidden)]
     pub fn export(&self) -> Vec<u8> {
@@ -417,11 +424,11 @@ impl Reads {
         let mut out = Vec::with_capacity(text.len());
         let mut own = seen.iter().peekable();
         for line in text.split_inclusive(|&b| b == b'\n') {
-            let path = &line[..line.iter().position(|&b| b == b'\t').unwrap_or(line.len())];
-            while let Some((p, s)) = own.next_if(|(p, _)| p.as_slice() < path) {
+            let path = path_of(line).unwrap_or_default();
+            while let Some((p, s)) = own.next_if(|(p, _)| **p < path) {
                 export_one(&mut out, p, s);
             }
-            match own.next_if(|(p, _)| p.as_slice() == path) {
+            match own.next_if(|(p, _)| **p == path) {
                 Some((p, s)) => export_one(&mut out, p, s),
                 None => out.extend_from_slice(line),
             }
@@ -479,7 +486,9 @@ impl Reads {
                 id: on(id).then(String::new),
                 whole: on(whole).then_some([0; 32]),
             };
-            now.insert(path.to_vec(), observe(&view, None, Some(&tree), path, &way));
+            let path = unfield(path)??;
+            let seen = observe(&view, None, Some(&tree), &path, &way);
+            now.insert(path, seen);
         }
         Some(export(&now))
     }
@@ -640,52 +649,90 @@ fn export(seen: &BTreeMap<Vec<u8>, Seen>) -> Vec<u8> {
     out
 }
 
-/// The line of [`export`]'s text for `path`, seen as `s`.
+/// The line of [`export`]'s text for `path`, seen as `s`: its fields, each
+/// written by [`field`].
 fn export_one(out: &mut Vec<u8>, path: &[u8], s: &Seen) {
-    {
-        out.extend_from_slice(path);
+    use alloc::format;
+    field(out, Some(path));
+    let kind = s.kind.map(|k| format!("{k:o}"));
+    let meta = s.meta.map(|(mode, size)| format!("{mode:o},{size}"));
+    let contents = s.contents.map(|h| hash::hex(&h));
+    let whole = s.whole.map(|h| hash::hex(&h));
+    for f in [
+        kind.as_deref().map(str::as_bytes),
+        meta.as_deref().map(str::as_bytes),
+        contents.as_deref().map(str::as_bytes),
+        s.link.as_deref(),
+        s.id.as_deref().map(str::as_bytes),
+        whole.as_deref().map(str::as_bytes),
+    ] {
         out.push(b'\t');
-        match s.kind {
-            Some(k) => out.extend_from_slice(alloc::format!("{k:o}").as_bytes()),
-            None => out.push(b'-'),
-        }
-        out.push(b'\t');
-        match s.meta {
-            Some((mode, size)) => {
-                out.extend_from_slice(alloc::format!("{mode:o},{size}").as_bytes())
-            }
-            None => out.push(b'-'),
-        }
-        out.push(b'\t');
-        match s.contents {
-            Some(h) => out.extend_from_slice(hash::hex(&h).as_bytes()),
-            None => out.push(b'-'),
-        }
-        out.push(b'\t');
-        match &s.link {
-            Some(t) => out.extend_from_slice(t),
-            None => out.push(b'-'),
-        }
-        out.push(b'\t');
-        match &s.id {
-            Some(id) => out.extend_from_slice(id.as_bytes()),
-            None => out.push(b'-'),
-        }
-        out.push(b'\t');
-        match s.whole {
-            Some(h) => out.extend_from_slice(hash::hex(&h).as_bytes()),
-            None => out.push(b'-'),
-        }
-        out.push(b'\n');
+        field(out, f);
     }
+    out.push(b'\n');
+}
+
+/// One field of [`export`]'s text: `-` if `value` wasn't observed, else
+/// `value` with `\`, tab and newline escaped (`\\`, `\t`, `\n`), and a
+/// value that is `-` itself as `\-`. So no value reads as unobserved, and
+/// none splits a line or a field. [`unfield`] reads it back.
+fn field(out: &mut Vec<u8>, value: Option<&[u8]>) {
+    let Some(value) = value else {
+        out.push(b'-');
+        return;
+    };
+    if value == b"-" {
+        out.extend_from_slice(b"\\-");
+        return;
+    }
+    for &b in value {
+        match b {
+            b'\\' => out.extend_from_slice(b"\\\\"),
+            b'\t' => out.extend_from_slice(b"\\t"),
+            b'\n' => out.extend_from_slice(b"\\n"),
+            _ => out.push(b),
+        }
+    }
+}
+
+/// A [`field`] read back: `Some(None)` for unobserved, `None` if it's
+/// malformed.
+fn unfield(text: &[u8]) -> Option<Option<Vec<u8>>> {
+    if text == b"-" {
+        return Some(None);
+    }
+    let mut value = Vec::with_capacity(text.len());
+    let mut bytes = text.iter();
+    while let Some(&b) = bytes.next() {
+        value.push(match b {
+            b'\\' => match bytes.next()? {
+                b'\\' => b'\\',
+                b't' => b'\t',
+                b'n' => b'\n',
+                b'-' => b'-',
+                _ => return None,
+            },
+            _ => b,
+        });
+    }
+    Some(Some(value))
+}
+
+/// The path of one line of [`export`]'s text, read back.
+fn path_of(line: &[u8]) -> Option<Vec<u8>> {
+    let end = line.iter().position(|&b| b == b'\t').unwrap_or(line.len());
+    unfield(&line[..end])?
 }
 
 /// Reads [`Reads::export`]'s text back; `None` if it's malformed.
 fn parse(text: &[u8]) -> Option<BTreeMap<Vec<u8>, Seen>> {
     let mut seen = BTreeMap::new();
     for line in text.split(|&b| b == b'\n').filter(|l| !l.is_empty()) {
-        let f: Vec<&[u8]> = line.split(|&b| b == b'\t').collect();
-        let [path, kind, meta, contents, link, id, whole] = f[..] else {
+        let mut f = Vec::with_capacity(7);
+        for text in line.split(|&b| b == b'\t') {
+            f.push(unfield(text)?);
+        }
+        let Ok([path, kind, meta, contents, link, id, whole]) = <[_; 7]>::try_from(f) else {
             return None;
         };
         let num = |s: &[u8], radix| {
@@ -693,14 +740,6 @@ fn parse(text: &[u8]) -> Option<BTreeMap<Vec<u8>, Seen>> {
                 .ok()
                 .and_then(|s| i64::from_str_radix(s, radix).ok())
         };
-        let mut s = Seen::default();
-        if kind != b"-" {
-            s.kind = Some(num(kind, 8)? as u32);
-        }
-        if meta != b"-" {
-            let comma = meta.iter().position(|&b| b == b',')?;
-            s.meta = Some((num(&meta[..comma], 8)? as u32, num(&meta[comma + 1..], 10)?));
-        }
         let hash = |hex: &[u8]| -> Option<[u8; 32]> {
             let mut h = [0u8; 32];
             if hex.len() != 64 {
@@ -711,19 +750,33 @@ fn parse(text: &[u8]) -> Option<BTreeMap<Vec<u8>, Seen>> {
             }
             Some(h)
         };
-        if contents != b"-" {
-            s.contents = Some(hash(contents)?);
-        }
-        if whole != b"-" {
-            s.whole = Some(hash(whole)?);
-        }
-        if link != b"-" {
-            s.link = Some(link.to_vec());
-        }
-        if id != b"-" {
-            s.id = Some(String::from_utf8(id.to_vec()).ok()?);
-        }
-        seen.insert(path.to_vec(), s);
+        let s = Seen {
+            kind: match kind {
+                Some(k) => Some(num(&k, 8)? as u32),
+                None => None,
+            },
+            meta: match meta {
+                Some(m) => {
+                    let comma = m.iter().position(|&b| b == b',')?;
+                    Some((num(&m[..comma], 8)? as u32, num(&m[comma + 1..], 10)?))
+                }
+                None => None,
+            },
+            contents: match contents {
+                Some(h) => Some(hash(&h)?),
+                None => None,
+            },
+            link,
+            id: match id {
+                Some(id) => Some(String::from_utf8(id).ok()?),
+                None => None,
+            },
+            whole: match whole {
+                Some(h) => Some(hash(&h)?),
+                None => None,
+            },
+        };
+        seen.insert(path?, s);
     }
     Some(seen)
 }

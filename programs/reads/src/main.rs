@@ -45,6 +45,7 @@ purebin_machine::handler! {
         // the source, since it still holds the tree the run was given.
         let unchanged = (0..30).filter(|_| reads.changed().is_none()).count();
         println!("-- {unchanged} checks with nothing changed: re-read {}x", reads.rechecks());
+        let text = reads.export(); // checked after the edits below
         println!("-- edits:");
         check(reads, "nothing");
         src.remove("/unused.js");
@@ -90,6 +91,21 @@ purebin_machine::handler! {
         // Once per check after an edit. Each re-reads only the paths under
         // what the edit made new: the root and the edited path.
         println!("-- re-read {}x in all", reads.rechecks());
+        // The reads as the cache stores them, read back and checked
+        // against the source as the run found it: a link to `-` and a name
+        // with a tab hold, and a new target of that link is noticed.
+        let holds = |what: &str| {
+            let r = if Reads::hold_in(src, &text) { "hold" } else { "don't hold" };
+            println!("{what}: the exported reads {r}");
+        };
+        src.set(copy(b"console.log('c')\n"));
+        holds("as exported");
+        src.remove("/dash");
+        src.symlink("/dash", "-x");
+        holds("a link to \"-\", new target");
+        src.remove("/dash");
+        src.symlink("/dash", "-");
+        holds("  and back");
         reads.clear();
         check(reads, "after clear");
         process::exit(ctx, [status as u64, 0, 0, 0, 0, 0])
@@ -111,6 +127,10 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     src.file("/lib/c.js", b"console.log('c')\n");
     src.file("/lib/d.js", b"console.log('d')\n");
     src.symlink("/link", "b.js");
+    src.symlink("/dash", "-");
+    src.file("/-", b"dash\n");
+    src.file("/-x", b"dash x\n");
+    src.file("/tab\tname", b"tab\n");
     let fds = Fds::new(p);
     let files = Files::new(fds, root);
     files.mount("/src", src); // a Source: an input, its reads recorded
@@ -145,7 +165,11 @@ fn copy(c: &'static [u8]) -> Tree {
         .file("/meta.txt", b"twelve bytes\n")
         .file("/lib/c.js", c)
         .file("/lib/d.js", b"console.log('d')\n")
-        .symlink("/link", "b.js");
+        .symlink("/link", "b.js")
+        .symlink("/dash", "-")
+        .file("/-", b"dash\n")
+        .file("/-x", b"dash x\n")
+        .file("/tab\tname", b"tab\n");
     t.hash();
     t
 }
