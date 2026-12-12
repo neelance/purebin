@@ -265,3 +265,15 @@ Reference paths are relative to the upstream repositories:
   rule keeps the smallest kernels without a heap, and keeps the trap
   path and code holding `mmu::MEM` (taken after the heap's lock) from
   allocating.
+- A revision counter instead of passes (Salsa's): one counter, bumped by
+  whatever can change readiness, keying every kept answer, in place of
+  the passes' state (~40 lines). The count of changes from outside
+  doesn't cover readiness: an aborted run's retry comes due by the clock,
+  `Source::set` from setup's steps or a handler bumps nothing, and
+  `last_ready` notes its input's tree when it sees it. A missed bump
+  would be a stale answer until something unrelated bumps it (a run that
+  never retries); today a missed one costs only caching, since every step
+  begins a pass. Caching outside steps is already had where it's used:
+  `in_pass` reused the last step's pass for nearly every wait (527 of
+  534 in devserver, all in four other kernels) and 30 of 30 dashboard
+  requests.
