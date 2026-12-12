@@ -160,6 +160,40 @@ Reference paths are relative to the upstream repositories:
 - **Durability** (Salsa's): skip verifying groups of inputs that rarely
   change (the store, embedded files) when only others moved.
 
+## Maps
+
+- **A map knows only what it merges.** Today a mapping asks for runs
+  with `g.run(tool, args, inputs)`, and `purebin_map::Graph` keeps every
+  run asked for: the map's readiness and failures are those runs', its
+  inputs as a node are those runs, and `Map::evaluate` counts users
+  (`Run::used`, `Run::unused`) to drop the results of runs a new
+  evaluation no longer asks for. Instead:
+  - Mappings call `tool.run(..)` and `g.merge(run)`; `Graph::run` and
+    the map's list of runs go. Merging *is* reading: the map reads the
+    outputs it merges, as a run reads its inputs, so a run nobody reads
+    (not merged, not an input of a merged run) isn't run, as everywhere
+    in the graph.
+  - The map's runs are the merged ones and what they reach through their
+    inputs (`purebin_graph::walk`); its readiness, failure report and
+    inputs come from those. Every program using `g.run` today
+    (bench-map, codegen, lazy, map-mounts, map-chain, map-reuse) only
+    asks for runs it merges or that a merged run reads, except
+    map-reuse, whose `on_slow` would be merged before `on_quick` (the
+    later merge wins, so `y.txt` still comes from `on_quick`).
+- **Dropping results of what nothing needs, at the graph level**, not in
+  maps: the evaluator already walks what its goals need before each
+  step; a node that leaves that list gets a new `Node` hook (say
+  `unneeded()`, empty by default), where a run lets go of its result
+  (what `Run::unused` does at zero users). With the harness's steps in a
+  task, the needed list is exactly what the goals wait for, the union of
+  every step begun, so a result is dropped only when no goal needs it
+  (a map re-evaluated after an edit no longer reading a deleted file's
+  run), never because a step ended. Disposing of a whole graph would be
+  an explicit action of its own, not needed yet.
+- Size of both: about +120 −150 (purebin-graph's hook and its call,
+  `Run` dropping its result there instead of counting users,
+  purebin-map without `Graph::run`, the six programs, docs).
+
 ## Action cache
 
 - **Skipping unchanged directories when checking reads**: remembering the
