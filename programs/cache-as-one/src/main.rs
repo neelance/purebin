@@ -35,10 +35,10 @@ fn setup(k: &mut Kernel) {
     let a = plain.run(&[], &[input.into()]);
     let b = as_one.run(&[], &[fs::cache_as_one(input).into()]);
     let both = graph::first_failure(&[a, b]);
-    k.exit_code(purebin_run::evaluate(purebin_timeline::steps(
-        both,
-        input.len(),
-        move |step, _| {
+    k.exit_code(purebin_run::task(async move {
+        loop {
+            let status = purebin_run::wait(both).await;
+            let step = input.at();
             if step == 0 {
                 show("plain", a);
                 show("cached as one", b);
@@ -48,11 +48,12 @@ fn setup(k: &mut Kernel) {
                 a.executions(),
                 b.executions()
             );
-            if let Some(label) = input.next(step) {
-                println!("-- {label}");
-            }
-        },
-    )));
+            let Some(label) = input.advance() else {
+                return status;
+            };
+            println!("-- {label}");
+        }
+    }));
 }
 
 /// Prints what `run` read of `/src`, leaving out the binary's reads under

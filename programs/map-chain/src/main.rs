@@ -86,10 +86,9 @@ fn setup(k: &mut Kernel) {
         }
     });
 
-    k.exit_code(purebin_run::evaluate(purebin_timeline::steps(
-        step,
-        input.len(),
-        move |n, status| {
+    k.exit_code(purebin_run::task(async move {
+        loop {
+            let status = purebin_run::wait(step).await;
             println!(
                 "   [gen ran {}x, size ran {}x, published {}x, exit {status}]",
                 generate.runs(),
@@ -107,11 +106,12 @@ fn setup(k: &mut Kernel) {
                     );
                 }
             }
-            if let Some(label) = input.next(n) {
-                println!("-- {label}");
-            }
-        },
-    )));
+            let Some(label) = input.advance() else {
+                return status;
+            };
+            println!("-- {label}");
+        }
+    }));
 }
 
 /// What the program here (musl, stdio) calls.

@@ -23,9 +23,8 @@ use core::{iter, str};
 
 use purebin_fetch::download::Downloads;
 use purebin_git::syscalls;
-use purebin_machine::exit_code::Job;
 use purebin_machine::syscall::Errno;
-use purebin_machine::{Bytes, Kernel, Process, exit_code, print, println};
+use purebin_machine::{Bytes, Kernel, Process, print, println};
 use purebin_net::{Net, Sockets};
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{Dev, Files, Tree, Var};
@@ -253,12 +252,13 @@ fn setup(k: &mut Kernel) {
     }
     // Each command's status, observed one after another: the next is
     // needed only once the last one is reported.
-    let phases: Vec<&'static dyn Job> = runs
-        .iter()
-        .map(|&r| purebin_run::evaluate(r) as &'static dyn Job)
-        .collect();
-    k.exit_code(exit_code::phases(&phases, move |n, status| {
-        report(runs[n], n, status)
+    k.exit_code(purebin_run::task(async move {
+        let mut status = 0;
+        for (n, &run) in runs.iter().enumerate() {
+            status = purebin_run::wait(run).await;
+            report(run, n, status);
+        }
+        status
     }));
 }
 

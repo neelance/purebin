@@ -236,7 +236,7 @@ purebin_machine::handler! {
   one job: `k.exit_code(p)`, a process's exit status, or
   `k.exit_code(purebin_run::evaluate(run))`, a graph's. `k.serve(..)`
   names a server. `purebin_machine::exit_code`'s docs show the forms
-  (`first_failure`, `phases`) and when a program must be a tool's run
+  (`first_failure`, `purebin_run::task`) and when a program must be a tool's run
   rather than a process started at boot. A consumer of a failed run's
   output waits forever, so name the producer in the code too
   (`first_failure(&[build, run])`), or the kernel stops with 105.
@@ -362,7 +362,7 @@ Where to read on:
 | a program that makes a tree from its inputs (a build step) | `purebin_run::Tool`, `tool.run`: a run, mounted by the next | `programs/devserver` (npm), `programs/cache-hits` |
 | commands that change a tree one after another | a chain of runs, each one's input the last one's with its output over it (`purebin_posix::fs::overlay`) | `programs/git-clone` |
 | an input the harness builds, edited while a program runs | `purebin_posix::fs::Source` | `programs/trees`, `programs/reads` |
-| versions of an input, one after another (a test of what reruns) | `purebin_timeline::Timeline`, `purebin_timeline::steps` | `programs/devserver`, `programs/codegen` |
+| versions of an input, one after another (a test of what reruns) | `purebin_timeline::Timeline`, `purebin_run::task` | `programs/devserver`, `programs/codegen` |
 | read a host directory | `purebin_host::Host`, `host_dir!` (`host_dir!(path, git_files)`: only the files git lists) | `programs/hostfs` |
 | a server, restarted when what it read changed | `tool.run` named with `k.serve`; `net.serving(port, run)`, an input of its clients' runs | `programs/devserver` (its server) |
 | keep an input's last good value when it fails | `purebin_posix::fs::last_ready(var)` | `programs/last-ready`, `programs/devserver` |
@@ -375,7 +375,7 @@ Where to read on:
 | a program from the Nix store | `purebin_fetch::nix` | `programs/nix-hello` |
 | a git repository's tree | `purebin_git::Git` | `programs/git-tree` |
 | a file pinned by hash | `purebin_fetch::download` | |
-| report once the output is known, runs one after another | `purebin_machine::exit_code::phases` | `programs/child-reads`, `programs/nix-hello` |
+| report once the output is known, steps one after another | `purebin_run::task` (an `async` block: `wait`, `job`) | `programs/child-reads`, `programs/nix-hello` |
 | watch it live | `purebin_dashboard`, `purebin_dashboard_files` | `programs/devserver-host` |
 
 Work runs on demand: a value (an output, a map's tree, a checkout, a

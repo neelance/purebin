@@ -7,7 +7,7 @@
 #![no_std]
 #![no_main]
 
-use purebin_machine::{Kernel, exit_code};
+use purebin_machine::Kernel;
 use purebin_posix::fs::Tree;
 use purebin_posix::{fd, mem, process};
 use purebin_run::Tool;
@@ -56,8 +56,8 @@ fn setup(k: &mut Kernel) {
     let inputs = [input.into(), store.into()];
     let first = tool.run(&[], &inputs);
     let again = tool.run(&["again"], &inputs);
-    k.exit_code(exit_code::phases(
-        &[purebin_run::evaluate(first), purebin_run::evaluate(again)],
-        |_, _| {},
-    ));
+    k.exit_code(purebin_run::task(async move {
+        purebin_run::wait(first).await;
+        purebin_run::wait(again).await
+    }));
 }

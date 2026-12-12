@@ -15,7 +15,7 @@ use alloc::vec::Vec;
 use core::cell::Cell;
 
 use purebin_graph::{ExitCode, Node, Step};
-use purebin_machine::{Kernel, Subsystem, exit_code, println};
+use purebin_machine::{Kernel, Subsystem, println};
 
 purebin_machine::entry!(setup);
 
@@ -104,13 +104,12 @@ fn setup(k: &mut Kernel) {
         })
         .collect();
     let all: &'static All = Box::leak(Box::new(All(asks)));
-    k.exit_code(exit_code::phases(
-        &[purebin_run::evaluate(all)],
-        |_, status| {
-            println!(
-                "{ASKS} asks answered in {} round(s); exit {status}",
-                OUTSIDE.rounds.get()
-            );
-        },
-    ));
+    k.exit_code(purebin_run::task(async move {
+        let status = purebin_run::wait(all).await;
+        println!(
+            "{ASKS} asks answered in {} round(s); exit {status}",
+            OUTSIDE.rounds.get()
+        );
+        status
+    }));
 }

@@ -11,7 +11,7 @@
 use core::str;
 
 use purebin_fetch::download::Downloads;
-use purebin_machine::{Kernel, Process, exit_code, println};
+use purebin_machine::{Kernel, Process, println};
 use purebin_net::Net;
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{Files, Tree, Var};
@@ -45,24 +45,23 @@ fn setup(k: &mut Kernel) {
     let b = version.run(&[], &[src(NPM_24).into()]);
     // Both runs' statuses; b's output is read below.
     let ran = graph::first_failure(&[a, b]);
-    k.exit_code(exit_code::phases(
-        &[purebin_run::evaluate(ran)],
-        move |_, _| {
-            let text = b.output().tree().read("/result.txt");
-            let text = text.as_deref().unwrap_or(b"(nothing)\n");
-            println!(
-                "b's output: {}",
-                str::from_utf8(text).unwrap_or("?").trim_end()
-            );
-            println!(
-                "a: ran {}x, {} cache hits; b: ran {}x, {} cache hits",
-                a.executions(),
-                a.hits(),
-                b.executions(),
-                b.hits()
-            );
-        },
-    ));
+    k.exit_code(purebin_run::task(async move {
+        let status = purebin_run::wait(ran).await;
+        let text = b.output().tree().read("/result.txt");
+        let text = text.as_deref().unwrap_or(b"(nothing)\n");
+        println!(
+            "b's output: {}",
+            str::from_utf8(text).unwrap_or("?").trim_end()
+        );
+        println!(
+            "a: ran {}x, {} cache hits; b: ran {}x, {} cache hits",
+            a.executions(),
+            a.hits(),
+            b.executions(),
+            b.hits()
+        );
+        status
+    }));
 }
 
 /// What the program here (musl, stdio) calls.

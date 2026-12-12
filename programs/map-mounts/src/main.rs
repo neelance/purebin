@@ -78,10 +78,9 @@ fn setup(k: &mut Kernel) {
     });
     // The step's status, observed for each version of the config: a.h as
     // published, then the next version.
-    k.exit_code(purebin_run::evaluate(purebin_timeline::steps(
-        step,
-        config.len(),
-        move |n, _| {
+    k.exit_code(purebin_run::task(async move {
+        loop {
+            let status = purebin_run::wait(step).await;
             let text = step.reader().tree().read("/a.h");
             let text = text.as_deref().unwrap_or(b"(missing)\n");
             println!(
@@ -92,9 +91,10 @@ fn setup(k: &mut Kernel) {
             for line in str::from_utf8(text).unwrap_or("?").lines().skip(1) {
                 println!("  {line}");
             }
-            if let Some(label) = config.next(n) {
-                println!("-- {label}");
-            }
-        },
-    )));
+            let Some(label) = config.advance() else {
+                return status;
+            };
+            println!("-- {label}");
+        }
+    }));
 }

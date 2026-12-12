@@ -92,10 +92,10 @@ fn setup(k: &mut Kernel) {
 
     // The step's status, observed for each version of the input: what ran,
     // what came from the cache, parts of the tree.
-    k.exit_code(purebin_run::evaluate(purebin_timeline::steps(
-        step,
-        input.len(),
-        move |n, _| {
+    k.exit_code(purebin_run::task(async move {
+        loop {
+            let status = purebin_run::wait(step).await;
+            let n = input.at();
             println!(
                 "   [gen ran {}x, published {}x]",
                 generate.runs(),
@@ -115,11 +115,12 @@ fn setup(k: &mut Kernel) {
                 }
                 _ => {}
             }
-            if let Some(label) = input.next(n) {
-                println!("-- {label}");
-            }
-        },
-    )));
+            let Some(label) = input.advance() else {
+                return status;
+            };
+            println!("-- {label}");
+        }
+    }));
 }
 
 /// The output tree: its files and sizes.

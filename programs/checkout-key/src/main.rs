@@ -14,7 +14,7 @@ use core::str;
 
 use purebin_fetch::download::Downloads;
 use purebin_git::Git;
-use purebin_machine::{Kernel, Process, exit_code, println};
+use purebin_machine::{Kernel, Process, println};
 use purebin_net::Net;
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{Files, Tree, Var};
@@ -50,20 +50,19 @@ fn setup(k: &mut Kernel) {
     let c = show.run(&[], &[branch.into()]);
     // The three runs' statuses; b's output is read below.
     let ran = graph::first_failure(&[a, b, c]);
-    k.exit_code(exit_code::phases(
-        &[purebin_run::evaluate(ran)],
-        move |_, _| {
-            let text = b.output().tree().read("/result.txt");
-            let text = text.as_deref().unwrap_or(b"(nothing)\n");
-            println!("b's output:");
-            for line in str::from_utf8(text).unwrap_or("?").lines() {
-                println!("{line}");
-            }
-            for (name, x) in [("a", a), ("b", b), ("c", c)] {
-                println!("{name}: ran {}x, {} cache hits", x.executions(), x.hits());
-            }
-        },
-    ));
+    k.exit_code(purebin_run::task(async move {
+        let status = purebin_run::wait(ran).await;
+        let text = b.output().tree().read("/result.txt");
+        let text = text.as_deref().unwrap_or(b"(nothing)\n");
+        println!("b's output:");
+        for line in str::from_utf8(text).unwrap_or("?").lines() {
+            println!("{line}");
+        }
+        for (name, x) in [("a", a), ("b", b), ("c", c)] {
+            println!("{name}: ran {}x, {} cache hits", x.executions(), x.hits());
+        }
+        status
+    }));
 }
 
 /// What the program here (musl, stdio) calls.

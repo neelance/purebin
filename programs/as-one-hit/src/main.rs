@@ -51,10 +51,10 @@ fn setup(k: &mut Kernel) {
     );
     let out = fs::cache_as_one(make.output().at("/out"));
     let sum = sum.run(&[], &[out.into(), input.into()]);
-    k.exit_code(purebin_run::evaluate(purebin_timeline::steps(
-        sum,
-        input.len(),
-        move |step, _| {
+    k.exit_code(purebin_run::task(async move {
+        loop {
+            let status = purebin_run::wait(sum).await;
+            let step = input.at();
             println!(
                 "make: ran {}x, {} hits; sum: ran {}x, {} hits; make's contents read {}x",
                 make.executions(),
@@ -66,11 +66,12 @@ fn setup(k: &mut Kernel) {
             if step == 1 {
                 cache.evict(b"none");
             }
-            if let Some(label) = input.next(step) {
-                println!("-- {label}");
-            }
-        },
-    )));
+            let Some(label) = input.advance() else {
+                return status;
+            };
+            println!("-- {label}");
+        }
+    }));
 }
 
 /// What `make` and `sum` (musl, stdio) call.

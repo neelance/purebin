@@ -14,7 +14,7 @@ use alloc::string::String;
 
 use purebin_fetch::download::Downloads;
 use purebin_graph::{ExitCode, Node};
-use purebin_machine::{Bytes, Kernel, exit_code, print, println};
+use purebin_machine::{Bytes, Kernel, print, println};
 use purebin_net::{Net, Serving, Sockets};
 use purebin_posix::fs::{Tree, Var};
 use purebin_posix::{fd, fs, process};
@@ -133,41 +133,39 @@ fn setup(k: &mut Kernel) {
         npm: s.npm,
     }));
     let last = app.len() - 1;
-    let versions = purebin_timeline::steps(observed, last, move |step, _| {
-        print!("{}", response(get));
-        let npm = s.npm.last_execution();
-        let npm_last = match npm.state {
-            State::Exited(code) => code,
-            _ => 999, // not a run that ended
-        };
-        println!(
-            "   [npm ran {}x, {} cache hits, {} published, last exit {npm_last}{}; server ran {}x; fetch ran {}x]",
-            s.npm.executions(),
-            s.npm.hits(),
-            s.npm.publishes(),
-            if npm.cached { " from the cache" } else { "" },
-            s.server.executions(),
-            get.executions(),
-        );
-        // What npm installed with semver, compared file by file with what
-        // npm installs on Linux from the same lockfile
-        // (expected_files/app/node_modules, and its listing).
-        if step == SEMVER {
-            fs::export_tree_from(&Var::tree(s.npm.output()), "/app/node_modules");
-        }
-        if let Some(next) = app.next(step) {
-            println!("-- {next}");
-        }
-    });
-    k.exit_code(exit_code::phases(
-        &[purebin_run::evaluate(versions), purebin_run::evaluate(tree)],
-        move |i, _| {
-            if i == 1 {
-                print!("{}", response(tree));
-                println!("-- done");
+    k.exit_code(purebin_run::task(async move {
+        for step in 0..last {
+            purebin_run::wait(observed).await;
+            print!("{}", response(get));
+            let npm = s.npm.last_execution();
+            let npm_last = match npm.state {
+                State::Exited(code) => code,
+                _ => 999, // not a run that ended
+            };
+            println!(
+                "   [npm ran {}x, {} cache hits, {} published, last exit {npm_last}{}; server ran {}x; fetch ran {}x]",
+                s.npm.executions(),
+                s.npm.hits(),
+                s.npm.publishes(),
+                if npm.cached { " from the cache" } else { "" },
+                s.server.executions(),
+                get.executions(),
+            );
+            // What npm installed with semver, compared file by file with what
+            // npm installs on Linux from the same lockfile
+            // (expected_files/app/node_modules, and its listing).
+            if step == SEMVER {
+                fs::export_tree_from(&Var::tree(s.npm.output()), "/app/node_modules");
             }
-        },
-    ));
+            if let Some(next) = app.advance() {
+                println!("-- {next}");
+            }
+        }
+        let status = purebin_run::wait(tree).await;
+        print!("{}", response(tree));
+        println!("-- done");
+        status
+    }));
 }
 
 /// What `run`, a `fetch`, printed: its output's `/response`.

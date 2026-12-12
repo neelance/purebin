@@ -56,18 +56,18 @@ fn setup(k: &mut Kernel) {
     // Known once all three succeeded, or as soon as one failed; strict
     // then waits, its status unknown.
     let all = graph::first_failure(&[check, strict, lenient]);
-    k.exit_code(purebin_run::evaluate(purebin_timeline::steps(
-        all,
-        input.len(),
-        move |step, _| {
+    k.exit_code(purebin_run::task(async move {
+        loop {
+            let status = purebin_run::wait(all).await;
             show("check", check);
             show("strict", strict);
             show("lenient", lenient);
-            if let Some(label) = input.next(step) {
-                println!("-- {label}");
-            }
-        },
-    )));
+            let Some(label) = input.advance() else {
+                return status;
+            };
+            println!("-- {label}");
+        }
+    }));
 }
 
 /// What the program here (musl, stdio) calls.

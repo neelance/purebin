@@ -9,7 +9,7 @@
 
 use purebin_fetch::download::Downloads;
 use purebin_graph::Node;
-use purebin_machine::{Kernel, exit_code, println};
+use purebin_machine::{Kernel, println};
 use purebin_map::Map;
 use purebin_net::Net;
 use purebin_posix::fs::{Source, Tree};
@@ -68,16 +68,15 @@ fn setup(k: &mut Kernel) {
 
     // Both runs' codes combined; once known, a report of what ran.
     let ran = graph::first_failure(&[hello, fails]);
-    k.exit_code(exit_code::phases(
-        &[purebin_run::evaluate(ran)],
-        move |_, _| {
-            println!(
-                "map: gen ran {}x; hello's store path here: {}",
-                generate.runs(),
-                closure.ready()
-            );
-        },
-    ));
+    k.exit_code(purebin_run::task(async move {
+        let status = purebin_run::wait(ran).await;
+        println!(
+            "map: gen ran {}x; hello's store path here: {}",
+            generate.runs(),
+            closure.ready()
+        );
+        status
+    }));
 }
 
 /// The tool "say" (`user/say.rs`) prints its first argument and exits with

@@ -7,7 +7,7 @@
 #![no_main]
 
 use purebin_fetch::download::Downloads;
-use purebin_machine::{Kernel, exit_code};
+use purebin_machine::Kernel;
 use purebin_net::Net;
 use purebin_node::Node;
 use purebin_posix::fs::Tree;
@@ -29,8 +29,8 @@ fn setup(k: &mut Kernel) {
     // ended, so they don't share the CPU.
     let jit = tool.run(&["/bench/bench.js"], &[node.store().into()]);
     let jitless = tool.run(&["--jitless", "/bench/bench.js"], &[node.store().into()]);
-    k.exit_code(exit_code::phases(
-        &[purebin_run::evaluate(jit), purebin_run::evaluate(jitless)],
-        |_, _| {},
-    ));
+    k.exit_code(purebin_run::task(async move {
+        purebin_run::wait(jit).await;
+        purebin_run::wait(jitless).await
+    }));
 }

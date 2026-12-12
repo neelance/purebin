@@ -9,9 +9,9 @@
 //! (`purebin_run::graph`) and steps it when no thread can run; the machine
 //! itself doesn't know it. A process isn't a node. The graph and processes
 //! meet only at the kernel's exit code, which a process gives, or a graph
-//! evaluated (`purebin_run::evaluate`), or several one after another
-//! (`purebin_machine::exit_code::phases`). Tested on the host with
-//! `cargo test -p purebin-graph`.
+//! evaluated (`purebin_run::evaluate`, a harness's steps as a
+//! `purebin_run::task`, which may wait for a process). Tested on the host
+//! with `cargo test -p purebin-graph`.
 //!
 //! The model is a lazy language's. *Leaves* change only from outside: a
 //! harness's edits, the host, a fetch. *Results* are functions of their

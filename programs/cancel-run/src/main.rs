@@ -17,7 +17,7 @@ use alloc::string::String;
 use core::cell::Cell;
 
 use purebin_graph::{Node, Step};
-use purebin_machine::{Kernel, exit_code, println};
+use purebin_machine::{Kernel, println};
 use purebin_posix::fs::{Tree, Var};
 use purebin_posix::{fd, mem, process, thread};
 use purebin_run::execution::State;
@@ -65,7 +65,7 @@ impl Node for EditWhileRunning {
             return Step::Waits;
         }
         let before = self.run.execution_ready();
-        self.src.next(0);
+        self.src.advance();
         self.ready.set((before, self.run.execution_ready()));
         self.done.set(true);
         Step::Moved
@@ -105,12 +105,14 @@ fn setup(k: &mut Kernel) {
         graph::goal(e);
     }
     let both = graph::first_failure(&[runs[0].0, runs[1].0]);
-    k.exit_code(exit_code::phases(&[purebin_run::evaluate(both)], move |_, _| {
+    k.exit_code(purebin_run::task(async move {
+        let status = purebin_run::wait(both).await;
         for ((run, _, edit), e) in runs.iter().zip(edits) {
             let out = run.output().tree().read("/out.txt").map(|b| String::from_utf8_lossy(&b[..]).replace('\n', " ")).unwrap_or_default();
             let (before, after) = e.ready.get();
             println!("{edit}: execution ready before the edit {before}, after {after}; executed {}x, {} cancelled; out.txt: {}", run.executions(), run.cancels(), out.trim_end());
         }
+        status
     }));
 }
 

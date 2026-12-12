@@ -6,7 +6,7 @@
 #![no_main]
 
 use purebin_fetch::download::Downloads;
-use purebin_machine::{Kernel, exit_code};
+use purebin_machine::Kernel;
 use purebin_net::Net;
 use purebin_posix::fs::{Tree, Var};
 use purebin_posix::poll::Poll;
@@ -109,12 +109,11 @@ fn setup(k: &mut Kernel) {
     );
     // Its status; once known, the bundle and its metafile are sent to the
     // host.
-    k.exit_code(exit_code::phases(
-        &[purebin_run::evaluate(run)],
-        move |_, _| {
-            let out = Var::tree(run.output());
-            fs::export_from(&out, "/out/bundle.js");
-            fs::export_from(&out, "/out/meta.json");
-        },
-    ));
+    k.exit_code(purebin_run::task(async move {
+        let status = purebin_run::wait(run).await;
+        let out = Var::tree(run.output());
+        fs::export_from(&out, "/out/bundle.js");
+        fs::export_from(&out, "/out/meta.json");
+        status
+    }));
 }

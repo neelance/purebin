@@ -1,8 +1,8 @@
 # many-nodes
 
 A run of `hello` (`programs/hello-asm`'s binary, `bin/hello` links to
-it; a tool without inputs) exits with 3; its status is observed through 300 nested reports
-(`purebin_timeline::steps`, one step each), each a node whose input is the one below:
+it; a tool without inputs) exits with 3; its status is observed through 300 nested tasks
+(`purebin_run::task`), each a node waiting for the one below:
 301 nodes the goal needs. The kernel prints how many reports ran and
 exits with the status.
 

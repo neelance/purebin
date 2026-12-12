@@ -12,7 +12,7 @@ use alloc::vec::Vec;
 use core::str;
 
 use purebin_fetch::download::Downloads;
-use purebin_machine::{Kernel, exit_code, println};
+use purebin_machine::{Kernel, println};
 use purebin_net::Net;
 use purebin_posix::{fs, random};
 use purebin_run::Tool;
@@ -48,21 +48,20 @@ fn setup(k: &mut Kernel) {
     // The run's status; once known, what its /nix/store held: only hello's
     // closure, not the fetcher's curl, which the same downloads' store has
     // too.
-    k.exit_code(exit_code::phases(
-        &[purebin_run::evaluate(run)],
-        move |_, _| {
-            // Sorted without their hashes, which differ between pins
-            // and architectures.
-            let mut names: Vec<_> = fs::walk(&store.tree().view())
-                .into_iter()
-                .map(|(path, _)| path)
-                .filter(|path| !path.contains(&b'/'))
-                .map(|name| name[33..].to_vec())
-                .collect();
-            names.sort();
-            for name in names {
-                println!("/nix/store/{}", str::from_utf8(&name).unwrap_or("?"));
-            }
-        },
-    ));
+    k.exit_code(purebin_run::task(async move {
+        let status = purebin_run::wait(run).await;
+        // Sorted without their hashes, which differ between pins and
+        // architectures.
+        let mut names: Vec<_> = fs::walk(&store.tree().view())
+            .into_iter()
+            .map(|(path, _)| path)
+            .filter(|path| !path.contains(&b'/'))
+            .map(|name| name[33..].to_vec())
+            .collect();
+        names.sort();
+        for name in names {
+            println!("/nix/store/{}", str::from_utf8(&name).unwrap_or("?"));
+        }
+        status
+    }));
 }

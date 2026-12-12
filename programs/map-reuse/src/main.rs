@@ -6,7 +6,7 @@
 
 use core::str;
 
-use purebin_machine::{Kernel, exit_code, println};
+use purebin_machine::{Kernel, println};
 use purebin_map::Map;
 use purebin_net::Net;
 use purebin_posix::fs::{Source, Tree};
@@ -65,17 +65,16 @@ fn setup(k: &mut Kernel) {
         let _ = on_slow;
         g.merge(on_quick);
     });
-    k.exit_code(exit_code::phases(
-        &[purebin_run::evaluate(step)],
-        move |_, _| {
-            let y = step.reader().tree().read("/y.txt");
-            println!(
-                "y.txt: {}",
-                y.as_deref()
-                    .map_or("(none)", |b| str::from_utf8(b).unwrap_or("?"))
-                    .trim_end()
-            );
-            println!("slowcopy ran {}x", copy.runs());
-        },
-    ));
+    k.exit_code(purebin_run::task(async move {
+        let status = purebin_run::wait(step).await;
+        let y = step.reader().tree().read("/y.txt");
+        println!(
+            "y.txt: {}",
+            y.as_deref()
+                .map_or("(none)", |b| str::from_utf8(b).unwrap_or("?"))
+                .trim_end()
+        );
+        println!("slowcopy ran {}x", copy.runs());
+        status
+    }));
 }

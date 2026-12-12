@@ -24,7 +24,7 @@ use core::task::Poll;
 
 use purebin_cache::{Cache, Lookup};
 use purebin_graph::{ExitCode, Node, Step};
-use purebin_machine::{Bytes, Kernel, Process, exit_code, hash, println};
+use purebin_machine::{Bytes, Kernel, Process, hash, println};
 use purebin_net::Net;
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{Files, Tree, TreeBuilder, Var};
@@ -98,20 +98,15 @@ fn setup(k: &mut Kernel) {
         read.iter().map(|r| *r as &'static dyn ExitCode).collect();
     // The two trees are read back together, and each says what it found
     // once both have: their answers come in either order.
-    let report = move |phase: usize, _| match phase {
-        0 => read.iter().for_each(|r| r.say()),
-        1 => again.say(),
-        _ => {}
-    };
-    k.exit_code(exit_code::phases(
-        &[
-            purebin_run::evaluate(graph::first_failure(&codes)),
-            purebin_run::evaluate(again),
-            purebin_run::evaluate(kept),
-            purebin_run::evaluate(sum),
-        ],
-        report,
-    ));
+    let both = graph::first_failure(&codes);
+    k.exit_code(purebin_run::task(async move {
+        purebin_run::wait(both).await;
+        read.iter().for_each(|r| r.say());
+        purebin_run::wait(again).await;
+        again.say();
+        purebin_run::wait(kept).await;
+        purebin_run::wait(sum).await
+    }));
 }
 
 /// What `sum` (musl, stdio) calls.

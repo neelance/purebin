@@ -10,7 +10,7 @@ use core::str;
 
 use purebin_fetch::download::Downloads;
 use purebin_git::Git;
-use purebin_machine::{Kernel, exit_code, println};
+use purebin_machine::{Kernel, println};
 use purebin_net::Net;
 use purebin_posix::fs::Var;
 
@@ -39,23 +39,22 @@ fn setup(k: &mut Kernel) {
         git.checkout(URL, git.resolve(URL, rev, purebin_run::world()))
     };
     // The checkout's status (1 if it can't be had); once known, its tree.
-    k.exit_code(exit_code::phases(
-        &[purebin_run::evaluate(src)],
-        move |_, _| {
-            if src.failed() {
-                println!("{URL}: the checkout failed");
-                return;
+    k.exit_code(purebin_run::task(async move {
+        let status = purebin_run::wait(src).await;
+        if src.failed() {
+            println!("{URL}: the checkout failed");
+            return status;
+        }
+        println!("{URL} at {}", src.commit().unwrap_or_default());
+        let tree = Var::tree(src);
+        for path in purebin_map::files(&tree) {
+            let text = tree.read(&path);
+            let text = text.as_deref().unwrap_or(b"");
+            println!("  {path} ({} bytes)", text.len());
+            for line in str::from_utf8(text).unwrap_or("?").lines() {
+                println!("    {line}");
             }
-            println!("{URL} at {}", src.commit().unwrap_or_default());
-            let tree = Var::tree(src);
-            for path in purebin_map::files(&tree) {
-                let text = tree.read(&path);
-                let text = text.as_deref().unwrap_or(b"");
-                println!("  {path} ({} bytes)", text.len());
-                for line in str::from_utf8(text).unwrap_or("?").lines() {
-                    println!("    {line}");
-                }
-            }
-        },
-    ));
+        }
+        status
+    }));
 }

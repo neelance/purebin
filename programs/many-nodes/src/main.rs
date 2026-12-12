@@ -1,7 +1,7 @@
 //! Kernel whose graph is deeper than 256 nodes, so one pass of the
 //! scheduler must hold more: the exit status of a run of `hello` observed
-//! through 300 nested reports (`purebin_timeline::steps`, one step each),
-//! each a node needing the one below. See NOTES.md.
+//! through 300 nested tasks (`purebin_run::task`), each waiting for the
+//! one below. See NOTES.md.
 
 #![no_std]
 #![no_main]
@@ -42,11 +42,14 @@ fn setup(k: &mut Kernel) {
     );
     let mut code: &'static dyn ExitCode = hello.run(&[], &[]);
     for i in 0..DEPTH {
-        code = purebin_timeline::steps(code, 1, move |_, status| {
+        let below = code;
+        code = purebin_run::task(async move {
+            let status = purebin_run::wait(below).await;
             REPORTS.0.set(REPORTS.0.get() + 1);
             if i == DEPTH - 1 {
                 println!("{} reports of exit status {status}", REPORTS.0.get());
             }
+            status
         });
     }
     k.exit_code(purebin_run::evaluate(code));

@@ -39,10 +39,9 @@ fn setup(k: &mut Kernel) {
     let a = copy.run(&["/a.txt"], &[src.into()]);
     let b = copy.run(&["/b.txt"], &[src.into()]);
     let all = graph::first_failure(&[a, b]);
-    k.exit_code(purebin_run::evaluate(purebin_timeline::steps(
-        all,
-        4,
-        move |step, _| {
+    k.exit_code(purebin_run::task(async move {
+        for step in 0.. {
+            let status = purebin_run::wait(all).await;
             println!(
                 "   a: {} (executed {}x), b: {} (executed {}x)",
                 out(a),
@@ -63,11 +62,12 @@ fn setup(k: &mut Kernel) {
                     src.file("/b.txt", b"b2\n");
                     "b.txt edited"
                 }
-                _ => return,
+                _ => return status,
             };
             println!("-- {edit}");
-        },
-    )));
+        }
+        unreachable!()
+    }));
 }
 
 /// What the program here (musl, stdio) calls.

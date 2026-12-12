@@ -34,10 +34,9 @@ fn setup(k: &mut Kernel) {
     const ENTRIES: [(&str, &str); 3] = [("a", "/out/a"), ("b", "/out/b"), ("c", "/out/c")];
     let runs = ENTRIES.map(|(e, _)| snap.run(&[e], &[input.into()]));
     let all = graph::first_failure(&runs.map(|r| r as &'static dyn ExitCode));
-    k.exit_code(purebin_run::evaluate(purebin_timeline::steps(
-        all,
-        input.len(),
-        move |step, _| {
+    k.exit_code(purebin_run::task(async move {
+        loop {
+            let status = purebin_run::wait(all).await;
             for (run, (_, path)) in runs.iter().zip(ENTRIES) {
                 let out = run.output().tree().read(path);
                 println!(
@@ -53,11 +52,12 @@ fn setup(k: &mut Kernel) {
                 "executions {}: {taken} snapshots taken, {resumed} continued one",
                 snap.runs()
             );
-            if let Some(label) = input.next(step) {
-                println!("-- {label}");
-            }
-        },
-    )));
+            let Some(label) = input.advance() else {
+                return status;
+            };
+            println!("-- {label}");
+        }
+    }));
 }
 
 /// What `snap` (musl, pthreads, stdio) calls.

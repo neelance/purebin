@@ -6,6 +6,7 @@
 //! ```ignore
 //! k.exit_code(purebin_run::evaluate(tool.run(&[], &[src.into()])));  // a run's code
 //! k.exit_code(purebin_run::evaluate(purebin_run::graph::first_failure(&[a, b])));   // 0 once both are
+//! k.exit_code(purebin_run::task(async move { purebin_run::wait(a).await }));         // the harness's steps
 //! ```
 //!
 //! The machine knows none of this: it asks its subsystems to act while
@@ -23,7 +24,7 @@ use purebin_machine::{Job, Subsystem, clock, cores, subsystem};
 
 /// The kernel's evaluator: the goals, and the scheduler's state between
 /// steps.
-struct Graph(Evaluator);
+pub(crate) struct Graph(Evaluator);
 
 impl Subsystem for Graph {
     /// One step of the scheduler: the first needed node that isn't ready
@@ -88,8 +89,8 @@ unsafe impl Sync for Slot {}
 static GRAPH: Slot = Slot(Cell::new(None));
 
 /// The kernel's evaluator, made and registered (in setup) the first time
-/// something is evaluated or made a goal.
-fn graph() -> &'static Graph {
+/// something is evaluated, made a goal or a task.
+pub(crate) fn graph() -> &'static Graph {
     if let Some(g) = GRAPH.0.get() {
         return g;
     }
@@ -144,10 +145,9 @@ impl Job for Evaluated {
     }
 }
 
-/// `code`, a node of the graph (a tool's run, a timeline's,
-/// [`first_failure`] of several), as a job for `k.exit_code`, `k.serve` or
-/// `purebin_machine::exit_code::phases`. The evaluator computes it once
-/// it's begun.
+/// `code`, a node of the graph (a tool's run, [`first_failure`] of
+/// several, a [`task`](crate::task())), as a job for `k.exit_code` or
+/// `k.serve`. The evaluator computes it once it's begun.
 pub fn evaluate(code: &'static dyn ExitCode) -> &'static Evaluated {
     graph();
     Box::leak(Box::new(Evaluated(code)))

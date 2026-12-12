@@ -57,10 +57,10 @@ fn setup(k: &mut Kernel) {
     // The large file's blob is named by its bytes' SHA-256.
     let big: Vec<u8> = (0..1536 << 10).map(|i: usize| (i % 251) as u8).collect();
     let blob = hash::hex(&hash::sha256(&big)).into_bytes();
-    k.exit_code(purebin_run::evaluate(purebin_timeline::steps(
-        sum,
-        input.len(),
-        move |step, _| {
+    k.exit_code(purebin_run::task(async move {
+        loop {
+            let status = purebin_run::wait(sum).await;
+            let step = input.at();
             println!(
                 "make: ran {}x, {} cache hits; sum: ran {}x",
                 make.executions(),
@@ -70,11 +70,12 @@ fn setup(k: &mut Kernel) {
             if step == 1 {
                 cache.evict(&blob);
             }
-            if let Some(label) = input.next(step) {
-                println!("-- {label}");
-            }
-        },
-    )));
+            let Some(label) = input.advance() else {
+                return status;
+            };
+            println!("-- {label}");
+        }
+    }));
 }
 
 /// What `make` and `sum` (musl, stdio) call.

@@ -8,31 +8,24 @@
 //! k.exit_code(p);                                                  // p's exit status
 //! k.exit_code(purebin_run::evaluate(tool.run(&[], &[src.into()])));  // a graph's code
 //! k.exit_code(purebin_run::evaluate(purebin_run::graph::first_failure(&[a, b])));   // 0 once both are; known at the first failure
-//! k.exit_code(purebin_machine::exit_code::phases(&[p], |_, status| { /* report */ })); // p's status, after a report
-//! k.exit_code(purebin_machine::exit_code::phases(&[purebin_run::evaluate(read), purebin_run::evaluate(write)], |i, status| ..)); // one after the other
+//! k.exit_code(purebin_run::task(async move { /* wait, report, return a code */ })); // steps one after another
 //! ```
 //!
 //! A process and a graph meet only here: a process isn't a node of the
-//! graph. It starts when begun (at boot, or when its phase comes in
-//! [`phases`]), so what it mounts must be ready then. A program that waits
-//! for what the graph computes is a tool's run, and several runs whose
-//! codes combine are a graph (`purebin_run::graph::first_failure`). There
-//! is no implicit rule.
+//! graph. It starts when begun (at boot, or when a task waits for it:
+//! `purebin_run::job`), so what it mounts must be ready then. A program
+//! that waits for what the graph computes is a tool's run, and several
+//! runs whose codes combine are a graph
+//! (`purebin_run::graph::first_failure`). There is no implicit rule.
 
-use core::cell::Cell;
-use core::sync::atomic::{AtomicUsize, Ordering};
-
-use crate::process::Process;
-use crate::{kernel, process};
-
-/// The most phases one [`phases`] takes.
-pub const MAX: usize = 32;
+use crate::process::{self, Process};
 
 /// Something begun once that ends with a code: a process, a graph
-/// evaluated, [`phases`] of several. The kernel's exit code comes from one
+/// evaluated. The kernel's exit code comes from one
 /// ([`Kernel::exit_code`](crate::Kernel::exit_code)), and a server is one
-/// ([`Kernel::serve`](crate::Kernel::serve)). It's begun at boot or when
-/// its phase comes, and asked for its code whenever the kernel is idle.
+/// ([`Kernel::serve`](crate::Kernel::serve)). It's begun at boot (a
+/// process also when a task waits for it), and asked for its code
+/// whenever the kernel is idle.
 pub trait Job {
     /// Called once.
     fn begin(&self);
@@ -49,74 +42,5 @@ impl Job for Process {
     fn status(&self) -> Option<u32> {
         self.ended()
             .map(|e| e.status().unwrap_or(process::EXIT_ABORTED))
-    }
-}
-
-/// `jobs` one after another, as phases. Each begins once the one before it
-/// has its code and `report(i, code)` ran for it (job `i`). The code is the
-/// last one's. With one job, it's that job with a report once its code is
-/// known (what a process read, a run's output).
-///
-/// Phases are outside the graph: what a later phase needs isn't evaluated
-/// before it begins, and a phase's code is final once reported. Phases of
-/// versions of an input (a `Timeline`) are inside the graph:
-/// `purebin_timeline::steps`.
-pub fn phases(
-    jobs: &[&'static dyn Job],
-    report: impl Fn(usize, u32) + 'static,
-) -> &'static dyn Job {
-    assert!(
-        !jobs.is_empty() && jobs.len() <= MAX,
-        "phases: 1 to {MAX} jobs"
-    );
-    let mut all = [jobs[0]; MAX];
-    all[..jobs.len()].copy_from_slice(jobs);
-    kernel::leak_in_frames(Phases {
-        jobs: all,
-        len: jobs.len(),
-        report,
-        at: Cell::new(0),
-        code: Cell::new(None),
-    })
-}
-
-/// How many phases began after the first. Asking for the exit code may
-/// begin the next phase, which is progress: the kernel doesn't report a
-/// deadlock between phases.
-static PHASES_BEGUN: AtomicUsize = AtomicUsize::new(0);
-
-pub(crate) fn phases_begun() -> usize {
-    PHASES_BEGUN.load(Ordering::Relaxed)
-}
-
-struct Phases<F> {
-    /// The first `len` are the phases.
-    jobs: [&'static dyn Job; MAX],
-    len: usize,
-    report: F,
-    /// The phase begun last.
-    at: Cell<usize>,
-    /// The last phase's code, once reported.
-    code: Cell<Option<u32>>,
-}
-
-impl<F: Fn(usize, u32)> Job for Phases<F> {
-    fn begin(&self) {
-        self.jobs[0].begin();
-    }
-    fn status(&self) -> Option<u32> {
-        while self.code.get().is_none() {
-            let at = self.at.get();
-            let code = self.jobs[at].status()?;
-            (self.report)(at, code);
-            if at + 1 == self.len {
-                self.code.set(Some(code));
-            } else {
-                self.at.set(at + 1);
-                PHASES_BEGUN.fetch_add(1, Ordering::Relaxed);
-                self.jobs[at + 1].begin();
-            }
-        }
-        self.code.get()
     }
 }

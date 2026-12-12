@@ -9,7 +9,7 @@
 
 use purebin_fetch::download::Downloads;
 use purebin_fetch::nix::Closure;
-use purebin_machine::{Kernel, exit_code};
+use purebin_machine::Kernel;
 use purebin_net::Net;
 use purebin_posix::fs::Tree;
 use purebin_posix::{fs, mem, process, random, signal, time};
@@ -43,10 +43,10 @@ fn setup(k: &mut Kernel) {
         include_bytes!("../files/script.sql"),
     );
     // The second starts once the first ended.
-    k.exit_code(exit_code::phases(
-        &[purebin_run::evaluate(read), purebin_run::evaluate(write)],
-        |_, _| {},
-    ));
+    k.exit_code(purebin_run::task(async move {
+        purebin_run::wait(read).await;
+        purebin_run::wait(write).await
+    }));
 }
 
 /// The shell's run, a tool of its own, with arguments `args` and `stdin` on

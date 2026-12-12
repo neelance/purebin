@@ -49,23 +49,27 @@ fn setup(k: &mut Kernel) {
     let run = writer.run(&[], &[input.into()]);
     let out = run.output();
     let first: &'static Cell<(usize, usize)> = Box::leak(Box::new(Cell::new((0, 0))));
-    k.exit_code(purebin_run::evaluate(purebin_timeline::steps(run, 100, move |n, _| {
-        let size = out.tree().read("/data").map_or(0, |d| d.len());
-        let link = match out.tree().get("/link") {
-            Some(Item::Link(t)) => String::from_utf8_lossy(&t).into_owned(),
-            _ => String::from("(none)"),
-        };
-        match n {
-            9 => first.set(in_use()),
-            99 => {
-                let (heap, ram) = first.get();
-                let now = in_use();
-                println!("90 more executions (/data: {size} bytes, /link -> {link}): the heap grew by {} bytes, RAM by {} bytes", now.0 as isize - heap as isize, now.1 as isize - ram as isize);
-                return;
+    k.exit_code(purebin_run::task(async move {
+        for n in 0.. {
+            let status = purebin_run::wait(run).await;
+            let size = out.tree().read("/data").map_or(0, |d| d.len());
+            let link = match out.tree().get("/link") {
+                Some(Item::Link(t)) => String::from_utf8_lossy(&t).into_owned(),
+                _ => String::from("(none)"),
+            };
+            match n {
+                9 => first.set(in_use()),
+                99 => {
+                    let (heap, ram) = first.get();
+                    let now = in_use();
+                    println!("90 more executions (/data: {size} bytes, /link -> {link}): the heap grew by {} bytes, RAM by {} bytes", now.0 as isize - heap as isize, now.1 as isize - ram as isize);
+                    return status;
+                }
+                _ => {}
             }
-            _ => {}
+            // The run reads it, so a new value executes it again.
+            input.file("/n", if n % 2 == 0 { b"odd" } else { b"even" });
         }
-        // The run reads it, so a new value executes it again.
-        input.file("/n", if n % 2 == 0 { b"odd" } else { b"even" });
-    })));
+        unreachable!()
+    }));
 }

@@ -14,11 +14,9 @@ extern crate alloc;
 
 use alloc::format;
 use alloc::string::String;
-use core::sync::atomic::AtomicU64;
-use core::sync::atomic::Ordering::Relaxed;
 
 use purebin_fetch::download::Downloads;
-use purebin_machine::{Kernel, clock, cores, exit_code, println};
+use purebin_machine::{Kernel, clock, cores, println};
 use purebin_map::Map;
 use purebin_net::Net;
 use purebin_node::Node;
@@ -68,16 +66,12 @@ fn setup(k: &mut Kernel) {
         }
     });
 
-    static START: AtomicU64 = AtomicU64::new(0);
-    k.exit_code(exit_code::phases(
-        &[purebin_run::evaluate(warmup), purebin_run::evaluate(map)],
-        move |phase, code| {
-            let now = clock::uptime_ns();
-            if phase == 0 {
-                START.store(now, Relaxed);
-                return;
-            }
-            let ms = (now - START.load(Relaxed)) / 1_000_000;
+    k.exit_code(purebin_run::task(async move {
+        purebin_run::wait(warmup).await;
+        let start = clock::uptime_ns();
+        let code = purebin_run::wait(map).await;
+        {
+            let ms = (clock::uptime_ns() - start) / 1_000_000;
             let pages = map.reader().tree().files().len();
             let (taken, continued) = render.snapshots();
             println!(
@@ -87,8 +81,9 @@ fn setup(k: &mut Kernel) {
                 cores::count(),
                 render.most_at_once(),
             );
-        },
-    ));
+        }
+        code
+    }));
 }
 
 /// Item `i`'s JSON: a title and [`ROWS`] rows.

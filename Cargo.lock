@@ -197,6 +197,7 @@ version = "0.1.0"
 dependencies = [
  "purebin-machine",
  "purebin-posix",
+ "purebin-run",
 ]
 
 [[package]]
@@ -590,7 +591,6 @@ dependencies = [
  "purebin-machine",
  "purebin-posix",
  "purebin-run",
- "purebin-timeline",
 ]
 
 [[package]]
@@ -640,7 +640,6 @@ dependencies = [
  "purebin-machine",
  "purebin-posix",
  "purebin-run",
- "purebin-timeline",
 ]
 
 [[package]]
@@ -1175,7 +1174,6 @@ dependencies = [
  "purebin-machine",
  "purebin-posix",
  "purebin-run",
- "purebin-timeline",
 ]
 
 [[package]]

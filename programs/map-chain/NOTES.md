@@ -8,7 +8,7 @@ result; gen's headers are inputs of the size runs, not outputs of the
 map.
 
 The input is a timeline of edits, stepped through once the map has its
-result for each (`purebin_timeline::steps`), printing how often each
+result for each (`purebin_run::task`), printing how often each
 tool ran:
 
 - the first version: both gens and both sizes run;

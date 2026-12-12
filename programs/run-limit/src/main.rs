@@ -14,7 +14,7 @@ extern crate alloc;
 use alloc::format;
 
 use purebin_graph::ExitCode;
-use purebin_machine::{Kernel, Process, exit_code, println};
+use purebin_machine::{Kernel, Process, println};
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{Files, Tree, Var};
 use purebin_posix::{fd, mem, process, thread};
@@ -38,8 +38,9 @@ fn setup(k: &mut Kernel) {
         codes[i] = limited.run(&[name], &[]);
         codes[4 + i] = free.run(&[name], &[]);
     }
-    let all = purebin_run::evaluate(graph::first_failure(&codes));
-    k.exit_code(exit_code::phases(&[all], move |_, status| {
+    let all = graph::first_failure(&codes);
+    k.exit_code(purebin_run::task(async move {
+        let status = purebin_run::wait(all).await;
         println!(
             "limited to 2: ran {}x, at most {} at once",
             limited.runs(),
@@ -65,6 +66,7 @@ fn setup(k: &mut Kernel) {
             in_work(free)
         );
         println!("exit {status}");
+        status
     }));
 }
 

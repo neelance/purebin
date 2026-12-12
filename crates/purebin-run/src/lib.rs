@@ -47,6 +47,7 @@ extern crate alloc;
 pub(crate) mod engine;
 pub mod execution;
 pub mod graph;
+pub mod task;
 mod tool;
 mod world;
 
@@ -65,6 +66,7 @@ use purebin_graph::{ExitCode, Node, Step};
 use purebin_machine::{clock, hash};
 use purebin_posix::fs;
 use purebin_posix::fs::{FileSystem, Mounted, Reads, Subtree, Tree, Var};
+pub use task::{job, task, wait};
 pub use tool::Tool;
 use tool::Worker;
 pub use world::{World, world};

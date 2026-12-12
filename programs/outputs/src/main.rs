@@ -58,10 +58,10 @@ fn setup(k: &mut Kernel) {
         ),
     );
     let run = tool.run(&[], &[input.into()]);
-    k.exit_code(purebin_run::evaluate(purebin_timeline::steps(
-        run,
-        input.len(),
-        move |step, _| {
+    k.exit_code(purebin_run::task(async move {
+        loop {
+            let status = purebin_run::wait(run).await;
+            let step = input.at();
             let overlaid = input.tree().overlay(&run.output().tree());
             if step == 0 {
                 show(
@@ -83,11 +83,12 @@ fn setup(k: &mut Kernel) {
                 show("the input with it overlaid", &overlaid);
                 println!("executions: {}", run.executions());
             }
-            if let Some(label) = input.next(step) {
-                println!("-- {label}");
-            }
-        },
-    )));
+            let Some(label) = input.advance() else {
+                return status;
+            };
+            println!("-- {label}");
+        }
+    }));
 }
 
 /// What the program here (musl) calls.

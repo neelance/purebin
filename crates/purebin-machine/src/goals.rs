@@ -9,9 +9,9 @@ use core::sync::atomic::Ordering::Relaxed;
 use core::sync::atomic::{AtomicBool, AtomicU64};
 use core::{fmt, ptr};
 
+use crate::cores;
 use crate::kernel::get;
 use crate::subsystem::subsystems;
-use crate::{cores, exit_code};
 
 /// Panics at boot if the harness made processes but named no job (no exit
 /// code, nothing served), so nothing would ever run.
@@ -59,8 +59,8 @@ pub(crate) fn failures(each: &mut dyn FnMut(fmt::Arguments<'_>)) {
 /// While no thread can run, when the idle duty's pace says so
 /// (`purebin_duty::Pace`): asks the subsystems to act
 /// ([`Subsystem::idle`]; the graph's evaluator takes a step). If none does
-/// and the exit code is known, it exits with it. Asking for the exit code
-/// may begin its next phase. True if something was done.
+/// and the exit code is known, it exits with it. True if something was
+/// done.
 ///
 /// The exit code is asked for only if something may have changed it since
 /// it was last: a subsystem acted, or an event came ([`cores::event`]: a
@@ -80,7 +80,8 @@ pub(crate) fn idle() -> bool {
     if CHECKED_AT.swap(events, Relaxed) == events && !acted {
         return false;
     }
-    exit_code_known()
+    exit_code_known();
+    false
 }
 
 /// A subsystem acted since the exit code was last asked for.
@@ -112,13 +113,12 @@ pub fn at_idle(hook: fn()) {
 /// Once the exit code is known, the kernel's output is there: it exits with
 /// it, whatever else still runs or watches (a server, a run watching its
 /// inputs). It waits only while a subsystem holds the exit
-/// ([`Subsystem::holds_exit`]: writes to the host in flight). True if a
-/// phase began.
-fn exit_code_known() -> bool {
-    let before = exit_code::phases_begun();
-    match get().result.get(0).and_then(|c| c.status()) {
-        Some(code) if !subsystems().any(|s| s.holds_exit()) => exit(code),
-        _ => exit_code::phases_begun() != before,
+/// ([`Subsystem::holds_exit`]: writes to the host in flight).
+fn exit_code_known() {
+    if let Some(code) = get().result.get(0).and_then(|c| c.status())
+        && !subsystems().any(|s| s.holds_exit())
+    {
+        exit(code)
     }
 }
 

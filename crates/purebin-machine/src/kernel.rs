@@ -165,8 +165,8 @@ impl Kernel {
 
     /// The kernel's output: its exit code comes from `job`
     /// ([`exit_code`](crate::exit_code)). That's a process's exit status, a
-    /// graph's code (`purebin_run::evaluate`), or several one after another
-    /// ([`phases`](crate::exit_code::phases)). Once the code is known and
+    /// graph's code (`purebin_run::evaluate`), or the harness's steps one
+    /// after another (`purebin_run::task`). Once the code is known and
     /// nothing more can happen, the kernel exits with it, also while a
     /// server or a run it doesn't depend on still runs or watches. Called
     /// once.
@@ -207,8 +207,8 @@ impl Kernel {
     /// file system).
     ///
     /// It runs only if the harness names it as a job: the kernel's exit
-    /// code comes from it ([`exit_code`](Self::exit_code), at boot or as a
-    /// later [`phase`](crate::exit_code::phases)), or the harness serves it
+    /// code comes from it ([`exit_code`](Self::exit_code), at boot or when
+    /// a task waits for it: `purebin_run::job`), or the harness serves it
     /// ([`serve`](Self::serve)). What it mounts must be ready when it
     /// starts ([`exit_code`](crate::exit_code)). It runs once: a program to
     /// run again with other arguments is a tool's run each time.
@@ -276,17 +276,6 @@ impl Kernel {
         };
         get().programs.push(t, "programs");
         t
-    }
-}
-
-/// `value` moved for good into memory of its own from the page allocator,
-/// so the machine needs no heap.
-pub(crate) fn leak_in_frames<T: 'static>(value: T) -> &'static T {
-    let p = alloc_frames::<T>("a value");
-    // SAFETY: fresh memory, big enough and page-aligned, never freed.
-    unsafe {
-        p.write(value);
-        &*p
     }
 }
 

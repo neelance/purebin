@@ -7,7 +7,7 @@
 #![no_main]
 
 use purebin_machine::syscall::Errno;
-use purebin_machine::{Kernel, Process, exit_code, println};
+use purebin_machine::{Kernel, Process, println};
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{Files, Source, Tree};
 use purebin_posix::spawn::Processes;
@@ -64,10 +64,12 @@ fn setup(k: &mut Kernel) {
     // reader's read counts as the parent's (they share one read set), so a
     // rule or a cache key would hold it.
     let reads = files.inputs()[1]; // [0]: the root's
-    k.exit_code(exit_code::phases(&[parent], move |_, _| {
+    k.exit_code(purebin_run::task(async move {
+        let status = purebin_run::job(parent).await;
         println!("-- the program's reads of /src:");
         for line in reads.lines() {
             println!("{line}");
         }
+        status
     }));
 }

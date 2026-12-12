@@ -17,7 +17,7 @@
 use alloc::boxed::Box;
 
 use purebin_graph::{ExitCode, Node};
-use purebin_machine::{Kernel, clock, exit_code, println};
+use purebin_machine::{Kernel, clock, println};
 use purebin_posix::fs::Tree;
 use purebin_posix::{fd, mem, process};
 use purebin_run::execution::State;
@@ -85,13 +85,15 @@ fn setup(k: &mut Kernel) {
     let refused = refused.run(&[], &[]);
     let thrice: &'static Thrice = Box::leak(Box::new(Thrice(run, refused)));
     let start = clock::uptime_ns();
-    k.exit_code(exit_code::phases(&[purebin_run::evaluate(thrice)], move |_, status| {
+    k.exit_code(purebin_run::task(async move {
+        let status = purebin_run::wait(thrice).await;
         // Two waits, 50 and 100 ms: at least 150 ms in all.
         let waited = (clock::uptime_ns() - start) / 1_000_000 >= 150;
         let aborted = matches!(run.last_execution().state, State::Aborted(_));
         println!("writer: executed {}x, the last aborted: {aborted}; waited 150 ms or more: {waited}; status {status}", run.executions());
         let not_retried = matches!(refused.last_execution().state, State::Aborted(a) if !a.retry);
         println!("refused: executed {}x, aborted not to be retried: {not_retried}; status {:?}", refused.executions(), refused.status());
+        status
     }));
 }
 

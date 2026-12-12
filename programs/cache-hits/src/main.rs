@@ -1,5 +1,5 @@
 //! Kernel for the action cache's keys and hits: three parts, one after
-//! another (`purebin_machine::exit_code::phases`), each with its own
+//! another (`purebin_run::task`), each with its own
 //! tools. See NOTES.md.
 //!
 //! 1. Two tools with the same binary (`copy`): `a` and `b` have the same
@@ -27,15 +27,16 @@
 extern crate alloc;
 
 use alloc::string::String;
+use core::future::Future;
 use core::str;
 
 use purebin_graph::ExitCode;
-use purebin_machine::{Kernel, Process, exit_code, println};
+use purebin_machine::{Kernel, Process, println};
 use purebin_net::Net;
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{Files, Tree, Var};
 use purebin_posix::{fd, mem, process, thread};
-use purebin_run::{Run, Tool, graph};
+use purebin_run::{Run, Tool, graph, wait};
 use purebin_timeline::Timeline;
 
 purebin_machine::entry!(setup);
@@ -49,27 +50,22 @@ fn setup(k: &mut Kernel) {
     let (argv, argv_report) = argv(k);
     let (labelled, labelled_report) = labelled(k);
     // Each part's report once it's done, before the next starts.
-    k.exit_code(exit_code::phases(
-        &[
-            purebin_run::evaluate(hits),
-            purebin_run::evaluate(argv),
-            purebin_run::evaluate(labelled),
-        ],
-        move |part, _| match part {
-            0 => println!("== runs that differ only in their arguments"),
-            1 => {
-                argv_report();
-                println!("== a labelled tool's key");
-            }
-            _ => labelled_report(),
-        },
-    ));
+    k.exit_code(purebin_run::task(async move {
+        hits.await;
+        println!("== runs that differ only in their arguments");
+        wait(argv).await;
+        argv_report();
+        println!("== a labelled tool's key");
+        let status = wait(labelled).await;
+        labelled_report();
+        status
+    }));
 }
 
 /// Part 1: `a` and `b`, the same run of two tools with the same binary
 /// (`copy`), and `c`, a run mounting `b`'s output, over two versions of
 /// `/src`.
-fn hits(k: &mut Kernel) -> &'static dyn ExitCode {
+fn hits(k: &mut Kernel) -> impl Future<Output = u32> + 'static {
     let v0 = Tree::empty().file("/in.txt", b"one\n");
     let src = Timeline::new(&[
         ("the first", v0.clone()),
@@ -85,16 +81,22 @@ fn hits(k: &mut Kernel) -> &'static dyn ExitCode {
     // the second, a and b decide again (the code is unknown until they
     // have), and c executes again with b's new output.
     let ran = graph::first_failure(&[a, b, c]);
-    purebin_timeline::steps(ran, src.len(), move |step, _| match src.next(step) {
-        Some(label) => println!("-- {label}"),
-        None => println!(
-            "a: ran {}x, {} cache hits; b: ran {}x, {} cache hits",
-            a.executions(),
-            a.hits(),
-            b.executions(),
-            b.hits()
-        ),
-    })
+    async move {
+        loop {
+            let status = wait(ran).await;
+            let Some(label) = src.advance() else {
+                println!(
+                    "a: ran {}x, {} cache hits; b: ran {}x, {} cache hits",
+                    a.executions(),
+                    a.hits(),
+                    b.executions(),
+                    b.hits()
+                );
+                return status;
+            };
+            println!("-- {label}");
+        }
+    }
 }
 
 /// The tool `show` (`user/show.rs`), which shows what `/b/copy.txt` says.
