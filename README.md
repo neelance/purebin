@@ -39,9 +39,13 @@ Needs, on a Mac (Homebrew): rustup, qemu, podman (for its gvproxy:
 kernels that connect out, use the action cache or have ports reachable
 from the host), bazel-remote (the action cache). rustup is keg-only:
 put `/opt/homebrew/opt/rustup/bin` on the `PATH` if `cargo` is missing.
-On Linux (arm64 uses KVM, x86_64 emulates): rustup, QEMU
-(`qemu-system-aarch64`), gvproxy (Fedora: `gvisor-tap-vsock`; Debian:
-`gvproxy`), and bazel-remote's release binary on the `PATH`. The
+On Linux (KVM where `/dev/kvm` opens, for kernels of the host's
+architecture; GCE gives it on Intel machines with nested
+virtualization): rustup, QEMU (`qemu-system-aarch64`, and
+`qemu-system-x86_64` for x86_64 kernels), gvproxy (Fedora:
+`gvisor-tap-vsock`; Debian 13's 0.8.1 lacks `-subnet`: use upstream's
+release binary, 0.9.1 works), and bazel-remote's release binary on the
+`PATH`. The
 `Containerfile` is all of it, on Fedora (its comments say how to run
 the suite in it, also on a Mac in a Podman machine). `cargo doc` in `crates/purebin-all` builds the docs of every
 crate: what a harness uses is explained there, and this guide points to
