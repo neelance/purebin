@@ -58,15 +58,19 @@
 //!   - A tree's hash gives the key of its contents' record, `tree
 //!     <sha256> <size>` (its manifest). It's written when the tree is
 //!     used, unless the host has it: a small output (up to 1 MiB of files)
-//!     when it's stored, a larger one once an execution has it as an
-//!     input (`Engine::keep`). An output nobody uses isn't written.
+//!     when it's stored, else the part of an output an execution has as
+//!     an input (`Engine::keep`), all of it or the tree at a path of it
+//!     (`purebin_posix::fs::at`), under that part's own hash. What nobody
+//!     uses isn't written.
 //!   - A tree's hash and a path give the key of a record holding the hash
-//!     of the tree at that path. It's written when an execution has that
-//!     part of a run's output as an input (`Engine::keep_at`). A later
-//!     boot then knows the part's identity without the tree's contents
+//!     of the tree at that path, written with that part's contents. A
+//!     later boot then knows the part's identity without its contents
 //!     (`Load::hash_at`), which is all a variable cached as one
 //!     (`purebin_posix::fs::cache_as_one`) needs to decide: a boot whose
 //!     runs all hit reads none of its contents (`programs/as-one-hit`).
+//!     A run that needs the part's contents reads them by that hash
+//!     (`Load::load_at`), or, with no record, cuts them from the whole
+//!     tree's.
 //!   - Something fetched, under a key its fetcher makes
 //!     ([`Cache::named_blob`], [`Cache::named_tree`]): `blob <sha256>
 //!     <size>` for a downloaded file (`purebin_fetch::download`), or
@@ -155,9 +159,6 @@
 //! - A hit's manifest is read whole; its directories could be read as
 //!   they're opened.
 //! - A blob is read when first opened, one wait each; nothing reads ahead.
-//! - Contents are stored for a whole output, also when only a part of it
-//!   is used: per part, only its hash is stored (`Engine::keep_at`), and a
-//!   later boot loads the whole output's contents.
 //! - A small output (up to 1 MiB of files) is stored with its result,
 //!   used or not, since a hit reads it whole.
 //! - An output counts as used once an execution starts with it as an
@@ -323,7 +324,7 @@ pub struct Cache {
     /// known to be lost ([`TreeLoad::lost`]); storing it again replaces
     /// it.
     loads: RefCell<BTreeMap<[u8; 32], Rc<TreeLoad>>>,
-    /// The `(hash, path)` records the host has ([`keep_at`](Engine::keep_at)).
+    /// The `(hash, path)` records the host has ([`keep`](Engine::keep)).
     kept_at: RefCell<BTreeSet<Vec<u8>>>,
     loaded: Cell<usize>,
 }
@@ -706,6 +707,13 @@ impl Cache {
     #[doc(hidden)]
     pub fn contents_read(&self) -> usize {
         self.loaded.get()
+    }
+
+    /// For tests: true if the contents of the tree whose hash is `hash`
+    /// were stored or read this boot.
+    #[doc(hidden)]
+    pub fn contents_kept(&self, hash: &[u8; 32]) -> bool {
+        self.kept.borrow().contains_key(hash)
     }
 
     /// Itself as `&'static`: there's one cache, made once by [`open`].
@@ -1257,28 +1265,32 @@ impl Engine for Cache {
         let exported: Vec<Vec<u8>> = reads.iter().map(|r| r.export()).collect();
         self.store_result(&l1, output, &exported, status, terminal)
     }
-    /// Stores its contents unless the host has them (a hit's). If they
-    /// can't be had, a later boot's execution using it makes them again.
-    fn keep(&'static self, output: &Tree) {
-        if output.here().is_ok()
-            && let Err(e) = self.put_contents(output)
-        {
+    /// Stores the contents of the tree at `path` of `output` under that
+    /// part's own hash, and for a part, its hash under `output`'s hash and
+    /// `path`, unless the host has them (a hit's). A later boot then has
+    /// the part's identity without its contents (`TreeLoad::hash_at`), and
+    /// its contents without the rest (`TreeLoad::load_at`). If they can't
+    /// be had, a later boot's execution using them makes them again.
+    fn keep(&'static self, output: &Tree, path: &[u8]) {
+        let part = match path {
+            [] => output.clone(),
+            _ => output.at(&String::from_utf8_lossy(path)),
+        };
+        // Here once read (a hit's part, loaded on its own: at once).
+        if part.here().is_err() || !part.contains("") {
+            return;
+        }
+        if let Err(e) = self.put_contents(&part) {
             purebin_machine::klog!("cache: an output's contents can't be stored: {e:?}");
-        }
-    }
-    /// Stores the hash of the tree at `path` of `tree` under `tree`'s hash
-    /// and `path`, unless the host has it. A later boot then has the
-    /// identity there without the contents (`TreeLoad::hash_at`).
-    fn keep_at(&'static self, tree: &Tree, path: &[u8]) {
-        if tree.here().is_err() {
             return;
         }
-        let key = at_key(&tree.hash(), path);
-        if !self.kept_at.borrow_mut().insert(key.clone()) {
+        if path.is_empty() {
             return;
         }
-        let at = tree.at(&String::from_utf8_lossy(path)).hash();
-        self.put(b"ac", &key, [hex(&at).as_bytes(), b"\n"].concat());
+        let key = at_key(&output.hash(), path);
+        if self.kept_at.borrow_mut().insert(key.clone()) {
+            self.put(b"ac", &key, [hex(&part.hash()).as_bytes(), b"\n"].concat());
+        }
     }
 }
 
@@ -1292,8 +1304,10 @@ struct TreeLoad {
     lookup: RefCell<Option<Rc<Lookup>>>,
     /// The tree and its files' blobs once read. `None` if it can't be had.
     got: OnceCell<Option<(Tree, Vec<Vec<u8>>)>>,
-    /// Its `(hash, path)` records' reads ([`keep_at`](Engine::keep_at)).
+    /// Its `(hash, path)` records' reads ([`keep`](Engine::keep)).
     at: RefCell<Option<Rc<Lookup>>>,
+    /// The parts read on their own ([`load_at`](Load::load_at)), by path.
+    parts: RefCell<BTreeMap<Vec<u8>, Rc<TreeLoad>>>,
 }
 
 impl TreeLoad {
@@ -1308,6 +1322,7 @@ impl TreeLoad {
             lookup: RefCell::new(None),
             got,
             at: RefCell::new(None),
+            parts: RefCell::default(),
         }
     }
 
@@ -1328,12 +1343,35 @@ impl TreeLoad {
         Poll::Ready(self.got.get_or_init(|| got))
     }
 
-    /// True if it can't be had, or a blob its files are in was lost.
+    /// True if it can't be had, or a blob its files are in was lost, or
+    /// either is true of a part read on its own.
     fn lost(&self) -> bool {
-        match self.got.get() {
+        let own = match self.got.get() {
             Some(None) => true,
             Some(Some((_, blobs))) => self.cache.lost_any(blobs),
             None => false,
+        };
+        own || self.parts.borrow().values().any(|p| p.lost())
+    }
+
+    /// The hash its `(hash, path)` record holds, `None` if there's none
+    /// (or a damaged one); `Err` with the key woken while it's read.
+    fn at_record(&self, path: &[u8]) -> Result<Option<[u8; 32]>, u64> {
+        let key = self as *const TreeLoad as u64;
+        let l = self
+            .at
+            .borrow_mut()
+            .get_or_insert_with(|| self.cache.lookup())
+            .clone();
+        l.wake.set(Some(key));
+        let record = at_key(&self.hash, path);
+        match l.record(&record) {
+            None => Err(key),
+            Some(Some(r)) if let Some(hash) = unhex(r.trim_ascii()) => {
+                self.cache.kept_at.borrow_mut().insert(record);
+                Ok(Some(hash))
+            }
+            Some(_) => Ok(None),
         }
     }
 }
@@ -1378,17 +1416,49 @@ impl Load for TreeLoad {
         if let Some(Some(_)) = self.got.get() {
             return from_contents();
         }
-        let key = self as *const TreeLoad as u64;
-        let l = self
-            .at
-            .borrow_mut()
-            .get_or_insert_with(|| self.cache.lookup())
-            .clone();
-        l.wake.set(Some(key));
-        match l.record(&at_key(&self.hash, path)) {
-            None => Err(Some(key)),
-            Some(Some(r)) if let Some(hash) = unhex(r.trim_ascii()) => Ok(hash),
-            Some(_) => from_contents(), // no record (or a damaged one)
+        match self.at_record(path) {
+            Err(key) => Err(Some(key)),
+            Ok(Some(hash)) => Ok(hash),
+            Ok(None) => from_contents(),
+        }
+    }
+
+    /// The part's own contents, by the hash its `(hash, path)` record
+    /// holds; else, with no record or no contents of the part, cut from
+    /// the whole tree's.
+    fn load_at(&self, path: &[u8]) -> Result<Tree, Option<u64>> {
+        let whole = || Ok(self.load()?.at(&String::from_utf8_lossy(path)));
+        if path.is_empty() || self.got.get().is_some() {
+            return whole();
+        }
+        let part = self.parts.borrow().get(path).cloned();
+        let part = match part {
+            Some(part) => part,
+            None => {
+                let hash = match self.at_record(path) {
+                    Err(key) => return Err(Some(key)),
+                    Ok(None) => return whole(),
+                    Ok(Some(hash)) => hash,
+                };
+                let part = self
+                    .cache
+                    .loads
+                    .borrow_mut()
+                    .entry(hash)
+                    .or_insert_with(|| Rc::new(TreeLoad::new(self.cache, hash, None)))
+                    .clone();
+                self.parts.borrow_mut().insert(path.to_vec(), part.clone());
+                part
+            }
+        };
+        match part.load() {
+            Err(None) => {
+                // Not stored on its own: the part counts only as a part
+                // of the whole from now on.
+                self.parts.borrow_mut().remove(path);
+                whole()
+            }
+            other => other,
         }
     }
 }

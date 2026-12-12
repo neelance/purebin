@@ -6,7 +6,9 @@
 //! blob). `make`'s first result is a hit read back from the host, known by
 //! its hash. `sum`'s first result holds by the identity of `make`'s
 //! output's `/out` (a `(hash, path)` record), without reading `make`'s
-//! contents. See NOTES.md.
+//! contents. Then `sum.txt` changes, also forgotten: `sum` executes, over
+//! the part of `make`'s output it used, which alone was stored. See
+//! NOTES.md.
 
 #![no_std]
 #![no_main]
@@ -14,7 +16,7 @@
 use purebin_machine::{Kernel, Process, println};
 use purebin_net::Net;
 use purebin_posix::fd::Fds;
-use purebin_posix::fs::{Files, Source, Tree};
+use purebin_posix::fs::{Files, Source, Tree, Var};
 use purebin_posix::{fd, fs, mem, process};
 use purebin_run::Tool;
 
@@ -28,11 +30,13 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
         .file("/make.txt", b"make\n")
         .file("/sum.txt", b"sum\n");
     let v1 = v0.file("/make.txt", b"make, edited\n");
+    let v2 = v0.file("/sum.txt", b"sum, edited\n");
     let input = Source::new();
     input.set(v0.clone());
     let edits = [
         ("/make.txt edited", v1),
         ("/make.txt back; this boot's results forgotten", v0),
+        ("/sum.txt edited; this boot's results forgotten", v2),
     ];
     let make = Tool::new(k, "/bin/make", &["/src"], c_syscalls).files(
         "/bin",
@@ -64,7 +68,17 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
                 sum.hits(),
                 cache.contents_read()
             );
-            if step == 1 {
+            if step == 0 {
+                // Only the part `sum` used is stored, not all of `make`'s
+                // output.
+                let all = make.output().tree();
+                println!(
+                    "make's output stored: all of it {}, its /out {}",
+                    cache.contents_kept(&all.hash()),
+                    cache.contents_kept(&all.at("/out").hash())
+                );
+            }
+            if step >= 1 {
                 cache.evict(b"none");
             }
             let Some((label, tree)) = edits.next() else {

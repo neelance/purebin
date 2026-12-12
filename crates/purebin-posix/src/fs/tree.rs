@@ -38,8 +38,9 @@
 //! A whole tree may come later ([`Tree::stored`]), e.g. a run's output
 //! the action cache has by its hash. Until [`here`](Tree::here) says it's
 //! here, it has no contents to look at, and the tree at a path of it, or
-//! an overlay over or under it, comes later too. A run waits for its
-//! inputs to be here before it decides.
+//! an overlay over or under it, comes later too: the tree at a path of
+//! it comes from its store on its own ([`Load::load_at`]). A run waits
+//! for its inputs to be here before it decides.
 //!
 //! A file may be here only by its hash and size, its bytes fetched when a
 //! program opens it ([`Fetch`]), e.g. in a tree read from the action
@@ -90,6 +91,14 @@ pub trait Load {
     /// Once it has answered, it answers at once when asked again.
     fn hash_at(&self, path: &[u8]) -> Result<[u8; 32], Option<u64>> {
         Ok(self.load()?.at_bytes(path).hash())
+    }
+
+    /// The tree at `path` (normalized) of the tree it loads, answering as
+    /// [`load`](Self::load) does: what a program reading only that part
+    /// needs. By default it's cut from the tree loaded; a store may have
+    /// the part on its own.
+    fn load_at(&self, path: &[u8]) -> Result<Tree, Option<u64>> {
+        Ok(self.load()?.at_bytes(path))
     }
 }
 
@@ -721,10 +730,14 @@ impl Tree {
         }
         let root = match &l.how {
             How::Stored(_, load) => load.load()?.root(),
-            How::At(t, p) => {
-                t.here()?;
-                t.entry(p)
-            }
+            // Only the part, from its store, unless the whole is here.
+            How::At(t, p) => match t.later.as_ref().map(|l| &l.how) {
+                Some(How::Stored(_, load)) if !t.settle() => load.load_at(p)?.root(),
+                _ => {
+                    t.here()?;
+                    t.entry(p)
+                }
+            },
             How::Overlay => {
                 for l in self.layers() {
                     l.here()?;

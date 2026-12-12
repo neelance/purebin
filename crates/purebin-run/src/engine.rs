@@ -99,15 +99,14 @@ pub trait Engine {
         reads: &[&Reads],
         terminal: &[u8],
     ) -> Result<(), Errno>;
-    /// A run's output (its result's) is an input of an execution: kept
-    /// where a later boot's executions can have its contents (stored if
-    /// it wasn't). Nothing by default.
-    fn keep(&'static self, _output: &Tree) {}
-    /// The tree at `path` (normalized) of `tree` (a run's output, here)
-    /// is an input of an execution: the identity there kept where a
-    /// later boot can have it without the contents ([`Load::hash_at`](purebin_posix::fs::Load::hash_at)).
+    /// The tree at `path` (normalized; `b""` for all of it) of `output`,
+    /// a run's output (its result's), is used by an execution: kept where
+    /// a later boot's executions can have its contents (stored if it
+    /// wasn't), under that part's own hash, and its identity under
+    /// `output`'s and `path`, for a later boot to have without the
+    /// contents ([`Load::hash_at`](purebin_posix::fs::Load::hash_at)).
     /// Nothing by default.
-    fn keep_at(&'static self, _tree: &Tree, _path: &[u8]) {}
+    fn keep(&'static self, _output: &Tree, _path: &[u8]) {}
 }
 
 /// The plain engine: every run is executed, nothing is kept.

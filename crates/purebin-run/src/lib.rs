@@ -919,13 +919,9 @@ impl Var for RunOutput {
     fn lost(&self) -> bool {
         self.0.lost()
     }
-    /// The engine keeps it ([`Engine::keep`]), and the part's identity
-    /// ([`Engine::keep_at`]).
+    /// The engine keeps that part ([`Engine::keep`]).
     fn used(&self, tree: &Tree, at: &[u8]) {
-        engine::engine().keep(tree);
-        if !at.is_empty() {
-            engine::engine().keep_at(tree, at);
-        }
+        engine::engine().keep(tree, at);
     }
     /// The run, which keeps its result while its consumers hold it.
     fn hold(&self, holds: &mut Vec<Hold>) {

@@ -11,9 +11,11 @@ and the input at `/in/src`. The input moves through three versions
 (a `Source` setup's `async` block sets to each):
 
 1. both execute. `make`'s output is over 1 MiB: its record holds its
-   hash, and its contents are stored when `sum` executes over it
-   (`Var::used`), with the hash of its `/out` under its hash and the
-   path (`Engine::keep_at`, a `(hash, path)` record);
+   hash. When `sum` executes over its `/out` (`Var::used`), that part's
+   contents are stored under its own hash, and its hash under the
+   output's hash and the path (`Engine::keep`, a `(hash, path)`
+   record); the rest of the output isn't (the harness checks:
+   `Cache::contents_kept`);
 2. `/make.txt` edited: both execute again;
 3. `/make.txt` back, and this boot's results forgotten (`Cache::evict`
    of a blob nobody has: results are read from the host again). `make`'s
@@ -21,7 +23,11 @@ and the input at `/in/src`. The input moves through three versions
    `sum`'s first result read `/in` as one, its identity: it's known
    from `make`'s output's hash and the path by one record
    (`Tree::identified`, `Load::hash_at`), so `sum` hits without
-   `make`'s contents: read 0 times (`Cache::contents_read`).
+   `make`'s contents: read 0 times (`Cache::contents_read`);
+4. `/sum.txt` edited, and this boot's results forgotten again: `make`
+   hits, `sum` executes. Its input, `make`'s `/out`, is read by the hash
+   the `(hash, path)` record holds, from that part's own contents
+   (`Load::load_at`): read once.
 
-`expected.txt` is the kernel's output (checked by hand: the third
-phase's counts).
+`expected.txt` is the kernel's output (checked by hand: the last
+two phases' counts).
