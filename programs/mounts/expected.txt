@@ -3,6 +3,7 @@ mnt/../top.txt: "on the root"
 mount point is a directory: yes
 different st_dev: yes
 root lists mnt: yes
+deep lists store: yes
 mnt lists a.txt: yes, top.txt: no
 rename root -> mount: EXDEV
 rename mount -> root: EXDEV

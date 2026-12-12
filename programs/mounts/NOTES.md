@@ -14,13 +14,14 @@ root there, as the program does here):
 
 ```bash
 podman machine start   # if it isn't running; `podman machine stop` afterwards
-podman machine ssh 'd=$(mktemp -d) && cd $d && mkdir mnt ro && sudo mount -t tmpfs none mnt && sudo mount -t tmpfs none ro && sudo mkdir ro/sub && printf "read-only data" | sudo tee ro/data.txt >/dev/null && printf x | sudo tee ro/sub/x.txt >/dev/null && sudo mount -o remount,ro ro && cat > ./mounts && chmod +x ./mounts && sudo ./mounts; cd / && sudo umount $d/mnt $d/ro && sudo rm -rf $d' < bin/mounts
+podman machine ssh 'd=$(mktemp -d) && cd $d && mkdir -p mnt ro deep/store && sudo mount -t tmpfs none mnt && sudo mount -t tmpfs none deep/store && sudo mount -t tmpfs none ro && sudo mkdir ro/sub && printf "read-only data" | sudo tee ro/data.txt >/dev/null && printf x | sudo tee ro/sub/x.txt >/dev/null && sudo mount -o remount,ro ro && cat > ./mounts && chmod +x ./mounts && sudo ./mounts; cd / && sudo umount $d/mnt $d/deep/store $d/ro && sudo rm -rf $d' < bin/mounts
 ```
 
 What it covers: reading and writing a file on the mount, `..` out of the
 mount, the mount point as a directory with its own `st_dev`, the root's
-listing showing the mount point, `rename` across the mount in both
-directions (`EXDEV`) and within it, `rmdir` of the mount point (`EBUSY`),
+listing showing the mount point, a directory that exists only above a
+mount (`deep`, for `deep/store`) listing it, `rename` across the mount
+in both directions (`EXDEV`) and within it, `rmdir` of the mount point (`EBUSY`),
 `mkdir`, trailing-slash errors and `unlink` on the mount; symbolic links
 from the root into the mount and from the mount out of it (`../`); on the read-only
 file system: reading, listing, `pread`, `lseek`, and `EROFS` for opening

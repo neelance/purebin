@@ -216,6 +216,10 @@ unsafe extern "C" fn main() -> c_int {
             yes(listed(c".".as_ptr(), c"mnt".as_ptr())),
         );
         printf(
+            c"deep lists store: %s\n".as_ptr(),
+            yes(listed(c"deep".as_ptr(), c"store".as_ptr())),
+        );
+        printf(
             c"mnt lists a.txt: %s, top.txt: %s\n".as_ptr(),
             yes(listed(c"mnt".as_ptr(), c"a.txt".as_ptr())),
             yes(listed(c"mnt".as_ptr(), c"top.txt".as_ptr())),

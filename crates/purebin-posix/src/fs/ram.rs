@@ -13,9 +13,9 @@
 //! Creating a file or directory here creates any missing parent
 //! directories, which the overlay's copy-up and mount points need. A
 //! program never relies on it: [`Files`](super::Files) answers `ENOENT`
-//! for a missing parent first, as Linux does. A directory opens like a
-//! file, read-only; the descriptor's offset is then the position in its
-//! listing ([`read_dir`](Table::read_dir)).
+//! for a missing parent first, as Linux does. A directory is listed
+//! by the overlay, which merges it with what's below
+//! ([`children`](super::FileSystem::children)).
 //!
 //! File contents are [`Bytes`]. A file lets go of
 //! them when it's gone (unlinked and closed) or moves to a bigger buffer.
@@ -346,26 +346,6 @@ impl Table {
         };
         self.link(path, slot);
         slot
-    }
-
-    /// The entry of directory `dir` at listing position `pos`, and the
-    /// position after it; `None` at the end. Positions 0 and 1 are `.` and
-    /// `..`, returned as `dir` itself and its parent: callers name them.
-    /// Entries created or removed during a listing may or may not show up,
-    /// as on Linux.
-    pub(super) fn read_dir(&self, dir: usize, pos: usize) -> Option<(usize, usize)> {
-        let d = self.file(dir).path();
-        match pos {
-            0 => return Some((dir, 1)),
-            1 => return Some((self.find(parent(d)).unwrap_or(0), 2)),
-            _ => {}
-        }
-        self.children
-            .get(d)?
-            .range(pos - 2..)
-            .copied()
-            .find(|&i| self.file(i).is_child_of(d))
-            .map(|i| (i, i + 3))
     }
 
     /// Removes the empty directory at `path`.
@@ -867,13 +847,15 @@ impl FileSystem for Ram {
     }
     fn children(&self, node: usize) -> Vec<(Vec<u8>, usize)> {
         let t = self.table.borrow();
-        let mut out = Vec::new();
-        let mut pos = 2; // after `.` and `..`
-        while let Some((entry, next)) = t.read_dir(node, pos) {
-            out.push((t.file(entry).name().to_vec(), entry));
-            pos = next;
-        }
-        out
+        let d = t.file(node).path();
+        t.children
+            .get(d)
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|&i| t.file(i).is_child_of(d))
+            .map(|i| (t.file(i).name().to_vec(), i))
+            .collect()
     }
 }
 
@@ -923,38 +905,6 @@ impl OpenFile for RamFile {
     fn truncate(&self, ctx: &mut Ctx<'_>, len: usize) -> Result<(), Errno> {
         let r = self.table().truncate(self.file, len);
         r.map_err(|e| super::limit_error(ctx, self.fs, e))
-    }
-
-    /// Records start with `.` and `..`, then entries in slot order.
-    fn getdents(&self, out: &mut [u8], pos: usize) -> Result<(usize, usize), Errno> {
-        let fs = self.table();
-        let dir = self.file;
-        if !fs.file(dir).dir {
-            return Err(Errno::ENOTDIR);
-        }
-        super::put_dirents(out, pos, |pos| {
-            let (entry, next) = fs.read_dir(dir, pos)?;
-            let f = fs.file(entry);
-            let name: &[u8] = match pos {
-                0 => b".",
-                1 => b"..",
-                _ => f.name(),
-            };
-            let dtype = if f.link.is_some() {
-                super::DT_LNK
-            } else if f.dir {
-                super::DT_DIR
-            } else {
-                super::DT_REG
-            };
-            // The inode number as stat reports it.
-            Some((
-                f.origin.map_or(entry as u64 + 10, |o| o.1),
-                dtype,
-                name,
-                next,
-            ))
-        })
     }
 
     /// The contents as they are. The handle shares them, so a later write

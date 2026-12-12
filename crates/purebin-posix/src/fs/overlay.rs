@@ -15,7 +15,8 @@
 //! and what a copy keeps of an input (a file's contents, a link's target)
 //! is a recorded read.
 //! Deleting something below leaves a whiteout. A directory's listing
-//! merges the layer's entries with those below that it doesn't cover.
+//! merges the layer's entries with those below that it doesn't cover and
+//! what's mounted right under it.
 //! Below never changes.
 //!
 //! A run's output ([`Files::output_tree`]) is what it wrote, except under
@@ -24,8 +25,8 @@
 //! ([`Files::deleted_inputs`] names it).
 //!
 //! Shortcuts: renaming a directory that has entries below is `EXDEV`, as
-//! in overlayfs without `redirect_dir` (programs copy instead). A merged
-//! listing is taken when the directory is opened.
+//! in overlayfs without `redirect_dir` (programs copy instead). A
+//! directory's listing is taken when it's opened.
 
 use alloc::rc::Rc;
 use alloc::string::String;
@@ -453,39 +454,26 @@ impl Files {
         out
     }
 
-    /// For a layer's directory (`node` at `p`), the directory below whose
-    /// entries show through, if any: file system, node and path there.
-    fn shows_through(
-        &self,
-        r: &Resolved,
-        node: usize,
-        p: &[u8],
-    ) -> Option<(&'static dyn FileSystem, usize, Path)> {
-        if !r.under.overlaid || !self.is_layer(r.fs) || self.layer().is_opaque(node) {
-            return None;
-        }
-        self.below(p).filter(|(fs, n, _)| is_dir(&fs.stat(*n)))
-    }
-
     /// Opens directory `node` at walked path `w` for listing, if it is a
-    /// layer's directory with one below: the listing merges both, and
-    /// reading the one below is recorded. `None` otherwise.
+    /// layer's directory: every listing of one is [`entries`](Self::entries)
+    /// with what's below and the mounts right under it, so a directory
+    /// that exists only above a mount (`/nix` for `/nix/store`) lists it.
+    /// Reading the directory below, if one shows through, is recorded.
+    /// `None` for another file system's directory, which lists itself.
     pub(super) fn open_dir(
         &self,
         w: &Walked,
         node: usize,
     ) -> Result<Option<Rc<dyn OpenFile>>, Errno> {
-        let p = w.full.as_bytes();
-        let r = Resolved {
-            fs: w.fs,
-            rel: w.rel.clone(),
-            node: Ok(node),
-            under: w.under,
-        };
-        let Some((fs, under, rel)) = self.shows_through(&r, node, p) else {
+        if !self.is_layer(w.fs) {
             return Ok(None);
-        };
-        if let Some(reads) = self.reads(fs) {
+        }
+        let p = w.full.as_bytes();
+        if !self.layer().is_opaque(node)
+            && let Some((fs, under, rel)) = self.below(p)
+            && is_dir(&fs.stat(under))
+            && let Some(reads) = self.reads(fs)
+        {
             reads.opened(rel.as_bytes(), under, &fs.open(under, Access::READ)?);
         }
         let entries = self
