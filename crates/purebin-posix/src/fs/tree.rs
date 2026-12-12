@@ -742,8 +742,15 @@ impl Tree {
     }
 
     /// Its root directory; an empty one if it's a file, a link or
-    /// nothing, which is where an update starts.
-    fn root_dir(&self) -> Rc<Dir> {
+    /// nothing, which is where an update starts. Panics, naming `what`
+    /// was asked, if its contents aren't here yet: they'd look like
+    /// nothing, and an update or a listing of them would silently start
+    /// from an empty tree (a harness bug: [`here`](Self::here) first).
+    fn root_dir(&self, what: core::fmt::Arguments<'_>) -> Rc<Dir> {
+        assert!(
+            !self.pending(),
+            "tree: {what} on a tree whose contents aren't here yet"
+        );
         match &self.root() {
             Some(Entry::Dir(d)) => d.clone(),
             _ => Rc::new(Dir::default()),
@@ -973,12 +980,17 @@ impl Tree {
     fn with(&self, path: &str, entry: Option<Entry>) -> Tree {
         let parts = components(path.as_bytes());
         assert!(!parts.is_empty(), "tree: {path} is the root");
-        Tree::of(Rc::new(put(&self.root_dir(), &parts, entry)))
+        Tree::of(Rc::new(put(
+            &self.root_dir(format_args!("an update of {path}")),
+            &parts,
+            entry,
+        )))
     }
 
     /// This tree with a file at `path` holding `bytes`. Directories on the
     /// way are made. An update of a file, a link or nothing starts from an
-    /// empty directory.
+    /// empty directory. Every update (`file`, `dir`, `symlink`, `remove`)
+    /// panics on a tree whose contents aren't here yet ([`here`](Self::here)).
     pub fn file(&self, path: &str, bytes: &'static [u8]) -> Tree {
         self.file_bytes(path, Bytes::from_static(bytes))
     }
@@ -1187,7 +1199,8 @@ impl Tree {
     /// file is fetched ([`Fetch`]); one that can't be yet has no bytes
     /// ([`Item::File`]). Paths
     /// alone: [`files`](Self::files). A file or a link has no path but its
-    /// root, so it gives nothing.
+    /// root, so it gives nothing. Panics if its contents aren't here yet
+    /// ([`here`](Self::here)).
     pub fn walk(&self) -> Vec<(String, Item)> {
         fn go(d: &Dir, at: &str, out: &mut Vec<(String, Item)>) {
             for (name, e) in d.entries().iter() {
@@ -1199,7 +1212,7 @@ impl Tree {
             }
         }
         let mut out = Vec::new();
-        go(&self.root_dir(), "", &mut out);
+        go(&self.root_dir(format_args!("walk")), "", &mut out);
         out
     }
 
@@ -1232,7 +1245,7 @@ impl Tree {
 
     /// The paths of its regular files (absolute, sorted). Unlike
     /// [`walk`](Self::walk), it fetches no file's bytes; a directory known
-    /// by its hash is listed.
+    /// by its hash is listed. Panics if its contents aren't here yet.
     pub fn files(&self) -> Vec<String> {
         fn go(d: &Dir, at: &str, out: &mut Vec<String>) {
             for (name, e) in d.entries().iter() {
@@ -1245,7 +1258,7 @@ impl Tree {
             }
         }
         let mut out = Vec::new();
-        go(&self.root_dir(), "", &mut out);
+        go(&self.root_dir(format_args!("files")), "", &mut out);
         out
     }
 
@@ -1404,9 +1417,11 @@ impl TreeBuilder {
     }
 
     /// Everything at the top of `tree` at the top of this one, shared.
-    /// Directories of the same name are merged.
+    /// Directories of the same name are merged. Panics if `tree`'s
+    /// contents aren't here yet.
     pub fn merge(&mut self, tree: &Tree) {
-        for (name, e) in tree.root_dir().entries().iter() {
+        let root = tree.root_dir(format_args!("merge"));
+        for (name, e) in root.entries().iter() {
             match (e, self.root.entries.get(name)) {
                 (Entry::Dir(_), Some(_)) => {
                     let sub = self.root.sub(name);
