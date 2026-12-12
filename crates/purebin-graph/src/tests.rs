@@ -275,7 +275,7 @@ fn code() -> &'static Code {
 }
 
 #[test]
-fn first_failure_is_known_at_the_first_failure() {
+fn first_failure_is_the_first_in_order() {
     let (a, b) = (code(), code());
     let f = FirstFailure::new(&[a, b]);
     assert_eq!(f.status(), None);
@@ -283,10 +283,20 @@ fn first_failure_is_known_at_the_first_failure() {
     assert_eq!(f.status(), None); // b unknown yet
     b.0.set(Some(3));
     assert_eq!(f.status(), Some(3));
-    // Known at a failure even while another is unknown.
+    // A failure is known while a source after it is unknown...
     let (c, d) = (code(), code());
     c.0.set(Some(2));
-    assert_eq!(FirstFailure::new(&[d, c]).status(), Some(2));
+    assert_eq!(FirstFailure::new(&[c, d]).status(), Some(2));
+    // ...not while one before it is: that one may fail too, and its code
+    // is the one, whichever failed first.
+    let before = FirstFailure::new(&[d, c]);
+    assert_eq!(before.status(), None);
+    d.0.set(Some(1));
+    assert_eq!(before.status(), Some(1));
+    let (g, h) = (code(), code());
+    h.0.set(Some(2));
+    g.0.set(Some(0));
+    assert_eq!(FirstFailure::new(&[g, h]).status(), Some(2));
     // All 0: 0.
     let e = code();
     e.0.set(Some(0));
@@ -354,6 +364,7 @@ fn an_exit_code_behind_a_failure_is_known() {
     a.answer.set(Step::Waits);
     let behind: &'static After = Box::leak(Box::new(After(a)));
     let ok = code();
+    ok.0.set(Some(0));
     assert_eq!(status_of(behind), Some(BEHIND_FAILURE));
     assert_eq!(
         FirstFailure::new(&[ok, behind]).status(),

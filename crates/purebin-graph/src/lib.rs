@@ -145,9 +145,11 @@ fn sources(codes: &[&'static dyn ExitCode], what: &str) -> [Option<&'static dyn 
     all
 }
 
-/// 0 once every source is 0. Known as soon as one isn't: then the code is
-/// the first such source's, in order, of those known. A source behind a
-/// failure (a consumer of a failed run's output) is known as
+/// 0 once every source is 0; else the first source's code, in order,
+/// that isn't, known once it is and every source before it is known. So
+/// the code doesn't depend on which source finished first, and once known
+/// it stays; a failure needn't wait for the sources after it. A source
+/// behind a failure (a consumer of a failed run's output) is known as
 /// [`BEHIND_FAILURE`] ([`status_of`]).
 pub struct FirstFailure {
     codes: [Option<&'static dyn ExitCode>; MAX],
@@ -188,15 +190,13 @@ impl Node for FirstFailure {
 
 impl ExitCode for FirstFailure {
     fn status(&self) -> Option<u32> {
-        let mut all_zero = true;
         for c in self.codes.iter().flatten() {
-            match status_of(*c) {
-                Some(0) => {}
-                Some(code) => return Some(code),
-                None => all_zero = false,
+            match status_of(*c)? {
+                0 => {}
+                code => return Some(code),
             }
         }
-        all_zero.then_some(0)
+        Some(0)
     }
 }
 

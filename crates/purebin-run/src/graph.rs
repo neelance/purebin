@@ -158,8 +158,9 @@ pub fn in_pass<R>(f: impl FnOnce() -> R) -> R {
     purebin_graph::in_pass(subsystem::changes(), f)
 }
 
-/// 0 once every one of `codes` is 0; known as soon as one isn't, which
-/// is then the code (the first such in order, of those known): what is
+/// 0 once every one of `codes` is 0; else the first one's code, in order,
+/// that isn't, known once it is and every one before it is known (so the
+/// same inputs give the same code, whichever failed first): what is
 /// behind a failure (a consumer of a failed run's output) is known as
 /// [`EXIT_BEHIND_FAILURE`](purebin_machine::thread::EXIT_BEHIND_FAILURE)
 /// ([`purebin_graph::FirstFailure`]).

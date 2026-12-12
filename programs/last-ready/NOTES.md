@@ -12,6 +12,6 @@ source's `/in.txt`; `strict` and `lenient` copy check's output on.
   lenient's result stands (status 0, not executed again).
 
 The exit code is `first_failure(&[check, strict, lenient])`: known once
-all three succeeded, or as soon as one failed (the step where check
-fails doesn't wait for strict). Every output shows the last good tree
+all three succeeded, or once one failed and those before it are known
+(check is first: the step where check fails doesn't wait for strict). Every output shows the last good tree
 (`one` while check fails). Plain engine: every decision executes.
