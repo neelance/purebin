@@ -331,6 +331,9 @@ pub struct Lookup {
     /// The key woken ([`thread::wake`](purebin_machine::thread::wake))
     /// when it's done, if a program waits for it ([`Blob`]).
     wake: Cell<Option<u64>>,
+    /// True if it reads a file's bytes for a program that opened it
+    /// ([`Blob`]): the summary counts those apart.
+    pub(crate) on_demand: Cell<bool>,
 }
 
 impl Lookup {
@@ -444,6 +447,7 @@ impl Cache {
             queued: Cell::new(false),
             since: Cell::new(0),
             wake: Cell::new(None),
+            on_demand: Cell::new(false),
         })
     }
 
@@ -1485,6 +1489,7 @@ impl Blob {
             .get_or_insert_with(|| self.cache.lookup())
             .clone();
         l.wake.set(Some(self.key()));
+        l.on_demand.set(true);
         let data = l.take(&self.r)?;
         *self.lookup.borrow_mut() = None;
         Some(self.fill(data.as_deref()))

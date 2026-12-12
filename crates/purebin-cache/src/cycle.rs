@@ -119,6 +119,10 @@ pub(super) struct Stats {
     /// Contents (blobs): read (found, not found, bytes); checked for
     /// writes (count, lacked by the server); written (count, bytes).
     blobs_read: (u64, u64, u64),
+    /// Of those, files' bytes read when a program opened one (found, not
+    /// found, bytes): none when every run hits and no program reads an
+    /// output larger than what's read with its manifest.
+    files_read: (u64, u64, u64),
     blobs_checked: (u64, u64),
     blobs_written: (u64, u64),
 }
@@ -174,6 +178,8 @@ impl Stats {
             size(written_bytes),
         ));
         let (found, absent, bytes) = self.blobs_read;
+        let (f_found, f_absent, f_bytes) = self.files_read;
+        let (found, absent, bytes) = (found - f_found, absent - f_absent, bytes - f_bytes);
         let (checked, lacked) = self.blobs_checked;
         let (written, written_bytes) = self.blobs_written;
         line(format!(
@@ -181,6 +187,11 @@ impl Stats {
             found + absent,
             size(bytes),
             size(written_bytes),
+        ));
+        line(format!(
+            "  file contents on demand: {} read, {f_found} found ({}), {f_absent} not found",
+            f_found + f_absent,
+            size(f_bytes),
         ));
         let waited = self.waited_ns.checked_div(self.lookups).unwrap_or(0);
         line(format!(
@@ -574,12 +585,17 @@ impl Cache {
         }
     }
 
-    /// A blob read: its bytes, or `None` if not found.
-    fn count_blob(&self, found: Option<usize>) {
-        let r = &mut self.stats.borrow_mut().blobs_read;
-        match found {
+    /// A blob read: its bytes, or `None` if not found. `on_demand` if a
+    /// program opened its file ([`Lookup::on_demand`]).
+    fn count_blob(&self, found: Option<usize>, on_demand: bool) {
+        let mut stats = self.stats.borrow_mut();
+        let count = |r: &mut (u64, u64, u64)| match found {
             Some(n) => (r.0, r.2) = (r.0 + 1, r.2 + n as u64),
             None => r.1 += 1,
+        };
+        count(&mut stats.blobs_read);
+        if on_demand {
+            count(&mut stats.files_read);
         }
     }
 
@@ -698,7 +714,7 @@ impl Cache {
                     });
                     // Not taken: another lookup's target may be the same blob.
                     let data = at.map(|at| responses[at].data.clone());
-                    self.count_blob(data.as_ref().map(Vec::len));
+                    self.count_blob(data.as_ref().map(Vec::len), t.lookup.on_demand.get());
                     done(t, data);
                 }
             }
@@ -723,7 +739,7 @@ impl Cache {
                         None
                     }
                 };
-                self.count_blob(data.as_ref().map(Vec::len));
+                self.count_blob(data.as_ref().map(Vec::len), t.lookup.on_demand.get());
                 done(t, data);
             }
         }
