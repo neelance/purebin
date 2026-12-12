@@ -76,6 +76,23 @@ pub fn with<R>(f: impl FnOnce() -> R) -> R {
     r
 }
 
+/// With `fp_every_trap`: the program's registers into the core's area, at
+/// a program's trap entry (`trap.rs`).
+pub(crate) fn save_trap() {
+    // SAFETY: the calling core's area, which only its own traps and
+    // thread switches use, not at once.
+    let area = unsafe { &raw mut (*core::ptr::addr_of_mut!(__purebin_trap_fp))[cores::index()] };
+    __purebin_fp_save(area);
+}
+
+/// With `fp_every_trap`: the core's area into the registers, before the
+/// return to a program (`trap.rs`; a thread switch may have changed it).
+pub(crate) fn load_trap() {
+    // SAFETY: as for `save_trap`.
+    let area = unsafe { &raw const (*core::ptr::addr_of!(__purebin_trap_fp))[cores::index()] };
+    __purebin_fp_load(area);
+}
+
 /// The running program's FP/SIMD registers into `to` (thread switch).
 pub(crate) fn save_program(to: &mut FpState) {
     if EVERY_TRAP {
