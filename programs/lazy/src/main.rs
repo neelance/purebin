@@ -7,6 +7,10 @@
 #![no_std]
 #![no_main]
 
+extern crate alloc;
+
+use alloc::string::String;
+
 use purebin_fetch::download::Downloads;
 use purebin_graph::Node;
 use purebin_machine::{Kernel, println};
@@ -55,6 +59,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let _step = Map::new("gen", input, move |tree| {
         tree.files()
             .into_iter()
+            .filter_map(|p| String::from_utf8(p).ok())
             .filter(|p| p.ends_with(".def"))
             .map(|path| generate.run(&[&path], &[input.into()]).into())
             .collect()

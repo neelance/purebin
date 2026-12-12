@@ -7,6 +7,9 @@
 #![no_std]
 #![no_main]
 
+extern crate alloc;
+
+use alloc::string::String;
 use core::str;
 
 use purebin_machine::{Kernel, println};
@@ -83,6 +86,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let step = Map::new("codegen", input, move |tree| {
         tree.files()
             .into_iter()
+            .filter_map(|p| String::from_utf8(p).ok())
             .filter(|p| p.ends_with(".def"))
             .map(|path| generate.run(&[&path], &[input.into()]).into())
             .collect()
@@ -128,6 +132,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
 fn show(step: &'static Map) {
     let out = step.reader().tree();
     for path in out.files() {
+        let path = String::from_utf8_lossy(&path);
         let size = out.read(&path).map_or(0, |d| d.len());
         println!("   {path} ({size} bytes)");
     }

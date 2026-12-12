@@ -1199,21 +1199,28 @@ impl Tree {
     /// file is fetched ([`Fetch`]); one that can't be yet has no bytes
     /// ([`Item::File`]). Paths
     /// alone: [`files`](Self::files). A file or a link has no path but its
-    /// root, so it gives nothing. Panics if its contents aren't here yet
-    /// ([`here`](Self::here)).
-    pub fn walk(&self) -> Vec<(String, Item)> {
-        fn go(d: &Dir, at: &str, out: &mut Vec<(String, Item)>) {
+    /// root, so it gives nothing. A path is bytes, as a name is: a caller
+    /// that needs text decides what to do with one that isn't. Panics if
+    /// its contents aren't here yet ([`here`](Self::here)).
+    pub fn walk(&self) -> Vec<(Vec<u8>, Item)> {
+        let mut out = Vec::new();
+        self.each(format_args!("walk"), &mut |path, e| out.push((path.to_vec(), e.item())));
+        out
+    }
+
+    /// `f` of each absolute path in it and its entry, parents first, names
+    /// in order: what [`walk`](Self::walk) and [`files`](Self::files) list.
+    fn each(&self, what: core::fmt::Arguments<'_>, f: &mut dyn FnMut(&[u8], &Entry)) {
+        fn go(d: &Dir, at: &[u8], f: &mut dyn FnMut(&[u8], &Entry)) {
             for (name, e) in d.entries().iter() {
-                let path = alloc::format!("{at}/{}", str::from_utf8(name).unwrap_or("?"));
-                out.push((path.clone(), e.item()));
+                let path = [at, b"/", name].concat();
+                f(&path, e);
                 if let Entry::Dir(sub) = e {
-                    go(sub, &path, out);
+                    go(sub, &path, f);
                 }
             }
         }
-        let mut out = Vec::new();
-        go(&self.root_dir(format_args!("walk")), "", &mut out);
-        out
+        go(&self.root_dir(what), b"", f);
     }
 
     /// True if something is at `path`. Nothing is fetched.
@@ -1243,22 +1250,17 @@ impl Tree {
         Tree::layered(flat, root)
     }
 
-    /// The paths of its regular files (absolute, sorted). Unlike
-    /// [`walk`](Self::walk), it fetches no file's bytes; a directory known
-    /// by its hash is listed. Panics if its contents aren't here yet.
-    pub fn files(&self) -> Vec<String> {
-        fn go(d: &Dir, at: &str, out: &mut Vec<String>) {
-            for (name, e) in d.entries().iter() {
-                let path = alloc::format!("{at}/{}", str::from_utf8(name).unwrap_or("?"));
-                match e {
-                    Entry::Dir(sub) => go(sub, &path, out),
-                    Entry::File(_) => out.push(path),
-                    Entry::Link(_) => {}
-                }
-            }
-        }
+    /// The paths of its regular files (absolute, sorted), as bytes (as
+    /// [`walk`](Self::walk)'s). Unlike `walk`, it fetches no file's bytes;
+    /// a directory known by its hash is listed. Panics if its contents
+    /// aren't here yet.
+    pub fn files(&self) -> Vec<Vec<u8>> {
         let mut out = Vec::new();
-        go(&self.root_dir(format_args!("files")), "", &mut out);
+        self.each(format_args!("files"), &mut |path, e| {
+            if let Entry::File(_) = e {
+                out.push(path.to_vec());
+            }
+        });
         out
     }
 

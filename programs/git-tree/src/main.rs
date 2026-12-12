@@ -6,6 +6,9 @@
 #![no_std]
 #![no_main]
 
+extern crate alloc;
+
+use alloc::string::String;
 use core::str;
 
 use purebin_fetch::download::Downloads;
@@ -48,6 +51,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
         println!("{URL} at {}", src.commit().unwrap_or_default());
         let tree = Var::tree(src);
         for path in tree.files() {
+            let path = String::from_utf8_lossy(&path);
             let text = tree.read(&path);
             let text = text.as_deref().unwrap_or(b"");
             println!("  {path} ({} bytes)", text.len());

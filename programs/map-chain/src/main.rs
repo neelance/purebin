@@ -9,6 +9,7 @@
 
 extern crate alloc;
 
+use alloc::string::String;
 use core::str;
 
 use purebin_machine::{Kernel, Process, println};
@@ -90,6 +91,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let step = Map::new("chain", input, move |tree| {
         tree.files()
             .into_iter()
+            .filter_map(|p| String::from_utf8(p).ok())
             .filter(|p| p.ends_with(".def"))
             .map(|path| {
                 let a = generate.run(&[&path], &[input.into()]);
@@ -113,6 +115,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
             );
             let out = step.reader().tree();
             for (path, item) in out.walk() {
+                let path = String::from_utf8_lossy(&path);
                 if let Item::File { bytes } = item
                     && path.ends_with(".size")
                 {

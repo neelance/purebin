@@ -22,6 +22,7 @@ middle here: true, /keep the bottom's true, the whole as three's true
 an overlay of variables, a layer named: a new identity true, its layers' true
 fetched, not here: walk has no bytes true, get none true, read none true, an opened file EIO true, its contents none true
 fetched, here: walk Some("abc"), read Some("abc"), the opened file Some("abc")
+names that aren't UTF-8, walked: true
 /data/src/a.txt: alpha
 /data/src/b.txt: beta
 /data/link: alpha

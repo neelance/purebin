@@ -13,6 +13,7 @@
 
 extern crate alloc;
 
+use alloc::string::String;
 use alloc::vec::Vec;
 use core::str;
 
@@ -29,6 +30,7 @@ purebin_machine::entry!(setup);
 fn show(name: &str, tree: &Tree) {
     println!("{name}:");
     for (path, item) in tree.walk() {
+        let path = String::from_utf8_lossy(&path);
         match item {
             Item::Dir => println!("  {path}/"),
             Item::File { bytes: Some(bytes) } => {
@@ -78,7 +80,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
                         .tree()
                         .walk()
                         .iter()
-                        .map(|(p, _)| p.as_str())
+                        .map(|(p, _)| String::from_utf8_lossy(p))
                         .collect::<Vec<_>>()
                 );
                 show("the input with it overlaid", &overlaid);

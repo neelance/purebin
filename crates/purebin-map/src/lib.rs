@@ -10,7 +10,8 @@
 //!     purebin_machine::syscalls!(p, { OPENAT => files.openat(), READ => fds.read(), /* ... */ });
 //! }).files("/bin", purebin_posix::fs::Tree::empty().file("/gen", GEN));
 //! let step = Map::new("codegen", input, move |tree| {
-//!     tree.files().into_iter().filter(|p| p.ends_with(".def"))
+//!     tree.files().into_iter().filter_map(|p| String::from_utf8(p).ok()) // an argument is text
+//!         .filter(|p| p.ends_with(".def"))
 //!         .map(|path| generate.run(&[&path], &[input.into()]).into()) // each run's output, a layer
 //!         .collect()
 //! });

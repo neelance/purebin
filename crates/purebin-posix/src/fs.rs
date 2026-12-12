@@ -445,6 +445,15 @@ pub fn export_tree_from(tree: &Tree, dir: &'static str) {
 fn send_tree(tree: Tree, dir: &str) {
     let mut lines: Vec<Vec<u8>> = Vec::new();
     for (path, item) in tree.walk() {
+        // The host is told of a file, and reads the listing, by lines of
+        // text: a path that can't be one isn't exported.
+        let Some(path) = str::from_utf8(&path).ok().filter(|p| !p.contains('\n')) else {
+            purebin_machine::klog!(
+                "export: {dir}{} isn't text without line breaks: not exported",
+                String::from_utf8_lossy(&path)
+            );
+            continue;
+        };
         let rel = &path[1..];
         lines.push(match item {
             Item::Dir => alloc::format!("d {rel}").into_bytes(),

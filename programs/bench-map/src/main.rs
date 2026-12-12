@@ -59,6 +59,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let map = Map::new("items", items, move |tree| {
         tree.files()
             .into_iter()
+            .filter_map(|p| String::from_utf8(p).ok())
             .filter(|path| path != "/warmup.json")
             .map(|path| {
                 let name = path.trim_start_matches('/').trim_end_matches(".json");

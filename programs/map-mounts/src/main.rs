@@ -10,6 +10,7 @@
 extern crate alloc;
 
 use alloc::boxed::Box;
+use alloc::string::String;
 use core::cell::Cell;
 use core::str;
 
@@ -68,6 +69,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let step = Map::new("gen", input, move |tree| {
         tree.files()
             .into_iter()
+            .filter_map(|p| String::from_utf8(p).ok())
             .filter(|p| p.ends_with(".def"))
             .map(|path| {
                 generate

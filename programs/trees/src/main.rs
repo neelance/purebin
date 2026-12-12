@@ -10,6 +10,8 @@ extern crate alloc;
 
 use alloc::boxed::Box;
 use alloc::rc::Rc;
+use alloc::string::String;
+use alloc::vec::Vec;
 use core::cell::Cell;
 use core::str;
 
@@ -17,7 +19,8 @@ use purebin_machine::syscall::{Ctx, Errno, SysResult};
 use purebin_machine::{Bytes, Kernel, Process, hash, println};
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{
-    Access, Fetch, FileSystem, Files, Item, Load, Source, Tree, TreeBuilder, TreeFs, Var,
+    Access, Fetch, FileSystem, Files, Item, Listed, Listing, Load, Source, Tree, TreeBuilder,
+    TreeFs, Var,
 };
 use purebin_posix::{fd, mem, process};
 
@@ -64,7 +67,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let o = Tree::overlay(&[t2.clone(), upper.clone()]);
     println!(
         "t2 overlaid: {:?}, /src/a.txt the upper's: {}, /doc a file: {}",
-        o.files(),
+        texts(o.files()),
         o.read("/src/a.txt").as_deref() == Some(&b"ALPHA\n"[..]),
         o.read("/doc").is_some()
     );
@@ -76,7 +79,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let (dir, file, none) = (t2.at("/src"), t2.at("/src/b.txt"), t2.at("/src/x"));
     println!(
         "at /src: {:?}; at /src/b.txt: {:?}; at /src/x: nothing {}",
-        dir.files(),
+        texts(dir.files()),
         file.read("")
             .as_deref()
             .map(|b| str::from_utf8(b).unwrap_or("?")),
@@ -142,7 +145,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let three = Tree::overlay(&[bottom.clone(), middle.clone(), top.clone()]);
     println!(
         "three layers: {:?}; grouped either way, the same identity: {}",
-        three.files(),
+        texts(three.files()),
         [
             Tree::overlay(&[
                 bottom.clone(),
@@ -236,6 +239,15 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
         opened.contents().as_deref().map(|b| str::from_utf8(b).unwrap_or("?"))
     );
 
+    // Names are bytes: two that aren't UTF-8 walk as two paths, each its
+    // own (a host directory's listing can hold such names).
+    let odd = Tree::listed(Bytes2::hash(), Rc::new(Bytes2));
+    let paths: Vec<Vec<u8>> = odd.walk().into_iter().map(|(p, _)| p).collect();
+    println!(
+        "names that aren't UTF-8, walked: {}",
+        paths == [b"/\xfe".to_vec(), b"/\xff".to_vec()]
+    );
+
     // `user/show.rs`: prints files of /data, then /src/a.txt twice.
     let p = k.process(purebin_machine::include_aligned!("../bin/show"), &["show"]);
     let fds = Fds::new(p);
@@ -294,6 +306,37 @@ impl Fetch for Coming {
     }
 }
 
+/// A directory of two links, named by bytes that aren't UTF-8.
+struct Bytes2;
+
+impl Bytes2 {
+    const NAMES: [&'static [u8]; 2] = [b"\xfe", b"\xff"];
+
+    /// Its hash, as a tree hashes a directory: each name and its entry's.
+    fn hash() -> [u8; 32] {
+        let mut link = hash::Sha256::new();
+        link.update(b"l\0t");
+        let link = link.finish();
+        let mut h = hash::Sha256::new();
+        h.update(b"d\0");
+        for name in Bytes2::NAMES {
+            h.update(name);
+            h.update(b"\0");
+            h.update(&link);
+        }
+        h.finish()
+    }
+}
+
+impl Listing for Bytes2 {
+    fn list(&self, _path: &[u8], _hash: &[u8; 32]) -> Vec<(Rc<[u8]>, Listed)> {
+        Bytes2::NAMES
+            .iter()
+            .map(|n| (Rc::from(*n), Listed::Link(Rc::from(&b"t"[..]))))
+            .collect()
+    }
+}
+
 /// What the program here (musl, stdio) calls.
 fn c_syscalls(p: &Process, fds: &'static Fds, files: &'static Files) {
     process::startup(p);
@@ -302,4 +345,9 @@ fn c_syscalls(p: &Process, fds: &'static Fds, files: &'static Files) {
     purebin_machine::syscalls!(p, {
         OPENAT => files.openat(),
     });
+}
+
+/// `paths` as text, for printing.
+fn texts(paths: Vec<Vec<u8>>) -> Vec<String> {
+    paths.iter().map(|p| String::from_utf8_lossy(p).into_owned()).collect()
 }
