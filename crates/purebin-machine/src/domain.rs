@@ -50,7 +50,7 @@ impl Domain {
 
 /// Most domains at once, the default one included: one per process a
 /// kernel starts (a graph's runs at once, their clones), so far more than
-/// a kernel runs; ~64 bytes each.
+/// a kernel runs; at least 128 bytes each (a slot is aligned to 128).
 pub const MAX_DOMAINS: usize = 4096;
 
 /// The domain whose thread's trap the calling core runs, if any (not the

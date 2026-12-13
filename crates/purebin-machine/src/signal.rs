@@ -48,7 +48,8 @@ pub const SA_RESETHAND: u64 = 0x8000_0000;
 const SIG_DFL: u64 = 0;
 const SIG_IGN: u64 = 1;
 
-/// An action (`struct sigaction` as the kernel sees it on AArch64).
+/// An action (`struct sigaction` as the kernel sees it, the same on
+/// AArch64 and x86_64).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Action {
     pub handler: u64,

@@ -15,7 +15,8 @@
 //! }
 //! ```
 //!
-//! Arguments are taken from x0, x1, ... in order. The result is an ordinary
+//! Arguments are taken from the syscall's argument registers in order
+//! (x0, x1, ... on AArch64; rdi, rsi, ... on x86_64). The result is an ordinary
 //! `fn(&mut Ctx, [u64; 6]) -> SysResult`, registered with `p.syscall` as usual.
 //!
 //! A subsystem's handler takes its instance first, `fn read(this: &Fds, ctx,
@@ -304,8 +305,8 @@ impl UserPtr<u8> {
 /// Defines a syscall handler with typed arguments ([module docs](self)).
 ///
 /// The first parameter is the name for the context (`ctx`, or `_ctx` if
-/// unused); the rest are `name: Type` with `Type: FromArg`, taken from x0,
-/// x1, ... in order. Arguments after the last one listed are ignored.
+/// unused); the rest are `name: Type` with `Type: FromArg`, taken from the
+/// syscall's argument registers in order. Arguments after the last one listed are ignored.
 ///
 /// A handler whose first parameter is `this: &Type`, `Type` a plain name
 /// (a subsystem of the same crate), also gets the bound method
