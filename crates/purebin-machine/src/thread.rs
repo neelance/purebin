@@ -92,6 +92,7 @@
 //!   waiting on any descriptor, and each runs its syscall again.
 
 use alloc::vec::Vec;
+use core::cell::Cell;
 use core::ops::{Deref, DerefMut};
 use core::sync::atomic::Ordering::{Acquire, Relaxed, Release};
 use core::task::{RawWaker, RawWakerVTable, Waker};
@@ -99,7 +100,7 @@ use core::{mem, ptr, slice};
 
 use purebin_duty::{IDLE_POLL_NS, Pace, Then, View};
 
-use crate::cores::{self, MAX_CORES, Padded};
+use crate::cores::{self, KernelLocked, MAX_CORES, Padded};
 use crate::domain::{self, Domain, Tid};
 use crate::lock::{Locked, LockedGuard};
 use crate::process::{Label, LabelOf, Process};
@@ -1524,8 +1525,8 @@ fn any_takeable(me: usize) -> bool {
 }
 
 /// When the subsystems last acted and what came of it: the idle duty's,
-/// under the kernel lock. Held only to copy it, taking no other lock.
-static PACE: Locked<Pace> = Locked::new(Pace::new());
+/// under the kernel lock.
+static PACE: KernelLocked<Cell<Pace>> = KernelLocked::new(Cell::new(Pace::new()));
 
 /// What the core with the idle duty does while it has no thread, under the
 /// kernel lock: it polls the devices, lets the subsystems act when they're
@@ -1541,7 +1542,7 @@ fn idle_duty(me: usize, now: u64) -> Option<u64> {
     if woke && !v.elsewhere {
         return None;
     }
-    let mut pace = *PACE.lock();
+    let mut pace = PACE.get();
     let mut events = cores::events();
     if pace.due(now, events, &v) {
         // While their work does something, more steps before the devices
@@ -1558,7 +1559,7 @@ fn idle_duty(me: usize, now: u64) -> Option<u64> {
             did = goals::idle();
         }
         pace.acted(now, clock::uptime_ns(), events, did);
-        *PACE.lock() = pace;
+        PACE.set(pace);
         if cores::work() != work {
             return None; // it started something: maybe more at once
         }
