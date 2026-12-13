@@ -684,7 +684,7 @@ impl Cache {
             .loads
             .borrow_mut()
             .entry(result.output)
-            .or_insert_with(|| Rc::new(TreeLoad::new(self.me(), result.output, None)))
+            .or_insert_with(|| Rc::new(TreeLoad::new(l.cache, result.output, None)))
             .clone();
         if load.lost() {
             return Poll::Ready(None); // its files can't all be had
@@ -727,12 +727,6 @@ impl Cache {
     #[doc(hidden)]
     pub fn contents_kept(&self, hash: &[u8; 32]) -> bool {
         self.kept.borrow().contains_key(hash)
-    }
-
-    /// Itself as `&'static`: there's one cache, made once by [`open`].
-    fn me(&self) -> &'static Cache {
-        // SAFETY: a `Cache` is only ever made leaked, in `open`.
-        unsafe { &*(self as *const Cache) }
     }
 
     /// The tree whose hash is `hash`, from its contents' record
@@ -926,7 +920,7 @@ impl Cache {
     /// it's new there. It's in memory at once, with its tree, and on the
     /// host once the writes are done.
     fn store_result(
-        &self,
+        &'static self,
         l1: &[u8],
         output: &Tree,
         reads: &[Vec<u8>],
@@ -978,7 +972,7 @@ impl Cache {
         // and replaces one found lost.
         self.loads.borrow_mut().insert(
             result.output,
-            Rc::new(TreeLoad::new(self.me(), result.output, Some(output.clone()))),
+            Rc::new(TreeLoad::new(self, result.output, Some(output.clone()))),
         );
         self.results.borrow_mut().insert(l2, result);
         if !self
