@@ -11,8 +11,8 @@ use crate::poll::Poll;
 use crate::{console, fd, mem, random, signal, time};
 
 /// Registers on `p` what a static musl program does to start and exit,
-/// whatever else it does: `set_tid_address`, `sched_getaffinity` (one
-/// CPU), `ioctl` (whether stdout is a terminal: it isn't) and
+/// whatever else it does: `set_tid_address`, `sched_getaffinity` (every
+/// core the kernel uses), `ioctl` (whether stdout is a terminal: it isn't) and
 /// `exit_group`. None reaches beyond the process. With [`mem::heap`] and
 /// [`fd::io`], a harness's own table then lists only what says something
 /// about the program: files, writes, pipes, processes, the network, time.
