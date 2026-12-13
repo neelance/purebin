@@ -328,7 +328,8 @@ impl Ctx<'_> {
     /// must finish without the program: one that waits for the program
     /// (for the thread a snapshot stopped) ends in a deadlock report.
     /// `host`: only the host ends the wait (a cache read), so the kernel
-    /// polls the devices instead of reporting a deadlock.
+    /// polls the devices instead of reporting a deadlock. A future that
+    /// waits for a time awaits a [`clock::Timer`](crate::clock::Timer).
     ///
     /// ```ignore
     /// return ctx.wait(async move {

@@ -12,8 +12,8 @@ helper spins until the main thread has its entry, so it runs on another
 core at the snapshot point: the process is frozen and the snapshot taken
 once that core has left it (`Process::stop`, `NotStopped::Yet`); each
 clone's spinner goes on from there and stops. A third helper opens
-`/late/f`, whose bytes come 1 s after they're first asked for (`Late`,
-the harness's fetcher, woken by its poll then): at the snapshot point it
+`/late/f`, whose bytes come 1 s after they're first asked for (an
+`async` block waiting on a `clock::Timer`): at the snapshot point it
 waits for them, a wait that only runs `openat` again once they came
 (`Ctx::run_again_after`). The snapshot doesn't wait for it: it's dropped,
 and each clone's helper runs `openat` again and waits itself. So the

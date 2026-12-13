@@ -4,24 +4,19 @@
 //! run's entry from descriptor 3, where the snapshot is taken. Three runs
 //! go over one input, the others waiting for the first's snapshot; then
 //! the config changes. A third helper reads a file whose bytes come late
-//! (`Late`), so the snapshot waits for that read to finish. See NOTES.md.
+//! (a `clock::Timer`), so the snapshot waits for that read to finish. See NOTES.md.
 
 #![no_std]
 #![no_main]
 
-extern crate alloc;
-
-use alloc::boxed::Box;
-use core::cell::{Cell, RefCell};
-use core::future::poll_fn;
 use core::str;
-use core::task::{self, Waker};
 
 use futures_util::FutureExt;
 use purebin_graph::ExitCode;
-use purebin_machine::{Bytes, Kernel, Process, Subsystem, clock, hash, println};
+use purebin_machine::clock::{Timer, uptime_ns};
+use purebin_machine::{Bytes, Kernel, Process, hash, println};
 use purebin_posix::fd::Fds;
-use purebin_posix::fs::{Files, Lost, Source, Tree, TreeBuilder, Var};
+use purebin_posix::fs::{Files, Source, Tree, TreeBuilder, Var};
 use purebin_posix::poll::Poll;
 use purebin_posix::{fd, mem, process, signal, thread};
 use purebin_run::{Tool, graph};
@@ -36,13 +31,13 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let input = Source::new();
     input.set(v0);
     let edits = [("config 2", v1)];
-    let late: &'static Late = Box::leak(Box::new(Late {
-        asked_at: Cell::new(None),
-        waker: RefCell::new(None),
-    }));
-    purebin_machine::register_subsystem(late);
+    // `L`, LATE_AFTER it's first asked for.
+    let timer = Timer::new();
+    let bytes = async move {
+        timer.until(uptime_ns() + LATE_AFTER).await;
+        Ok(Bytes::from_static(b"L"))
+    };
     let mut b = TreeBuilder::new();
-    let bytes = poll_fn(move |cx| LateFetch(late).get(cx.waker()));
     b.file_fetched("/f", 1, hash::sha256(b"L"), bytes.boxed_local().shared());
     let snap = Tool::new(k, "/bin/snap", &["/in"], syscalls)
         .files("/bin", Tree::empty().file("/snap", SNAP))
@@ -82,48 +77,6 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
 /// How long after they're first asked for the late file's bytes come
 /// (ns): well past the snapshot point (10 ms in).
 const LATE_AFTER: u64 = 1_000_000_000;
-
-/// The byte `L`, [`LATE_AFTER`] it's first asked for, from its poll then.
-struct Late {
-    asked_at: Cell<Option<u64>>,
-    /// Its fetch's: the file's `Shared` future is the only one that
-    /// polls it.
-    waker: RefCell<Option<Waker>>,
-}
-
-struct LateFetch(&'static Late);
-
-impl LateFetch {
-    fn get(&self, waker: &Waker) -> task::Poll<Result<Bytes, Lost>> {
-        let l = self.0;
-        let now = clock::uptime_ns();
-        let asked = l.asked_at.get().unwrap_or(now);
-        l.asked_at.set(Some(asked));
-        if now >= asked + LATE_AFTER {
-            return task::Poll::Ready(Ok(Bytes::from_static(b"L")));
-        }
-        *l.waker.borrow_mut() = Some(waker.clone());
-        task::Poll::Pending
-    }
-}
-
-impl Subsystem for Late {
-    fn poll(&self) -> bool {
-        if self.asked_at.get().is_some_and(|a| clock::uptime_ns() >= a + LATE_AFTER)
-            && let Some(w) = self.waker.take()
-        {
-            w.wake();
-        }
-        false
-    }
-    fn poll_at(&self) -> Option<u64> {
-        let asked = self.asked_at.get()?;
-        (self.waker.borrow().is_some()).then_some(asked + LATE_AFTER)
-    }
-    fn keeps_alive(&self) -> bool {
-        self.waker.borrow().is_some()
-    }
-}
 
 /// What `snap` (musl, pthreads, stdio) calls.
 fn syscalls(p: &'static Process, fds: &'static Fds, files: &'static Files) {
