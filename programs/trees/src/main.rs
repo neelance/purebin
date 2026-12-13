@@ -17,12 +17,13 @@ use core::future::poll_fn;
 use core::str;
 use core::task::Poll;
 
+use futures_util::FutureExt;
 use purebin_machine::syscall::{Ctx, Errno, SysResult};
 use purebin_machine::{Bytes, Kernel, Process, hash, println};
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{
     Access, FileSystem, Files, Item, Listed, Listing, Load, Lost, Source, Tree,
-    TreeBuilder, TreeFs, Var, fetched,
+    TreeBuilder, TreeFs, Var,
 };
 use purebin_posix::{fd, mem, process};
 
@@ -216,7 +217,8 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let coming = Rc::new(Coming(Cell::new(false)));
     let mut b = TreeBuilder::new();
     let source = coming.clone();
-    b.file_fetched("/f", 3, hash::sha256(b"abc"), fetched(poll_fn(move |_| source.get())));
+    let bytes = poll_fn(move |_| source.get());
+    b.file_fetched("/f", 3, hash::sha256(b"abc"), bytes.boxed_local().shared());
     let fetched = b.finish();
     let walked = |t: &Tree| match &t.walk()[..] {
         [(_, Item::File { bytes })] => bytes.as_deref().map(|b| b.to_vec()),

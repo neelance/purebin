@@ -13,9 +13,10 @@ use core::cell::{Cell, RefCell};
 use core::future::poll_fn;
 use core::task::{Poll, Waker};
 
+use futures_util::FutureExt;
 use purebin_machine::{Bytes, Kernel, Process, Subsystem, clock, hash};
 use purebin_posix::fd::Fds;
-use purebin_posix::fs::{Files, Lost, TreeBuilder, fetched};
+use purebin_posix::fs::{Files, Lost, TreeBuilder};
 use purebin_posix::{fd, mem, process, signal};
 
 purebin_machine::entry!(setup);
@@ -37,7 +38,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     purebin_machine::register_subsystem(late);
     let mut b = TreeBuilder::new();
     let bytes = poll_fn(move |cx| LateFetch(late).get(cx.waker()));
-    b.file_fetched("/late/f", 3, hash::sha256(b"abc"), fetched(bytes));
+    b.file_fetched("/late/f", 3, hash::sha256(b"abc"), bytes.boxed_local().shared());
     let fds = Fds::new(p);
     let files = Files::new(fds, b.finish());
     process::startup(p);

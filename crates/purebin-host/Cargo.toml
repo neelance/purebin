@@ -8,6 +8,7 @@ description = "Host directories, served by xtask"
 [dependencies]
 bitflags = { version = "2", default-features = false }
 futures-channel = { version = "0.3.34", default-features = false, features = ["alloc"] }
+futures-util = { version = "0.3.34", default-features = false, features = ["alloc", "spin"] }
 purebin-graph = { path = "../purebin-graph" }
 purebin-machine = { path = "../purebin-machine" }
 purebin-posix = { path = "../purebin-posix" }

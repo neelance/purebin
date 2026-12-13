@@ -6,6 +6,7 @@ license.workspace = true
 description = "The action cache: runs' results reused when what they read is the same"
 
 [dependencies]
+futures-util = { version = "0.3.34", default-features = false, features = ["alloc", "spin"] }
 purebin-graph = { path = "../purebin-graph" }
 purebin-machine = { path = "../purebin-machine" }
 purebin-posix = { path = "../purebin-posix" }

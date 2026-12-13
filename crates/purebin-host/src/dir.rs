@@ -9,10 +9,11 @@ use core::cell::{Cell, RefCell};
 use core::str;
 
 use futures_channel::oneshot::Canceled;
+use futures_util::FutureExt;
 use purebin_graph::Node;
 use purebin_machine::subsystem::Subsystem;
 use purebin_machine::{Bytes, Process, process, record, subsystem};
-use purebin_posix::fs::{Listed, Listing, Lost, Mounted, Tree, Var, fetched};
+use purebin_posix::fs::{Listed, Listing, Lost, Mounted, Tree, Var};
 
 use crate::link::{GET, LIST, link};
 
@@ -313,7 +314,7 @@ impl Listing for Lister {
                     Listed::File {
                         size,
                         sha,
-                        fetch: fetched(read(self.tag, file, sha)),
+                        fetch: read(self.tag, file, sha).boxed_local().shared(),
                     }
                 }
                 (b"d", 3) => {

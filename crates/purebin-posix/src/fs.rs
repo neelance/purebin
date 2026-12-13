@@ -71,7 +71,7 @@ pub use ram::Ram;
 pub use reads::{ReadSet, Reads};
 pub use source::Source;
 pub use tree::{
-    Fetch, Item, Listed, Listing, Load, Lost, Tree, TreeBuilder, TreeFs, fetched,
+    Fetch, Item, Listed, Listing, Load, Lost, Tree, TreeBuilder, TreeFs,
 };
 pub use var::{
     AsOne, Held, Hold, LastReady, Overlaid, Subtree, Var, at, cache_as_one, last_ready, overlay,

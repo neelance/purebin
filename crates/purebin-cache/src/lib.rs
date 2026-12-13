@@ -188,6 +188,7 @@ use core::ops::Range;
 use core::task::{Poll, Waker, ready};
 use core::{mem, str};
 
+use futures_util::FutureExt;
 use purebin_graph::{Node, Step};
 use purebin_machine::hash::Sha256;
 use purebin_machine::{Bytes, Ended, Errno, Kernel, Subsystem, clock, kernel_args};
@@ -198,7 +199,7 @@ use purebin_posix::fs::Load;
 mod cycle;
 use purebin_machine::hash::{hex, sha256};
 use purebin_posix::fd::{S_IFDIR, S_IFLNK};
-use purebin_posix::fs::{FileSystem, Lost, Reads, Tree, TreeBuilder, fetched};
+use purebin_posix::fs::{FileSystem, Lost, Reads, Tree, TreeBuilder};
 use purebin_run::execution::TERMINAL_KEPT;
 use purebin_run::{Answer, Engine, RunKey, Set};
 
@@ -1211,7 +1212,7 @@ impl Cache {
                 blob.load(cx.waker())
                     .map(|all| Ok(all.ok_or(Lost)?[index].clone()))
             });
-            tree.file_fetched(&path(p), file.size as usize, sha, fetched(bytes));
+            tree.file_fetched(&path(p), file.size as usize, sha, bytes.boxed_local().shared());
         }
         let hashes: Vec<Vec<u8>> = blobs.keys().cloned().collect();
         if self.lost_any(&hashes) {

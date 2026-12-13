@@ -17,10 +17,11 @@ use core::future::poll_fn;
 use core::str;
 use core::task::{self, Waker};
 
+use futures_util::FutureExt;
 use purebin_graph::ExitCode;
 use purebin_machine::{Bytes, Kernel, Process, Subsystem, clock, hash, println};
 use purebin_posix::fd::Fds;
-use purebin_posix::fs::{Files, Lost, Source, Tree, TreeBuilder, Var, fetched};
+use purebin_posix::fs::{Files, Lost, Source, Tree, TreeBuilder, Var};
 use purebin_posix::poll::Poll;
 use purebin_posix::{fd, mem, process, signal, thread};
 use purebin_run::{Tool, graph};
@@ -42,7 +43,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     purebin_machine::register_subsystem(late);
     let mut b = TreeBuilder::new();
     let bytes = poll_fn(move |cx| LateFetch(late).get(cx.waker()));
-    b.file_fetched("/f", 1, hash::sha256(b"L"), fetched(bytes));
+    b.file_fetched("/f", 1, hash::sha256(b"L"), bytes.boxed_local().shared());
     let snap = Tool::new(k, "/bin/snap", &["/in"], syscalls)
         .files("/bin", Tree::empty().file("/snap", SNAP))
         .files("/late", b.finish())

@@ -60,7 +60,6 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{OnceCell, RefCell};
-use core::future::Future;
 use core::task::{Poll, ready};
 use core::{ptr, str};
 
@@ -201,16 +200,12 @@ enum Contents {
 
 /// Where a file's bytes come from when a tree has it only by hash and
 /// size ([`TreeBuilder::file_fetched`]), as the action cache's trees do:
-/// a future of them, made once per file ([`fetched`]) and shared. Every
+/// a future of them, made once per file and shared: an `async` block, or
+/// a `poll_fn` over a source many files share (a blob of several), as
+/// `bytes.boxed_local().shared()` (`futures_util::FutureExt`). Every
 /// program that opens the file awaits a clone, the bytes are asked for
 /// once (on the first poll), and once they came every clone has them.
 pub type Fetch = Shared<LocalBoxFuture<'static, Result<Bytes, Lost>>>;
-
-/// A [`Fetch`] of the future of a file's bytes: an `async` block, or a
-/// `poll_fn` over a source that many files share (a blob of several).
-pub fn fetched(bytes: impl Future<Output = Result<Bytes, Lost>> + 'static) -> Fetch {
-    bytes.boxed_local().shared()
-}
 
 /// A fetched file's bytes can't be had, for whatever reason (gone from
 /// the store, or a read that failed). The run that needed them stops
