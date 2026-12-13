@@ -1,9 +1,13 @@
 //! Syscall dispatch, the handler API, stop reports and tracing.
 
+use alloc::boxed::Box;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::fmt::{self, Write};
+use core::future::Future;
+use core::pin::Pin;
 use core::sync::atomic::Ordering::Relaxed;
+use core::task::{Context, Poll};
 use core::{any, mem, ptr, slice};
 
 use crate::args::Plain;
@@ -66,6 +70,9 @@ impl Errno {
     /// recorded on the core, not this value, so a caller that maps errors
     /// (`map_err(|_| EBADF)`) can't lose it.
     const NEEDS_KERNEL_LOCK: Errno = Errno(u32::MAX);
+    /// Not an error the program sees: the syscall runs again from the
+    /// start ([`Ctx::run_again_after`]).
+    const RUN_AGAIN: Errno = Errno(u32::MAX - 1);
 }
 
 /// What a handler returns: `Ok(value)` goes to x0 as is, `Err(e)` as `-e`.
@@ -82,6 +89,16 @@ pub type Handler = fn(&mut Ctx<'_>, [u64; 6]) -> SysResult;
 /// in every kernel.
 pub trait HandlerFn: Fn(&mut Ctx<'_>, [u64; 6]) -> SysResult + Copy + 'static {}
 impl<F: Fn(&mut Ctx<'_>, [u64; 6]) -> SysResult + Copy + 'static> HandlerFn for F {}
+
+/// A future a thread waits for ([`Ctx::wait`]), parked in its process's
+/// state until its waker fires.
+pub(crate) struct Parked {
+    tid: u64,
+    host: bool,
+    future: SysFuture,
+}
+
+type SysFuture = Pin<Box<dyn Future<Output = SysResult>>>;
 
 /// What a handler can see and touch.
 pub struct Ctx<'a> {
@@ -292,6 +309,104 @@ impl Ctx<'_> {
         thread::block(key, deadline, on_wake, true, self.nr, self.frame.syscall_clobbered());
     }
 
+    /// Waits for `future`, for something that ends without the program (a
+    /// cache read, a host file, a graph value), and returns its output as
+    /// the syscall's result (`thread`'s docs: waiting). A wait for another
+    /// program is a [`block`](Self::block) instead.
+    ///
+    /// The future is polled at once; if it is pending, it is parked and
+    /// polled again whenever its waker fires, under the kernel lock (taken
+    /// first, as [`kernel_lock`](Self::kernel_lock) does), on the calling
+    /// thread's core. Inside a poll, [`Ctx::with`] reaches the syscall's
+    /// `Ctx`. The wait is uninterruptible: a signal comes once the future
+    /// finished, and a snapshot of the process waits for it. So the future
+    /// must finish without the program: one that waits for the program
+    /// (for the thread a snapshot stopped) ends in a deadlock report.
+    /// `host`: only the host ends the wait (a cache read), so the kernel
+    /// polls the devices instead of reporting a deadlock.
+    ///
+    /// ```ignore
+    /// return ctx.wait(async move {
+    ///     let bytes = file.fetch().await?;
+    ///     Ctx::with(|ctx| ctx.write_user_bytes(buf, &bytes))?;
+    ///     Ok(bytes.len() as u64)
+    /// }, true);
+    /// ```
+    pub fn wait(
+        &mut self,
+        future: impl Future<Output = SysResult> + 'static,
+        host: bool,
+    ) -> SysResult {
+        kernel_lock()?;
+        self.poll(Box::pin(future), host)
+    }
+
+    /// Waits for `future` as [`wait`](Self::wait) does, then runs the
+    /// syscall again from the start: for a handler that only needs
+    /// something to be there (a file's bytes) and computes its result from
+    /// scratch, which is cheap and commits nothing twice. Return what this
+    /// gives; the program doesn't see it.
+    ///
+    /// ```ignore
+    /// return Err(ctx.run_again_after(file.fetched(), true));
+    /// ```
+    pub fn run_again_after(
+        &mut self,
+        future: impl Future<Output = ()> + 'static,
+        host: bool,
+    ) -> Errno {
+        let again = async move {
+            future.await;
+            Err(Errno::RUN_AGAIN)
+        };
+        match self.wait(again, host) {
+            Err(e) => e,
+            Ok(_) => Errno::RUN_AGAIN, // parked: not seen
+        }
+    }
+
+    /// Polls a future the calling thread waits for ([`wait`](Self::wait)):
+    /// its output, or it is parked (the thread blocks).
+    fn poll(&mut self, mut future: SysFuture, host: bool) -> SysResult {
+        let waker = thread::polling();
+        let me = cores::mine();
+        me.ctx.store(ptr::from_mut(self) as usize, Relaxed);
+        let polled = future.as_mut().poll(&mut Context::from_waker(&waker));
+        me.ctx.store(0, Relaxed);
+        match polled {
+            Poll::Ready(result) => {
+                thread::future_done();
+                if result == Err(Errno::RUN_AGAIN) {
+                    thread::run_again(self.nr, self.frame.syscall_clobbered());
+                }
+                result
+            }
+            Poll::Pending => {
+                let tid = thread::current_tid();
+                process::current_process()
+                    .state()
+                    .futures
+                    .push(Parked { tid, host, future });
+                thread::park(host, self.nr, self.frame.syscall_clobbered());
+                Ok(0) // not seen: the thread runs the syscall again when woken
+            }
+        }
+    }
+
+    /// Calls `f` with the `Ctx` of the syscall whose future is being polled
+    /// ([`wait`](Self::wait)): its program's memory and registers. Only
+    /// inside such a poll, and not across an `.await`.
+    pub fn with<R>(f: impl FnOnce(&mut Ctx<'_>) -> R) -> R {
+        let me = cores::mine();
+        let ctx = me.ctx.swap(0, Relaxed);
+        assert!(ctx != 0, "Ctx::with outside a future's poll (Ctx::wait)");
+        // SAFETY: set by `poll` to the `Ctx` it was called on, which lives
+        // until the poll returns, and taken out while `f` has it.
+        let r = f(unsafe { &mut *(ctx as *mut Ctx<'_>) });
+        me.ctx.store(ctx, Relaxed);
+        r
+    }
+
     /// Lets other runnable threads run before the caller continues.
     pub fn yield_now(&mut self) {
         thread::yield_now();
@@ -372,14 +487,22 @@ pub(crate) fn dispatch(frame: &mut TrapFrame) {
     // which may use it too.
     let p = process::current_process();
     let program = p.program();
-    let handler = p.state().image().syscalls.get(nr).copied().flatten();
-    // Handlers that aren't local need the kernel lock too; taking it may
-    // wait, and meanwhile another core may end the process.
-    if !handler.is_some_and(|h| h.local) && !take_kernel_lock() {
+    // The syscall again of a thread woken for its future (`Ctx::wait`):
+    // that future is polled instead of the handler.
+    let (handler, parked) = {
+        let mut s = p.state();
+        let handler = s.image().syscalls.get(nr).copied().flatten();
+        let tid = cores::mine().tid.load(Relaxed);
+        let parked = s.futures.iter().position(|f| f.tid == tid).map(|i| s.futures.swap_remove(i));
+        (handler, parked)
+    };
+    // Handlers that aren't local need the kernel lock too, as futures do;
+    // taking it may wait, and meanwhile another core may end the process.
+    if (parked.is_some() || !handler.is_some_and(|h| h.local)) && !take_kernel_lock() {
         return thread::schedule_if_needed(frame);
     }
     let counts = &program.counts;
-    if handler.is_some() {
+    if handler.is_some() && parked.is_none() {
         counts.calls[nr].fetch_add(1, Relaxed);
     }
     let permissive = counts.permissive.load(Relaxed);
@@ -392,8 +515,9 @@ pub(crate) fn dispatch(frame: &mut TrapFrame) {
 
     let run =
         |h: &Registered, frame: &mut TrapFrame| (h.call)(&h.data, &mut Ctx { frame, nr, args }, args);
-    let result = match handler {
-        Some(h) => {
+    let result = match (parked, handler) {
+        (Some(f), _) => Ctx { frame, nr, args }.poll(f.future, f.host),
+        (None, Some(h)) => {
             let wants = &cores::mine().wants_kernel_lock;
             wants.store(false, Relaxed);
             let r = run(&h, frame);
@@ -406,7 +530,7 @@ pub(crate) fn dispatch(frame: &mut TrapFrame) {
                 r
             }
         }
-        None if permissive => {
+        (None, None) if permissive => {
             klog!(
                 "{}unimplemented syscall {}, returning -ENOSYS (pc {})",
                 process::Label,
@@ -415,7 +539,7 @@ pub(crate) fn dispatch(frame: &mut TrapFrame) {
             );
             Err(Errno::ENOSYS)
         }
-        None => stop(nr, call.as_ref().unwrap(), frame.at_syscall()),
+        (None, None) => stop(nr, call.as_ref().unwrap(), frame.at_syscall()),
     };
 
     let result = match finish {
@@ -430,6 +554,7 @@ pub(crate) fn dispatch(frame: &mut TrapFrame) {
     if let Err(e) = result
         && handler.is_some()
         && !blocked
+        && e != Errno::RUN_AGAIN
     {
         counts.failed[nr].fetch_add(1, Relaxed);
         let e = (e.0 as usize).min(ERRNOS - 1);
@@ -444,6 +569,7 @@ pub(crate) fn dispatch(frame: &mut TrapFrame) {
         let tid = tid.as_str();
         match result {
             _ if blocked => klog!("{tid}{call} blocks"),
+            Err(Errno::RUN_AGAIN) => klog!("{tid}{call} runs again"),
             Ok(v) => klog!("{tid}{call} = {v:#x}"),
             Err(e) => klog!("{tid}{call} = -{} ({})", e.0, errno_name(e)),
         }

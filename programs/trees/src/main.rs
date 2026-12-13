@@ -14,6 +14,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::Cell;
 use core::str;
+use core::task::{Poll, Waker};
 
 use purebin_machine::syscall::{Ctx, Errno, SysResult};
 use purebin_machine::{Bytes, Kernel, Process, hash, println};
@@ -293,15 +294,16 @@ impl Load for Late {
     }
 }
 
-/// Bytes that come once the harness says so.
+/// Bytes that come once the harness says so. No program waits for them,
+/// so nothing keeps the waker.
 struct Coming(Cell<bool>);
 
 impl Fetch for Coming {
-    fn get(&self) -> Result<Bytes, Option<u64>> {
+    fn get(&self, _waker: &Waker) -> Poll<Option<Bytes>> {
         if self.0.get() {
-            Ok(Bytes::from_static(b"abc"))
+            Poll::Ready(Some(Bytes::from_static(b"abc")))
         } else {
-            Err(Some(1))
+            Poll::Pending
         }
     }
 }

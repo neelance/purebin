@@ -28,6 +28,7 @@ use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
+use core::task::Waker;
 
 use purebin_machine::virtio::Hal;
 use purebin_machine::{clock, thread, virtio};
@@ -150,6 +151,8 @@ pub(crate) struct Link {
     /// Requests out, each with the key their waiting threads are woken
     /// with (0: one waited for here).
     out: BTreeMap<u32, u64>,
+    /// Wakers of requests' answers ([`wake_on`](Self::wake_on)).
+    wakers: BTreeMap<u32, Waker>,
     /// Answers not yet taken: the body, or `None` for [`NONE`].
     answers: BTreeMap<u32, Option<Vec<u8>>>,
     /// Each directory's last root, by tag.
@@ -176,6 +179,7 @@ pub(crate) fn link() -> &'static RefCell<Link> {
         stream: Vec::new(),
         next: 1,
         out: BTreeMap::new(),
+        wakers: BTreeMap::new(),
         answers: BTreeMap::new(),
         roots: BTreeMap::new(),
     })));
@@ -243,12 +247,23 @@ impl Link {
                     if key != 0 {
                         thread::wake(key, usize::MAX);
                     }
+                    if let Some(w) = self.wakers.remove(&id) {
+                        w.wake();
+                    }
                 }
                 _ => {}
             }
         }
         self.stream.drain(..at);
         came
+    }
+
+    /// Request `id`'s answer wakes `waker` (the last one given), as well as
+    /// its key.
+    pub(crate) fn wake_on(&mut self, id: u32, waker: &Waker) {
+        if self.out.contains_key(&id) {
+            self.wakers.insert(id, waker.clone());
+        }
     }
 
     /// Request `id`'s answer, if it came: `Some(None)` if xtask had none.

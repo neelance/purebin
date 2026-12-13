@@ -52,7 +52,10 @@
 //! polled again when that waker fires, under the locks the handler ran
 //! under, with a fresh [`Ctx`](crate::Ctx) on each poll. Its output is the
 //! syscall's result. The future is kept until it finishes, so it keeps its
-//! progress, may commit as it goes, and may be an `async` block.
+//! progress, may commit as it goes, and may be an `async` block. A handler
+//! that only needs something to be there (a file's bytes) waits for it and
+//! then runs again from the start
+//! ([`Ctx::run_again_after`](crate::Ctx::run_again_after)).
 //!
 //! - Such a wait is uninterruptible, as Linux's disk reads are: a signal
 //!   is delivered once the future finished, and there is no deadline.
@@ -78,10 +81,9 @@
 //!
 //! Shortcuts:
 //!
-//! - No future is parked yet: `purebin_posix::fs::Fetch::get` returns
-//!   `Result<Bytes, Option<u64>>`, `Err(Some(key))` while the bytes are on
-//!   their way (a key to block on, restarting), `Err(None)` when they
-//!   can't be had.
+//! - `purebin_posix::fs::Load::load` and `Tree::here` answer
+//!   `Err(Some(key))` while a tree's contents are coming: a key no thread
+//!   blocks on (the graph asks again once the cache moved).
 //! - Every descriptor's readiness shares one key
 //!   (`purebin_posix::fd::ready_key`): any change wakes every thread
 //!   waiting on any descriptor, and each runs its syscall again.
@@ -89,6 +91,7 @@
 use alloc::vec::Vec;
 use core::ops::{Deref, DerefMut};
 use core::sync::atomic::Ordering::{Acquire, Relaxed, Release};
+use core::task::{RawWaker, RawWakerVTable, Waker};
 use core::{mem, ptr, slice};
 
 use purebin_duty::{IDLE_POLL_NS, Pace, Then, View};
@@ -152,6 +155,22 @@ pub struct Wait {
     seq: u64,
 }
 
+/// Where a thread is with a future it waits for
+/// ([`Ctx::wait`](crate::Ctx::wait)).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Waiting {
+    None,
+    /// It polls one; `woken`: its waker fired meanwhile, so it doesn't block.
+    Polling { woken: bool },
+    /// One is parked in its process's state: the thread blocks on
+    /// [`FUTURE_KEY`] and, woken, runs its syscall again, which polls it.
+    Parked,
+}
+
+/// The key a thread with a parked future blocks on: no wait of another
+/// kind uses it (not a kernel address, and no futex is there).
+const FUTURE_KEY: u64 = u64::MAX;
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum State {
     Free,
@@ -199,6 +218,8 @@ struct Thread {
     /// Its process is being stopped ([`take_out`]): no core picks it, and
     /// a core running it leaves it at its next trap.
     frozen: bool,
+    /// A future it waits for. Signals wait for it to finish.
+    future: Waiting,
 }
 
 /// [`Thread`]'s `on` when no core runs it.
@@ -219,6 +240,7 @@ const EMPTY: Thread = Thread {
     on: NOT_ON,
     last: NOT_ON,
     frozen: false,
+    future: Waiting::None,
 };
 
 /// A thread's registers while no core runs it: kept apart from its
@@ -479,6 +501,7 @@ fn ended(s: &mut Thread) {
     s.wait = None;
     s.woken = None;
     s.frozen = false;
+    s.future = Waiting::None;
     if s.on != NOT_ON {
         cores::of(s.on as usize).gone.store(true, Release);
         // Its core leaves it at its next trap: brought now, not at the
@@ -709,6 +732,10 @@ pub(crate) enum TakeOut {
     /// trap, and a [`cores::event`] says so. Asked again then, it takes
     /// them; [`thaw`] lets them go on instead.
     Frozen,
+    /// One waits for a future ([`Ctx::wait`](crate::Ctx::wait)): nothing
+    /// changed, and the threads run on. A [`cores::event`] says when the
+    /// future finished; ask again then.
+    Waits,
 }
 
 /// Takes the threads of process `process` (index) out of the scheduler, as
@@ -728,6 +755,9 @@ pub(crate) fn take_out(process: usize) -> TakeOut {
     let me = cores::index() as u8;
     let of_process = |s: &Thread| s.process == process && s.state != State::Free;
     let elsewhere = |s: &Thread| s.on != NOT_ON && s.on != me;
+    if t.slots.iter().any(|s| of_process(s) && s.future != Waiting::None) {
+        return TakeOut::Waits;
+    }
     if t.slots
         .iter()
         .any(|s| of_process(s) && s.on == me && !s.frame_saved)
@@ -844,6 +874,104 @@ pub(crate) fn block(
         seq: t.seq,
     });
     t.core().reschedule = true;
+}
+
+/// The running thread starts polling a future
+/// ([`Ctx::wait`](crate::Ctx::wait)): the waker to poll it with. A wake
+/// from now on isn't lost: one before [`park`] keeps it from blocking.
+pub(crate) fn polling() -> Waker {
+    let mut sched = sched();
+    let t = &mut *sched;
+    let cur = t.current();
+    assert!(
+        !matches!(t.slots[cur].future, Waiting::Polling { .. }),
+        "Ctx::wait inside a future's poll"
+    );
+    t.slots[cur].future = Waiting::Polling { woken: false };
+    let data = cur << 32 | (t.slots[cur].tid as u32 as usize);
+    // SAFETY: the vtable's functions take any data (slot and tid).
+    unsafe { Waker::new(data as *const (), &FUTURE_WAKER) }
+}
+
+/// The future the running thread polled finished.
+pub(crate) fn future_done() {
+    let mut sched = sched();
+    let t = &mut *sched;
+    let cur = t.current();
+    t.slots[cur].future = Waiting::None;
+    drop(sched);
+    cores::event(); // a stop waiting for it asks again (`TakeOut::Waits`)
+}
+
+/// The running thread's future is pending and parked: it blocks once the
+/// handler returns, until the future's waker fires, and then runs its
+/// syscall again. If the waker fired while it polled, it runs the syscall
+/// again at once.
+pub(crate) fn park(host: bool, nr: usize, clobbered: u64) {
+    let mut sched = sched();
+    let t = &mut *sched;
+    let cur = t.current();
+    let woken = t.slots[cur].future == (Waiting::Polling { woken: true });
+    t.slots[cur].future = Waiting::Parked;
+    t.seq += 1;
+    t.slots[cur].state = State::Blocked;
+    t.slots[cur].wait = Some(Wait {
+        key: FUTURE_KEY,
+        deadline: None,
+        on_wake: OnWake::Restart,
+        host,
+        nr,
+        clobbered,
+        seq: t.seq,
+    });
+    t.core().reschedule = true;
+    if woken {
+        resume(t, cur, false);
+    }
+}
+
+/// The running thread runs its syscall again from the start once the
+/// handler returns ([`Ctx::run_again_after`](crate::Ctx::run_again_after)).
+pub(crate) fn run_again(nr: usize, clobbered: u64) {
+    let mut sched = sched();
+    let t = &mut *sched;
+    let cur = t.current();
+    t.slots[cur].woken = Some(Wait {
+        key: FUTURE_KEY,
+        deadline: None,
+        on_wake: OnWake::Restart,
+        host: false,
+        nr,
+        clobbered,
+        seq: t.seq,
+    });
+}
+
+/// A parked future's waker: slot and tid in its data.
+static FUTURE_WAKER: RawWakerVTable = RawWakerVTable::new(
+    |data| RawWaker::new(data, &FUTURE_WAKER),
+    |data| wake_future(data as usize),
+    |data| wake_future(data as usize),
+    |_| {},
+);
+
+/// The waker of the future of the thread in slot `data >> 32`, if it's
+/// still the thread with tid `data as u32` and still waits for one: it
+/// polls it again. Fired for a future that finished, or by another of the
+/// same thread, it costs a poll that returns pending again.
+fn wake_future(data: usize) {
+    let mut sched = sched();
+    let t = &mut *sched;
+    let (i, tid) = (data >> 32, data as u32);
+    let Some(s) = t.slots.get_mut(i) else { return };
+    if s.state == State::Free || s.tid as u32 != tid {
+        return;
+    }
+    match s.future {
+        Waiting::Polling { .. } => s.future = Waiting::Polling { woken: true },
+        Waiting::Parked if s.state == State::Blocked => resume(t, i, false),
+        _ => {}
+    }
 }
 
 /// Lets other runnable threads run before the current one continues.
@@ -1094,7 +1222,7 @@ pub(crate) fn schedule_if_needed(frame: &mut TrapFrame) {
             let t = &mut *sched;
             let cur = t.current();
             let ready = t.slots[cur].pending & !t.slots[cur].blocked;
-            if t.slots[cur].state != State::Runnable || ready == 0 {
+            if !signal_ready(t, cur) {
                 break;
             }
             // Delivering it may end the process, whose hooks need the
@@ -1132,7 +1260,8 @@ pub(crate) fn interrupt(process: usize, pid: u64, bits: u64) {
     };
     let s = &mut t.slots[i];
     s.pending |= bits;
-    if s.state == State::Blocked && bits & !s.blocked != 0 {
+    // A future's wait isn't interruptible: the signal comes after it.
+    if s.state == State::Blocked && bits & !s.blocked != 0 && s.future == Waiting::None {
         if let Some(w) = s.wait.as_mut().filter(|w| w.on_wake != OnWake::Restart) {
             w.on_wake = OnWake::Return((-(Errno::EINTR.0 as i64)) as u64);
         }
@@ -1190,7 +1319,7 @@ fn arm_timer_in(t: &mut Threads) {
 /// A signal is ready for runnable thread `i`: raised and not blocked.
 fn signal_ready(t: &Threads, i: usize) -> bool {
     let s = &t.slots[i];
-    s.state == State::Runnable && s.pending & !s.blocked != 0
+    s.state == State::Runnable && s.pending & !s.blocked != 0 && s.future == Waiting::None
 }
 
 /// Switches to another thread if the current one blocked, yielded, ended,
@@ -1493,13 +1622,13 @@ fn deadlock() -> ! {
         let w = s.wait.unwrap();
         let name = nr::name(w.nr).unwrap_or("?");
         process::switch_process(s.process);
-        klog!(
-            "  {}thread {}: {name} waiting on {:#x}, at {}",
-            Label,
-            Tid(process::domain_of(s.process), s.tid),
-            w.key,
-            r.frame.at_syscall()
-        );
+        let tid = Tid(process::domain_of(s.process), s.tid);
+        let at = r.frame.at_syscall();
+        if w.key == FUTURE_KEY {
+            klog!("  {Label}thread {tid}: {name} waiting for a future, at {at}");
+        } else {
+            klog!("  {Label}thread {tid}: {name} waiting on {:#x}, at {at}", w.key);
+        }
     }
     crate::exit(EXIT_DEADLOCK)
 }

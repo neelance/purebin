@@ -23,7 +23,7 @@ use purebin_graph::Node;
 use purebin_machine::Bytes;
 use purebin_machine::syscall::Errno;
 
-use super::{Access, FileSystem, Tree};
+use super::{Access, FileSystem, Fetching, Tree};
 use crate::fd::{OpenFile, Stat};
 use crate::idle;
 
@@ -251,7 +251,7 @@ impl FileSystem for Shows {
     fn read_only(&self) -> bool {
         true
     }
-    fn fetch(&self, node: usize) -> Result<(), Option<u64>> {
+    fn fetch(&self, node: usize) -> Fetching {
         self.get().fetch(node)
     }
     fn content_hash(&self, node: usize) -> Option<[u8; 32]> {

@@ -20,7 +20,7 @@ use crate::kernel::{alloc_frames, get};
 use crate::lock::Lock;
 use crate::program::{Image, Program};
 use crate::subsystem::{hooks, set_up};
-use crate::syscall::{HandlerFn, registered};
+use crate::syscall::{HandlerFn, Parked, registered};
 use crate::thread::Saved;
 use crate::trap::TrapFrame;
 use crate::{cores, mmu, nr, thread};
@@ -284,6 +284,9 @@ pub(crate) struct ProcessState {
     /// it. A child starts there ([`fork`](Process::fork)), and an `execve`
     /// keeps it. `Files` made in the process's setup start there.
     pub(crate) cwd: &'static [u8],
+    /// The futures its threads wait for ([`Ctx::wait`](crate::Ctx::wait)),
+    /// dropped when it ends.
+    pub(crate) futures: Vec<Parked>,
 }
 
 // SAFETY: its image is its own, reached only through the state (under its
@@ -321,6 +324,7 @@ impl ProcessState {
             addr_of_mut!((*s).life).write(Life::Running); // a process made at run time runs at once
             addr_of_mut!((*s).modules).write(Modules::default());
             addr_of_mut!((*s).cwd).write(&[]);
+            addr_of_mut!((*s).futures).write(Vec::new());
         }
     }
 }
@@ -876,7 +880,15 @@ fn end_process(p: &'static Process) {
     if let Some(l) = lock {
         l.unlock();
     }
+    drop_futures(p);
     cores::event();
+}
+
+/// Drops the futures `p`'s threads waited for: its threads ended. Taken
+/// out of its state first, since dropping one may use it.
+fn drop_futures(p: &'static Process) {
+    let futures = mem::take(&mut p.state().futures);
+    drop(futures);
 }
 
 /// A process's code ([`Status`](crate::exit_code::Status)) when its run was
@@ -958,11 +970,13 @@ impl Process {
     /// [`NotStopped::Never`], and nothing changes, unless it is alone in a
     /// domain of its own (one [`Program::spawn`] began, none of its
     /// children left) and the calling core doesn't run one of its threads
-    /// (in a handler that didn't block). [`NotStopped::Yet`] while threads
-    /// of it run on other cores: they're frozen then, no core runs them
-    /// again, and each core leaves its thread at once. Once one did
-    /// ([`subsystem::changes`](crate::subsystem::changes) moved), ask
-    /// again, or [`thaw`](Self::thaw) it to let it go on.
+    /// (in a handler that didn't block). [`NotStopped::Yet`] while a thread
+    /// of it waits for a future ([`Ctx::wait`](crate::Ctx::wait)): nothing
+    /// changes, and it goes on until the future finished. Also while
+    /// threads of it run on other cores: they're frozen then, no core runs
+    /// them again, and each core leaves its thread at once. Once either
+    /// happened ([`subsystem::changes`](crate::subsystem::changes) moved),
+    /// ask again, or [`thaw`](Self::thaw) it to let it go on.
     ///
     /// Its threads must have their registers saved, so call it from kernel
     /// code that isn't one of its handlers, or after one
@@ -980,7 +994,7 @@ impl Process {
                 threads,
             }),
             thread::TakeOut::Runs => Err(NotStopped::Never),
-            thread::TakeOut::Frozen => Err(NotStopped::Yet),
+            thread::TakeOut::Frozen | thread::TakeOut::Waits => Err(NotStopped::Yet),
         }
     }
 
@@ -1007,6 +1021,7 @@ impl Process {
         start: impl FnOnce(&'static Process),
     ) {
         thread::end_process(self.index());
+        drop_futures(self);
         let old_program = self.program();
         let old = {
             let mut s = self.state();

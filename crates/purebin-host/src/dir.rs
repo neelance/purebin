@@ -5,8 +5,9 @@ use alloc::boxed::Box;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::cell::{Cell, RefCell};
+use core::cell::{Cell, OnceCell, RefCell};
 use core::str;
+use core::task::{Poll, Waker};
 
 use purebin_graph::Node;
 use purebin_machine::subsystem::Subsystem;
@@ -317,6 +318,7 @@ impl Listing for Lister {
                             path: file,
                             sha,
                             asked: Cell::new(None),
+                            got: OnceCell::new(),
                         }),
                     }
                 }
@@ -340,34 +342,43 @@ struct HostFile {
     sha: [u8; 32],
     /// The request for its bytes, while one is out.
     asked: Cell<Option<u32>>,
+    /// Its bytes, once they came.
+    got: OnceCell<Bytes>,
 }
 
 impl Fetch for HostFile {
-    /// Asks xtask for the bytes, by their hash, and answers `Err(Some(key))`
-    /// until they come: the thread opening the file waits without holding
-    /// up the kernel.
-    fn get(&self) -> Result<Bytes, Option<u64>> {
-        let key = self as *const HostFile as u64;
+    /// Asks xtask for the bytes, by their hash, and is pending until they
+    /// come: the thread opening the file waits without holding up the
+    /// kernel.
+    fn get(&self, waker: &Waker) -> Poll<Option<Bytes>> {
+        if let Some(b) = self.got.get() {
+            return Poll::Ready(Some(b.clone()));
+        }
         let answer = {
             let mut l = link().borrow_mut();
             let id = match self.asked.get() {
                 Some(id) => id,
                 None => {
                     let tag = [&[self.tag.len() as u8][..], self.tag].concat();
-                    let id = l.ask(GET, &[&self.sha, &tag, &self.path], key);
+                    let id = l.ask(GET, &[&self.sha, &tag, &self.path], 0);
                     self.asked.set(Some(id));
                     id
                 }
             };
+            l.wake_on(id, waker);
             l.poll();
             l.answer(id)
         };
         let Some(answer) = answer else {
-            return Err(Some(key));
+            return Poll::Pending;
         };
         self.asked.set(None);
         if let Some(d) = answer {
-            return Bytes::copy_of(&d).ok_or(None);
+            let got = Bytes::copy_of(&d);
+            if let Some(b) = &got {
+                let _ = self.got.set(b.clone());
+            }
+            return Poll::Ready(got);
         }
         // Changed since its root was hashed: what reads it would mix two
         // states of the directory.
@@ -380,7 +391,7 @@ impl Fetch for HostFile {
         {
             p.abort("a host file changed while it was read", true);
         }
-        Err(None)
+        Poll::Ready(None)
     }
 }
 

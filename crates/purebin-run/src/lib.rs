@@ -71,7 +71,7 @@ use execution::{Execution, State as ExecutionState, TERMINAL_KEPT};
 use purebin_graph::{ExitCode, Node, Step};
 use purebin_machine::{clock, hash};
 use purebin_posix::fs;
-use purebin_posix::fs::{FileSystem, Held, Hold, Mounted, Reads, Subtree, Tree, Var};
+use purebin_posix::fs::{Fetching, FileSystem, Held, Hold, Mounted, Reads, Subtree, Tree, Var};
 use tool::Worker;
 pub use tool::{Tool, mapping};
 pub use wait::wait;
@@ -634,7 +634,7 @@ impl Run {
         // must execute: `Fetching`), the binary's bytes (a tree from the
         // action cache fetches them on demand) and room.
         let here = inputs.iter().filter(|i| i.named()).all(|i| i.var().ready())
-            && !matches!(self.binary_here(), Err(Some(_)))
+            && self.binary_here()
             && inputs
                 .iter()
                 .filter(|i| !i.named())
@@ -817,8 +817,9 @@ impl Run {
 
     /// Asks for the tool's binary's bytes if its input (the one mounted
     /// deepest above the binary's path) doesn't have them yet: a tree from
-    /// the action cache ([`FileSystem::fetch`]).
-    fn binary_here(&self) -> Result<(), Option<u64>> {
+    /// the action cache ([`FileSystem::fetch`]). False while they're
+    /// coming.
+    fn binary_here(&self) -> bool {
         let path = self.tool.path;
         let under = |at: &str| -> Option<&str> {
             if at == "/" {
@@ -835,12 +836,12 @@ impl Run {
             .max_by_key(|(len, ..)| *len)
             .map(|(_, rel, i)| (rel, i))
         else {
-            return Ok(());
+            return true;
         };
         let view = input.var().tree().view();
         match FileSystem::lookup(&view, rel.as_bytes()) {
-            Ok(node) => FileSystem::fetch(&view, node),
-            Err(_) => Ok(()),
+            Ok(node) => !matches!(FileSystem::fetch(&view, node), Fetching::Coming(_)),
+            Err(_) => true,
         }
     }
 }
@@ -866,7 +867,7 @@ struct Binary(&'static Run);
 
 impl Node for Binary {
     fn ready(&self) -> bool {
-        !matches!(self.0.binary_here(), Err(Some(_)))
+        self.0.binary_here()
     }
     /// The action cache reads them.
     fn advance(&self) -> Step {

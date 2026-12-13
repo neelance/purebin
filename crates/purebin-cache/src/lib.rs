@@ -184,7 +184,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, OnceCell, RefCell};
 use core::ops::Range;
-use core::task::Poll;
+use core::task::{Poll, Waker};
 use core::{mem, str};
 
 use purebin_graph::{Node, Step};
@@ -383,8 +383,11 @@ pub struct Lookup {
     /// When it was queued (`uptime_ns`), for the summary's waits.
     since: Cell<u64>,
     /// The key woken ([`thread::wake`](purebin_machine::thread::wake))
-    /// when it's done, if a program waits for it ([`Blob`]).
+    /// when it's done, for a tree's load ([`TreeLoad`]).
     wake: Cell<Option<u64>>,
+    /// Woken when it's done, as `wake` is, for a future that waits for it
+    /// ([`Part`]).
+    pub(crate) wakers: RefCell<Vec<Waker>>,
     /// True if it reads a file's bytes for a program that opened it
     /// ([`Blob`]): the summary counts those apart.
     pub(crate) on_demand: Cell<bool>,
@@ -503,6 +506,7 @@ impl Cache {
             queued: Cell::new(false),
             since: Cell::new(0),
             wake: Cell::new(None),
+            wakers: RefCell::default(),
             on_demand: Cell::new(false),
         })
     }
@@ -1696,14 +1700,9 @@ struct Blob {
 }
 
 impl Blob {
-    /// What a program waiting for it waits on.
-    fn key(&self) -> u64 {
-        self as *const Blob as u64
-    }
-
-    /// Its files' bytes, if read. Else they're asked for, and this
-    /// returns `None`.
-    fn load(&self) -> Option<&Option<Vec<Bytes>>> {
+    /// Its files' bytes, if read. Else they're asked for, `waker` is woken
+    /// when they're read, and this returns `None`.
+    fn load(&self, waker: &Waker) -> Option<&Option<Vec<Bytes>>> {
         if let Some(got) = self.got.get() {
             return Some(got);
         }
@@ -1715,7 +1714,12 @@ impl Blob {
             .borrow_mut()
             .get_or_insert_with(|| self.cache.lookup())
             .clone();
-        l.wake.set(Some(self.key()));
+        {
+            let mut wakers = l.wakers.borrow_mut();
+            if !wakers.iter().any(|w| w.will_wake(waker)) {
+                wakers.push(waker.clone());
+            }
+        }
         l.on_demand.set(true);
         let data = l.take(&self.r)?;
         *self.lookup.borrow_mut() = None;
@@ -1758,11 +1762,11 @@ struct Part {
 }
 
 impl Fetch for Part {
-    fn get(&self) -> Result<Bytes, Option<u64>> {
-        match self.blob.load() {
-            None => Err(Some(self.blob.key())),
-            Some(None) => Err(None),
-            Some(Some(all)) => Ok(all[self.index].clone()),
+    fn get(&self, waker: &Waker) -> Poll<Option<Bytes>> {
+        match self.blob.load(waker) {
+            None => Poll::Pending,
+            Some(None) => Poll::Ready(None),
+            Some(Some(all)) => Poll::Ready(Some(all[self.index].clone())),
         }
     }
 }

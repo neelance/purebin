@@ -104,6 +104,9 @@ pub(crate) struct PerCore {
     /// (`syscall::kernel_lock`): it runs again with it, whatever it
     /// returned.
     pub(crate) wants_kernel_lock: AtomicBool,
+    /// The `Ctx` of the syscall whose future it polls (0: none), for
+    /// `Ctx::with`.
+    pub(crate) ctx: AtomicUsize,
 }
 
 /// No process, no address space: a core's `process` and `space` while it
@@ -124,6 +127,7 @@ static PER_CORE: [PerCore; MAX_CORES] = [const {
         after_arg: AtomicUsize::new(0),
         scratch_busy: AtomicBool::new(false),
         wants_kernel_lock: AtomicBool::new(false),
+        ctx: AtomicUsize::new(0),
     }
 }; MAX_CORES];
 

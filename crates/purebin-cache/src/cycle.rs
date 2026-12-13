@@ -323,6 +323,9 @@ impl Cache {
                     if let Some(key) = l.wake.get() {
                         thread::wake(key, usize::MAX);
                     }
+                    for w in mem::take(&mut *l.wakers.borrow_mut()) {
+                        w.wake();
+                    }
                     let waited = t - l.since.get();
                     let mut st = self.stats.borrow_mut();
                     st.lookups += 1;

@@ -65,13 +65,12 @@ use overlay::{Resolved, Under, Written};
 use purebin_machine::line::Line;
 use purebin_machine::process::Label;
 use purebin_machine::subsystem::Subsystem;
-use purebin_machine::thread::OnWake;
 use purebin_machine::{Process, console, nr, subsystem};
 #[doc(hidden)]
 pub use ram::Ram;
 pub use reads::{ReadSet, Reads};
 pub use source::Source;
-pub use tree::{Fetch, Item, Listed, Listing, Load, Tree, TreeBuilder, TreeFs};
+pub use tree::{Fetch, Fetching, Item, Listed, Listing, Load, Tree, TreeBuilder, TreeFs};
 pub use var::{
     AsOne, Held, Hold, LastReady, Overlaid, Subtree, Var, at, cache_as_one, last_ready, overlay,
     used_in_layers,
@@ -197,12 +196,10 @@ pub trait FileSystem {
         false
     }
     /// Asks for file `node`'s bytes if they aren't here yet, as in a tree
-    /// read from the action cache ([`Fetch`]). `Err(Some(key))`: they're
-    /// coming, and [`thread::wake`](purebin_machine::thread::wake) is
-    /// called with `key` when they do. `Err(None)`: they can't be had.
-    /// Opening the file, or running it, waits for them.
-    fn fetch(&self, _node: usize) -> Result<(), Option<u64>> {
-        Ok(())
+    /// read from the action cache ([`Fetch`]). Opening the file, or
+    /// running it, waits for them.
+    fn fetch(&self, _node: usize) -> Fetching {
+        Fetching::Here
     }
     /// The SHA-256 of file `node`'s bytes, if it's known without them
     /// (read tracking records it).
@@ -938,9 +935,10 @@ impl Files {
     /// Waits for file `node`'s bytes if they aren't here yet, as in a tree
     /// read from the action cache ([`FileSystem::fetch`]): every path that
     /// opens, runs or copies up a file goes through here. `Err` stops the
-    /// handler: while they're coming, the caller blocks and the syscall
-    /// starts over when they come (the error is never seen); if they
-    /// can't be had, [`lost`](Self::lost). `p` is the resolved path.
+    /// handler: while they're coming, the caller waits for them
+    /// ([`Ctx::run_again_after`]) and the syscall starts over when they
+    /// came (the error is never seen); if they can't be had,
+    /// [`lost`](Self::lost). `p` is the resolved path.
     pub(super) fn wait_for(
         &self,
         ctx: &mut Ctx<'_>,
@@ -949,12 +947,12 @@ impl Files {
         p: &[u8],
     ) -> Result<(), Errno> {
         match fs.fetch(node) {
-            Ok(()) => Ok(()),
-            Err(Some(key)) => {
-                ctx.block_for_host(key, None, OnWake::Restart);
-                Err(Errno::EAGAIN)
+            Fetching::Here => Ok(()),
+            Fetching::Coming(f) => {
+                let came = core::future::poll_fn(move |cx| f.get(cx.waker()).map(drop));
+                Err(ctx.run_again_after(came, true))
             }
-            Err(None) => Err(self.lost(ctx, p)),
+            Fetching::Lost => Err(self.lost(ctx, p)),
         }
     }
 

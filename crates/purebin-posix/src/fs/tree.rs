@@ -59,6 +59,7 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{OnceCell, RefCell};
+use core::task::{Poll, Waker};
 use core::{ptr, str};
 
 use purebin_machine::hash::{Sha256, sha256};
@@ -194,10 +195,20 @@ struct File {
 /// size ([`TreeBuilder::file_fetched`]), as the action cache's trees do.
 /// Asked when a program opens the file.
 pub trait Fetch {
-    /// The bytes, once here; else asks for them. `Err(Some(key))` gives
-    /// the key [`thread::wake`](purebin_machine::thread::wake) is called
-    /// with when they come; `Err(None)` means they can't be had.
-    fn get(&self) -> Result<Bytes, Option<u64>>;
+    /// The bytes, once here (`None`: they can't be had); else asks for
+    /// them, and `waker` is woken when they come. Once ready, it stays so:
+    /// asked again, it answers the same.
+    fn get(&self, waker: &Waker) -> Poll<Option<Bytes>>;
+}
+
+/// Where file `node`'s bytes are ([`FileSystem::fetch`]).
+pub enum Fetching {
+    /// Here (also for anything that isn't a fetched file).
+    Here,
+    /// Asked for: they come from this.
+    Coming(Rc<dyn Fetch>),
+    /// They can't be had.
+    Lost,
 }
 
 /// Where a directory's entries come from when a tree has it only by its
@@ -283,23 +294,28 @@ impl File {
         }
     }
 
-    /// Asks for a fetched file's bytes unless they're here, answering as
-    /// [`Fetch::get`] does.
-    fn fetch(&self) -> Result<(), Option<u64>> {
+    /// Asks for a fetched file's bytes unless they're here.
+    fn fetch(&self) -> Fetching {
         match &self.fetch {
-            Some((f, _)) if self.bytes.get().is_none() => {
-                let b = f.get()?;
-                let _ = self.bytes.set(b);
-                Ok(())
-            }
-            _ => Ok(()),
+            Some((f, _)) if self.bytes.get().is_none() => match f.get(Waker::noop()) {
+                Poll::Ready(Some(b)) => {
+                    let _ = self.bytes.set(b);
+                    Fetching::Here
+                }
+                Poll::Ready(None) => Fetching::Lost,
+                Poll::Pending => Fetching::Coming(f.clone()),
+            },
+            _ => Fetching::Here,
         }
     }
 
     /// Its contents, if here: there's no other way to its bytes, so no
     /// caller can take bytes that aren't here yet for an empty file.
     fn here(&self) -> Option<Bytes> {
-        self.fetch().ok().and_then(|()| self.bytes.get().cloned())
+        match self.fetch() {
+            Fetching::Here => self.bytes.get().cloned(),
+            _ => None,
+        }
     }
 
     /// Its bytes' SHA-256, known without them for a fetched file.
@@ -1632,10 +1648,10 @@ impl FileSystem for TreeFs {
             _ => None,
         }
     }
-    fn fetch(&self, node: usize) -> Result<(), Option<u64>> {
+    fn fetch(&self, node: usize) -> Fetching {
         match self.0.entry(node) {
             Entry::File(f) => f.fetch(),
-            _ => Ok(()),
+            _ => Fetching::Here,
         }
     }
     fn content_hash(&self, node: usize) -> Option<[u8; 32]> {
