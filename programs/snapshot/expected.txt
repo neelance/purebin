@@ -1,9 +1,9 @@
-a: config 1, from the helper thread, pipe p, spinner stopped
-b: config 1, from the helper thread, pipe p, spinner stopped
-c: config 1, from the helper thread, pipe p, spinner stopped
+a: config 1, from the helper thread, pipe p, spinner stopped, late file -
+b: config 1, from the helper thread, pipe p, spinner stopped, late file -
+c: config 1, from the helper thread, pipe p, spinner stopped, late file -
 executions 3: 1 snapshots taken, 3 continued one
 -- config 2
-a: config 2, from the helper thread, pipe p, spinner stopped
-b: config 2, from the helper thread, pipe p, spinner stopped
-c: config 2, from the helper thread, pipe p, spinner stopped
+a: config 2, from the helper thread, pipe p, spinner stopped, late file L
+b: config 2, from the helper thread, pipe p, spinner stopped, late file L
+c: config 2, from the helper thread, pipe p, spinner stopped, late file L
 executions 6: 2 snapshots taken, 6 continued one

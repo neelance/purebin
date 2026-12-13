@@ -61,7 +61,11 @@
 //!   is delivered once the future finished, and there is no deadline.
 //! - A snapshot ([`take_out`]) waits until no thread of the process has a
 //!   parked future; the process's other threads run on meanwhile, so a
-//!   future may also depend on them. Only a process's end drops a future.
+//!   future may also depend on them, and what is copied is the process as
+//!   it is then. A future that only waits before running the syscall
+//!   again holds no progress: a snapshot drops it instead, as it rewinds
+//!   a restarting wait, and the copy runs the syscall again. Otherwise
+//!   only a process's end drops a future.
 //! - The future must finish: a value that failed or can't be had ends it
 //!   with an error.
 //! - A future that waits for the host says so, so the kernel polls the
@@ -164,7 +168,10 @@ enum Waiting {
     Polling { woken: bool },
     /// One is parked in its process's state: the thread blocks on
     /// [`FUTURE_KEY`] and, woken, runs its syscall again, which polls it.
-    Parked,
+    /// `run_again`: it only waits before the syscall runs again from the
+    /// start ([`Ctx::run_again_after`](crate::Ctx::run_again_after)), so a
+    /// snapshot drops it.
+    Parked { run_again: bool },
 }
 
 /// The key a thread with a parked future blocks on: no wait of another
@@ -732,9 +739,10 @@ pub(crate) enum TakeOut {
     /// trap, and a [`cores::event`] says so. Asked again then, it takes
     /// them; [`thaw`] lets them go on instead.
     Frozen,
-    /// One waits for a future ([`Ctx::wait`](crate::Ctx::wait)): nothing
-    /// changed, and the threads run on. A [`cores::event`] says when the
-    /// future finished; ask again then.
+    /// One waits for a future ([`Ctx::wait`](crate::Ctx::wait)) that may
+    /// hold progress: nothing changed, and the threads run on (frozen ones
+    /// too). A [`cores::event`] says when the future finished; ask again
+    /// then.
     Waits,
 }
 
@@ -755,9 +763,6 @@ pub(crate) fn take_out(process: usize) -> TakeOut {
     let me = cores::index() as u8;
     let of_process = |s: &Thread| s.process == process && s.state != State::Free;
     let elsewhere = |s: &Thread| s.on != NOT_ON && s.on != me;
-    if t.slots.iter().any(|s| of_process(s) && s.future != Waiting::None) {
-        return TakeOut::Waits;
-    }
     if t.slots
         .iter()
         .any(|s| of_process(s) && s.on == me && !s.frame_saved)
@@ -782,6 +787,14 @@ pub(crate) fn take_out(process: usize) -> TakeOut {
         }
         return TakeOut::Frozen;
     }
+    let holds = |s: &Thread| s.future == (Waiting::Parked { run_again: false });
+    if t.slots.iter().any(|s| of_process(s) && holds(s)) {
+        for s in t.slots.iter_mut().filter(|s| of_process(s)) {
+            s.frozen = false;
+        }
+        t.offer = true;
+        return TakeOut::Waits;
+    }
     for i in 0..t.slots.len() {
         if !of_process(&t.slots[i]) {
             continue;
@@ -790,6 +803,9 @@ pub(crate) fn take_out(process: usize) -> TakeOut {
         copy.frame_saved = false;
         copy.on = NOT_ON;
         copy.frozen = false; // its copies run
+        // A future that only waits to run the syscall again is dropped with
+        // the process: the copy runs the syscall again, and waits itself.
+        copy.future = Waiting::None;
         let regs = *t.slots.regs(i);
         if copy.state == State::Blocked && copy.wait.is_some_and(|w| w.on_wake == OnWake::Restart) {
             resume_slot(&mut copy, &regs, false);
@@ -907,12 +923,12 @@ pub(crate) fn future_done() {
 /// handler returns, until the future's waker fires, and then runs its
 /// syscall again. If the waker fired while it polled, it runs the syscall
 /// again at once.
-pub(crate) fn park(host: bool, nr: usize, clobbered: u64) {
+pub(crate) fn park(host: bool, run_again: bool, nr: usize, clobbered: u64) {
     let mut sched = sched();
     let t = &mut *sched;
     let cur = t.current();
     let woken = t.slots[cur].future == (Waiting::Polling { woken: true });
-    t.slots[cur].future = Waiting::Parked;
+    t.slots[cur].future = Waiting::Parked { run_again };
     t.seq += 1;
     t.slots[cur].state = State::Blocked;
     t.slots[cur].wait = Some(Wait {
@@ -969,7 +985,7 @@ fn wake_future(data: usize) {
     }
     match s.future {
         Waiting::Polling { .. } => s.future = Waiting::Polling { woken: true },
-        Waiting::Parked if s.state == State::Blocked => resume(t, i, false),
+        Waiting::Parked { .. } if s.state == State::Blocked => resume(t, i, false),
         _ => {}
     }
 }

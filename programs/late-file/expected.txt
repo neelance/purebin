@@ -1,0 +1,4 @@
+open: ok
+read: abc
+signal handled before the open returned: yes
+signal handled only once the bytes came: yes

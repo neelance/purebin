@@ -5,7 +5,9 @@
 //! the eventfd, and the helper writes /out/<entry> with a byte the startup
 //! wrote to a pipe. A second helper computes meanwhile, spinning until the
 //! main thread has its entry: at the snapshot point it runs on another core,
-//! so taking the snapshot waits for it to leave that core.
+//! so taking the snapshot waits for it to leave that core. A third reads
+//! /late/f, whose bytes come long after the snapshot point: taking the
+//! snapshot waits for them too.
 
 #![no_std]
 #![no_main]
@@ -74,6 +76,22 @@ static mut CONFIG: [c_char; 16] = [0; 16];
 static mut ENTRY: [c_char; 64] = [0; 64];
 static GO: AtomicI32 = AtomicI32::new(0);
 static STOPPED: AtomicI32 = AtomicI32::new(0);
+/// The late file's bytes, once read: 0 before.
+static LATE: AtomicI32 = AtomicI32::new(0);
+/// What `LATE` was when the main thread had its entry.
+static LATE_AT_ENTRY: AtomicI32 = AtomicI32::new(0);
+
+extern "C" fn late_reader(_arg: *mut c_void) -> *mut c_void {
+    unsafe {
+        let fd = open(c"/late/f".as_ptr(), O_RDONLY);
+        let mut b = 0u8;
+        if fd >= 0 && read(fd, (&raw mut b).cast(), 1) == 1 {
+            LATE.store(i32::from(b), Ordering::Release);
+        }
+        close(fd); // an open file can't be copied into a clone
+        null_mut()
+    }
+}
 
 extern "C" fn spinner(_arg: *mut c_void) -> *mut c_void {
     while GO.load(Ordering::Acquire) == 0 {}
@@ -96,7 +114,7 @@ extern "C" fn helper(_arg: *mut c_void) -> *mut c_void {
         let f = fopen(path.as_ptr(), c"w".as_ptr());
         fprintf(
             f,
-            c"%s: config %s, from the helper thread, pipe %c, spinner %s\n".as_ptr(),
+            c"%s: config %s, from the helper thread, pipe %c, spinner %s, late file %c\n".as_ptr(),
             entry,
             (&raw const CONFIG).cast::<c_char>(),
             c_int::from(byte),
@@ -104,6 +122,10 @@ extern "C" fn helper(_arg: *mut c_void) -> *mut c_void {
                 c"stopped".as_ptr()
             } else {
                 c"still spinning".as_ptr()
+            },
+            match LATE_AT_ENTRY.load(Ordering::Acquire) {
+                0 => c_int::from(b'-'),
+                b => b,
             },
         );
         fclose(f);
@@ -131,16 +153,20 @@ unsafe extern "C" fn main() -> c_int {
         write(PIPEFD[1], c"p".as_ptr().cast(), 1); // read after the snapshot
         let mut t: pthread_t = 0;
         let mut s: pthread_t = 0;
+        let mut l: pthread_t = 0;
         pthread_create(&mut t, core::ptr::null(), helper, null_mut());
         pthread_create(&mut s, core::ptr::null(), spinner, null_mut());
+        pthread_create(&mut l, core::ptr::null(), late_reader, null_mut());
         usleep(10000); // the helper waits in epoll_wait at the snapshot
         n = read(3, entry.cast(), 64 - 1);
         *entry.add(if n > 0 { n as usize } else { 0 }) = 0;
+        LATE_AT_ENTRY.store(LATE.load(Ordering::Acquire), Ordering::Release);
         GO.store(1, Ordering::Release);
         pthread_join(s, null_mut());
         let one: u64 = 1;
         write(EFD, (&raw const one).cast(), size_of::<u64>());
         pthread_join(t, null_mut());
+        pthread_join(l, null_mut());
         0
     }
 }

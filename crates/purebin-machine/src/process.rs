@@ -971,8 +971,11 @@ impl Process {
     /// domain of its own (one [`Program::spawn`] began, none of its
     /// children left) and the calling core doesn't run one of its threads
     /// (in a handler that didn't block). [`NotStopped::Yet`] while a thread
-    /// of it waits for a future ([`Ctx::wait`](crate::Ctx::wait)): nothing
-    /// changes, and it goes on until the future finished. Also while
+    /// of it waits for a future that may hold progress
+    /// ([`Ctx::wait`](crate::Ctx::wait)): nothing changes, and it goes on
+    /// until the future finished (one from
+    /// [`Ctx::run_again_after`](crate::Ctx::run_again_after) is dropped,
+    /// and its thread runs the syscall again). Also while
     /// threads of it run on other cores: they're frozen then, no core runs
     /// them again, and each core leaves its thread at once. Once either
     /// happened ([`subsystem::changes`](crate::subsystem::changes) moved),

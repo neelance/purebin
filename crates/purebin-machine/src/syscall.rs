@@ -95,6 +95,8 @@ impl<F: Fn(&mut Ctx<'_>, [u64; 6]) -> SysResult + Copy + 'static> HandlerFn for 
 pub(crate) struct Parked {
     tid: u64,
     host: bool,
+    /// From [`Ctx::run_again_after`]: it holds no progress.
+    run_again: bool,
     future: SysFuture,
 }
 
@@ -319,7 +321,8 @@ impl Ctx<'_> {
     /// first, as [`kernel_lock`](Self::kernel_lock) does), on the calling
     /// thread's core. Inside a poll, [`Ctx::with`] reaches the syscall's
     /// `Ctx`. The wait is uninterruptible: a signal comes once the future
-    /// finished, and a snapshot of the process waits for it. So the future
+    /// finished, and a snapshot of the process waits for it (the process
+    /// runs on meanwhile, so it is copied as it is then). So the future
     /// must finish without the program: one that waits for the program
     /// (for the thread a snapshot stopped) ends in a deadlock report.
     /// `host`: only the host ends the wait (a cache read), so the kernel
@@ -338,14 +341,16 @@ impl Ctx<'_> {
         host: bool,
     ) -> SysResult {
         kernel_lock()?;
-        self.poll(Box::pin(future), host)
+        self.poll(Box::pin(future), host, false)
     }
 
     /// Waits for `future` as [`wait`](Self::wait) does, then runs the
     /// syscall again from the start: for a handler that only needs
     /// something to be there (a file's bytes) and computes its result from
     /// scratch, which is cheap and commits nothing twice. Return what this
-    /// gives; the program doesn't see it.
+    /// gives; the program doesn't see it. Such a future holds no progress,
+    /// so a snapshot doesn't wait for it: it drops it, and the copy runs
+    /// the syscall again.
     ///
     /// ```ignore
     /// return Err(ctx.run_again_after(file.fetched(), true));
@@ -359,7 +364,10 @@ impl Ctx<'_> {
             future.await;
             Err(Errno::RUN_AGAIN)
         };
-        match self.wait(again, host) {
+        if let Err(e) = kernel_lock() {
+            return e;
+        }
+        match self.poll(Box::pin(again), host, true) {
             Err(e) => e,
             Ok(_) => Errno::RUN_AGAIN, // parked: not seen
         }
@@ -367,7 +375,7 @@ impl Ctx<'_> {
 
     /// Polls a future the calling thread waits for ([`wait`](Self::wait)):
     /// its output, or it is parked (the thread blocks).
-    fn poll(&mut self, mut future: SysFuture, host: bool) -> SysResult {
+    fn poll(&mut self, mut future: SysFuture, host: bool, run_again: bool) -> SysResult {
         let waker = thread::polling();
         let me = cores::mine();
         me.ctx.store(ptr::from_mut(self) as usize, Relaxed);
@@ -386,8 +394,8 @@ impl Ctx<'_> {
                 process::current_process()
                     .state()
                     .futures
-                    .push(Parked { tid, host, future });
-                thread::park(host, self.nr, self.frame.syscall_clobbered());
+                    .push(Parked { tid, host, run_again, future });
+                thread::park(host, run_again, self.nr, self.frame.syscall_clobbered());
                 Ok(0) // not seen: the thread runs the syscall again when woken
             }
         }
@@ -516,7 +524,7 @@ pub(crate) fn dispatch(frame: &mut TrapFrame) {
     let run =
         |h: &Registered, frame: &mut TrapFrame| (h.call)(&h.data, &mut Ctx { frame, nr, args }, args);
     let result = match (parked, handler) {
-        (Some(f), _) => Ctx { frame, nr, args }.poll(f.future, f.host),
+        (Some(f), _) => Ctx { frame, nr, args }.poll(f.future, f.host, f.run_again),
         (None, Some(h)) => {
             let wants = &cores::mine().wants_kernel_lock;
             wants.store(false, Relaxed);
