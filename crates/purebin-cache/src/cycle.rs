@@ -72,8 +72,10 @@ enum Then {
     Missing,
     /// The list at a path, for lines added to it.
     List(Vec<u8>),
-    /// Writes: their paths, for reports.
-    Wrote(Vec<Vec<u8>>),
+    /// Blobs written in a batch: their paths, for reports.
+    WroteBlobs(Vec<Vec<u8>>),
+    /// A record written (`UpdateActionResult`): its path, for reports.
+    WroteRecord(Vec<u8>),
     /// A blob written with ByteStream: its path and size.
     Streamed(Vec<u8>, u64),
     Record(Rc<Lookup>, Vec<u8>),
@@ -503,7 +505,7 @@ impl Cache {
                     body,
                     unzstd: 0,
                 });
-                then.push(Then::Wrote(
+                then.push(Then::WroteBlobs(
                     group
                         .iter()
                         .map(|(h, _)| [&b"cas/"[..], h].concat())
@@ -574,7 +576,7 @@ impl Cache {
                 }),
             };
             calls.push(call(remote::UPDATE_RESULT, &req));
-            c.then.push(Then::Wrote(alloc::vec![path.to_vec()]));
+            c.then.push(Then::WroteRecord(path.to_vec()));
         };
         for (path, data) in records {
             put(path, data.to_vec(), calls);
@@ -674,20 +676,28 @@ impl Cache {
                 );
                 c.lists.insert(path, list);
             }
-            Then::Wrote(paths) => {
+            Then::WroteBlobs(paths) => {
+                // The call's status, and each blob's.
                 let ok = reply.status == 0
-                    && match reply.decode::<msg::BatchUpdateBlobsResponse>() {
-                        // Its per-blob statuses (other calls' answers decode to no responses).
-                        Some(r) => r
-                            .responses
+                    && reply.decode::<msg::BatchUpdateBlobsResponse>().is_none_or(|r| {
+                        r.responses
                             .iter()
-                            .all(|r| r.status.as_ref().is_none_or(|s| s.code == 0)),
-                        None => true,
-                    };
+                            .all(|r| r.status.as_ref().is_none_or(|s| s.code == 0))
+                    });
                 if !ok {
                     purebin_machine::klog!(
                         "cache: writing {} failed (gRPC status {})",
                         String::from_utf8_lossy(&paths[0]),
+                        reply.status
+                    );
+                }
+            }
+            Then::WroteRecord(path) => {
+                // The reply is the record as stored; only the status counts.
+                if reply.status != 0 {
+                    purebin_machine::klog!(
+                        "cache: writing {} failed (gRPC status {})",
+                        String::from_utf8_lossy(&path),
                         reply.status
                     );
                 }
