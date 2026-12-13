@@ -21,7 +21,7 @@ use purebin_machine::syscall::{Ctx, Errno, SysResult};
 use purebin_machine::{Bytes, Kernel, Process, hash, println};
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{
-    Access, FileSystem, Files, Item, Listed, Listing, Load, Lost, NotHere, Source, Tree,
+    Access, FileSystem, Files, Item, Listed, Listing, Load, Lost, Source, Tree,
     TreeBuilder, TreeFs, Var, fetched,
 };
 use purebin_posix::{fd, mem, process};
@@ -128,12 +128,12 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
         "to come: /src nothing yet {}, the same value again {}, still to come: {}",
         src.get("").is_none(),
         src.is(&t.at("/src")),
-        t.here().is_err()
+        t.here().is_pending()
     );
     late.0.set(true);
     println!(
         "here: {}, /src as t2's {}, the overlay as t2's {}, identity too {}",
-        over.here().is_ok(),
+        over.here() == Poll::Ready(Ok(())),
         src.hash() == t2.at("/src").hash(),
         over.hash() == o.hash(),
         over.identity() == o.identity()
@@ -171,12 +171,12 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     println!(
         "middle to come: /a/y here {}, /keep to come {}",
         y.read("").as_deref() == Some(&b"y\n"[..]),
-        keep.here().is_err()
+        keep.here().is_pending()
     );
     late_mid.0.set(true);
     println!(
         "middle here: {}, /keep the bottom's {}, the whole as three's {}",
-        waiting.here().is_ok() && keep.here().is_ok(),
+        waiting.here() == Poll::Ready(Ok(())) && keep.here() == Poll::Ready(Ok(())),
         keep.read("").as_deref() == Some(&b"k\n"[..]),
         waiting.hash() == three.hash()
     );
@@ -287,11 +287,11 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
 struct Late(Cell<bool>, Tree);
 
 impl Load for Late {
-    fn load(&self) -> Result<Tree, NotHere> {
+    fn load(&self) -> Poll<Result<Tree, Lost>> {
         if self.0.get() {
-            Ok(self.1.clone())
+            Poll::Ready(Ok(self.1.clone()))
         } else {
-            Err(NotHere::Coming)
+            Poll::Pending
         }
     }
 }

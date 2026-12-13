@@ -61,6 +61,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{OnceCell, RefCell};
 use core::future::Future;
+use core::task::{Poll, ready};
 use core::{ptr, str};
 
 use futures_util::future::{FutureExt, LocalBoxFuture, Shared};
@@ -81,36 +82,28 @@ pub struct Tree {
     later: Option<Rc<Later>>,
 }
 
-/// Why contents that come later aren't here ([`Load`], [`Tree::here`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum NotHere {
-    /// Asked for, and on their way: whoever needs them asks again once
-    /// what they come from moved (the graph, after the cache's step).
-    Coming,
-    /// They can't be had.
-    Lost,
-}
-
 /// Where a tree's contents come from when they come later
 /// ([`Tree::stored`]).
 pub trait Load {
-    /// The tree, once here; else asks for it.
-    fn load(&self) -> Result<Tree, NotHere>;
+    /// The tree, once here (or [`Lost`]); else asks for it and is
+    /// pending: whoever needs it asks again once what it comes from moved
+    /// (the graph, after the cache's step).
+    fn load(&self) -> Poll<Result<Tree, Lost>>;
 
     /// The hash of the tree at `path` (normalized) of the tree it loads,
     /// answering as [`load`](Self::load) does. By default it's computed
     /// from the tree loaded; a store may know it without the contents.
     /// Once it has answered, it answers at once when asked again.
-    fn hash_at(&self, path: &[u8]) -> Result<[u8; 32], NotHere> {
-        Ok(self.load()?.at_bytes(path).hash())
+    fn hash_at(&self, path: &[u8]) -> Poll<Result<[u8; 32], Lost>> {
+        self.load().map_ok(|t| t.at_bytes(path).hash())
     }
 
     /// The tree at `path` (normalized) of the tree it loads, answering as
     /// [`load`](Self::load) does: what a program reading only that part
     /// needs. By default it's cut from the tree loaded; a store may have
     /// the part on its own.
-    fn load_at(&self, path: &[u8]) -> Result<Tree, NotHere> {
-        Ok(self.load()?.at_bytes(path))
+    fn load_at(&self, path: &[u8]) -> Poll<Result<Tree, Lost>> {
+        self.load().map_ok(|t| t.at_bytes(path))
     }
 }
 
@@ -728,59 +721,61 @@ impl Tree {
         }
     }
 
-    /// `Ok` if its contents are here. If they come later and aren't here
-    /// yet, asks for them. Until then it looks like nothing.
-    pub fn here(&self) -> Result<(), NotHere> {
-        let Some(l) = &self.later else { return Ok(()) };
+    /// Ready once its contents are here (or [`Lost`]). If they come later
+    /// and aren't here yet, asks for them and is pending. Until then it
+    /// looks like nothing.
+    pub fn here(&self) -> Poll<Result<(), Lost>> {
+        let Some(l) = &self.later else { return Poll::Ready(Ok(())) };
         if l.got.get().is_some() {
-            return Ok(());
+            return Poll::Ready(Ok(()));
         }
         let root = match &l.how {
-            How::Stored(_, load) => load.load()?.root(),
+            How::Stored(_, load) => ready!(load.load())?.root(),
             // Only the part, from its store, unless the whole is here.
             How::At(t, p) => match t.later.as_ref().map(|l| &l.how) {
-                Some(How::Stored(_, load)) if !t.settle() => load.load_at(p)?.root(),
+                Some(How::Stored(_, load)) if !t.settle() => ready!(load.load_at(p))?.root(),
                 _ => {
-                    t.here()?;
+                    ready!(t.here())?;
                     t.entry(p)
                 }
             },
             How::Overlay => {
                 for l in self.layers() {
-                    l.here()?;
+                    ready!(l.here())?;
                 }
                 merged_root(self.layers())
             }
         };
         let _ = l.got.set(root);
-        Ok(())
+        Poll::Ready(Ok(()))
     }
 
-    /// `Ok` if its [`identity`](Self::identity) is known, else asks for
-    /// it, answering as [`here`](Self::here) does. The tree at a path of a
-    /// stored one is identified by its store's record ([`Load::hash_at`]),
-    /// without its contents; an overlay once its layers are.
-    pub fn identified(&self) -> Result<(), NotHere> {
+    /// Ready once its [`identity`](Self::identity) is known, else asks
+    /// for it, answering as [`here`](Self::here) does. The tree at a path
+    /// of a stored one is identified by its store's record
+    /// ([`Load::hash_at`]), without its contents; an overlay once its
+    /// layers are.
+    pub fn identified(&self) -> Poll<Result<(), Lost>> {
         if let Id::Overlay(o) = &self.id {
             for l in o.layers.iter() {
-                l.identified()?;
+                ready!(l.identified())?;
             }
-            return Ok(());
+            return Poll::Ready(Ok(()));
         }
-        let Some(l) = &self.later else { return Ok(()) };
+        let Some(l) = &self.later else { return Poll::Ready(Ok(())) };
         if l.hash.get().is_some() || self.settle() {
-            return Ok(());
+            return Poll::Ready(Ok(()));
         }
         let hash = match &l.how {
-            How::Stored(..) => return Ok(()),
+            How::Stored(..) => return Poll::Ready(Ok(())),
             How::At(t, p) => match t.later.as_ref().map(|l| &l.how) {
-                Some(How::Stored(_, load)) => load.hash_at(p)?,
+                Some(How::Stored(_, load)) => ready!(load.hash_at(p))?,
                 _ => return self.here(),
             },
             How::Overlay => return self.here(),
         };
         let _ = l.hash.set(hash);
-        Ok(())
+        Poll::Ready(Ok(()))
     }
 
     /// True if its contents are here, made so if what they come from is.
@@ -1250,7 +1245,7 @@ impl Tree {
             if let How::At(t, p) = &l.how
                 && let Some(How::Stored(_, load)) = t.later.as_ref().map(|l| &l.how)
                 && !self.settle()
-                && let Ok(hash) = load.hash_at(p)
+                && let Poll::Ready(Ok(hash)) = load.hash_at(p)
             {
                 let _ = l.hash.set(hash);
                 return hash;

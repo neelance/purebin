@@ -64,6 +64,7 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, OnceCell, RefCell};
+use core::task::Poll;
 use core::{fmt, mem, ptr, str};
 
 use futures_util::FutureExt;
@@ -74,7 +75,7 @@ use purebin_graph::{ExitCode, Node, Step};
 use purebin_machine::{clock, hash};
 use purebin_posix::fs;
 use purebin_posix::fs::{
-    FileSystem, Held, Hold, Mounted, NotHere, Reads, Subtree, Tree, Var,
+    FileSystem, Held, Hold, Lost, Mounted, Reads, Subtree, Tree, Var,
 };
 use tool::Worker;
 pub use tool::{Tool, mapping};
@@ -549,11 +550,11 @@ impl Run {
     /// Asks for the contents of its unnamed inputs ([`Tree::here`]); named
     /// ones count by identity. To decide (not `execute`), an input cached
     /// as one needs only its identity ([`Tree::identified`]).
-    /// [`NotHere::Coming`] while one is coming; [`NotHere::Lost`] if one
-    /// can't be had and its producer makes it again
-    /// ([`Var::lost`](purebin_posix::fs::Var::lost)). An input that can't
-    /// be had otherwise is used as it is: it looks empty.
-    fn contents_here(&self, execute: bool) -> Result<(), NotHere> {
+    /// Pending while one is coming; [`Lost`] if one can't be had and its
+    /// producer makes it again ([`Var::lost`](purebin_posix::fs::Var::lost)).
+    /// An input that can't be had otherwise is used as it is: it looks
+    /// empty.
+    fn contents_here(&self, execute: bool) -> Poll<Result<(), Lost>> {
         for i in self.inputs.iter().filter(|i| !i.named()) {
             let tree = i.var().tree();
             let got = if execute || !i.var().as_one() {
@@ -562,19 +563,19 @@ impl Run {
                 tree.identified()
             };
             match got {
-                Err(NotHere::Coming) => return Err(NotHere::Coming),
-                Err(NotHere::Lost) if i.var().lost() => {
+                Poll::Pending => return Poll::Pending,
+                Poll::Ready(Err(Lost)) if i.var().lost() => {
                     purebin_machine::klog!(
                         "{}: an input of `{}` can't be had: made again",
                         self.name(),
                         self.label()
                     );
-                    return Err(NotHere::Lost);
+                    return Poll::Ready(Err(Lost));
                 }
                 _ => {}
             }
         }
-        Ok(())
+        Poll::Ready(Ok(()))
     }
 
     /// Asks the engine for its result: a stored one, an execution in
@@ -582,7 +583,7 @@ impl Run {
     fn ask(&self) {
         // Deciding reads the inputs' contents: wait until they're here.
         match self.contents_here(false) {
-            Err(NotHere::Coming) => {
+            Poll::Pending => {
                 let me = *self.me.get().expect("a run knows itself");
                 *self.state.borrow_mut() = State::Waiting(
                     *self
@@ -592,12 +593,12 @@ impl Run {
                 self.forget_pass();
                 return;
             }
-            Err(NotHere::Lost) => {
+            Poll::Ready(Err(Lost)) => {
                 *self.state.borrow_mut() = State::Asking;
                 self.forget_pass();
                 return;
             }
-            Ok(()) => {}
+            Poll::Ready(Ok(())) => {}
         }
         let label = self.label();
         let inputs = &self.inputs;
@@ -773,7 +774,7 @@ impl Node for Run {
         if *self.seen.borrow() != now {
             // Only once the inputs' contents are here; else `ask` waits.
             let stands = matches!(*self.state.borrow(), State::Ended(..))
-                && self.contents_here(false).is_ok()
+                && self.contents_here(false) == Poll::Ready(Ok(()))
                 && self.still_holds();
             let again = self.seen.borrow().is_some();
             *self.seen.borrow_mut() = now;
@@ -857,7 +858,7 @@ struct Contents(&'static Run);
 impl Node for Contents {
     fn ready(&self) -> bool {
         let execute = matches!(*self.0.state.borrow(), State::Fetching);
-        self.0.contents_here(execute) != Err(NotHere::Coming)
+        self.0.contents_here(execute).is_ready()
     }
     /// The action cache reads them.
     fn advance(&self) -> Step {

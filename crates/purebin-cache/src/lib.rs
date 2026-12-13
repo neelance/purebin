@@ -198,7 +198,7 @@ use purebin_posix::fs::Load;
 mod cycle;
 use purebin_machine::hash::{hex, sha256};
 use purebin_posix::fd::{S_IFDIR, S_IFLNK};
-use purebin_posix::fs::{FileSystem, Lost, fetched, NotHere, Reads, Tree, TreeBuilder};
+use purebin_posix::fs::{FileSystem, Lost, Reads, Tree, TreeBuilder, fetched};
 use purebin_run::execution::TERMINAL_KEPT;
 use purebin_run::{Answer, Engine, RunKey, Set};
 
@@ -1387,7 +1387,7 @@ impl Cache {
             _ => output.at(&String::from_utf8_lossy(path)),
         };
         // Here once read (a hit's part, loaded on its own: at once).
-        if part.here().is_err() || !part.contains("") {
+        if part.here() != Poll::Ready(Ok(())) || !part.contains("") {
             return;
         }
         if let Err(e) = self.put_contents(&part, output, path) {
@@ -1485,7 +1485,7 @@ impl TreeLoad {
 }
 
 impl Load for TreeLoad {
-    fn load(&self) -> Result<Tree, NotHere> {
+    fn load(&self) -> Poll<Result<Tree, Lost>> {
         if self.got.get().is_none() {
             let l = self
                 .lookup
@@ -1496,35 +1496,35 @@ impl Load for TreeLoad {
             // input this is asks at every scheduler step, and computing the
             // answer goes through the whole manifest read so far.
             if l.asking() {
-                return Err(NotHere::Coming);
+                return Poll::Pending;
             }
             let Poll::Ready(got) = self.read(&l, Read::BySize) else {
-                return Err(NotHere::Coming);
+                return Poll::Pending;
             };
             *self.lookup.borrow_mut() = None;
             if got.is_some() {
                 self.cache.loaded.set(self.cache.loaded.get() + 1);
             }
         }
-        match self.got.get() {
+        Poll::Ready(match self.got.get() {
             Some(Some((tree, _))) => Ok(tree.clone()),
-            _ => Err(NotHere::Lost),
-        }
+            _ => Err(Lost),
+        })
     }
 
     /// Read from its `(hash, path)` record, one read and no contents, or
     /// else from the tree's contents.
-    fn hash_at(&self, path: &[u8]) -> Result<[u8; 32], NotHere> {
+    fn hash_at(&self, path: &[u8]) -> Poll<Result<[u8; 32], Lost>> {
         let from_contents = || {
             self.load()
-                .map(|t| t.at(&String::from_utf8_lossy(path)).hash())
+                .map_ok(|t| t.at(&String::from_utf8_lossy(path)).hash())
         };
         if let Some(Some(_)) = self.got.get() {
             return from_contents();
         }
         match self.at_record(path) {
-            Poll::Pending => Err(NotHere::Coming),
-            Poll::Ready(Some(hash)) => Ok(hash),
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(Some(hash)) => Poll::Ready(Ok(hash)),
             Poll::Ready(None) => from_contents(),
         }
     }
@@ -1532,8 +1532,8 @@ impl Load for TreeLoad {
     /// The part's own contents, by the hash its `(hash, path)` record
     /// holds; else, with no record or no contents of the part, cut from
     /// the whole tree's.
-    fn load_at(&self, path: &[u8]) -> Result<Tree, NotHere> {
-        let whole = || Ok(self.load()?.at(&String::from_utf8_lossy(path)));
+    fn load_at(&self, path: &[u8]) -> Poll<Result<Tree, Lost>> {
+        let whole = || self.load().map_ok(|t| t.at(&String::from_utf8_lossy(path)));
         if path.is_empty() || self.got.get().is_some() {
             return whole();
         }
@@ -1542,7 +1542,7 @@ impl Load for TreeLoad {
             Some(part) => part,
             None => {
                 let hash = match self.at_record(path) {
-                    Poll::Pending => return Err(NotHere::Coming),
+                    Poll::Pending => return Poll::Pending,
                     Poll::Ready(None) => return whole(),
                     Poll::Ready(Some(hash)) => hash,
                 };
@@ -1558,7 +1558,7 @@ impl Load for TreeLoad {
             }
         };
         match part.load() {
-            Err(NotHere::Lost) => {
+            Poll::Ready(Err(Lost)) => {
                 // Not stored on its own: the part counts only as a part
                 // of the whole from now on.
                 self.parts.borrow_mut().remove(path);
