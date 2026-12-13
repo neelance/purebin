@@ -114,7 +114,7 @@
 extern crate alloc;
 
 pub mod arch;
-pub use arch::{irq, nr, simd, trap, uart};
+pub use arch::{irq, nr, trap};
 pub mod args;
 pub mod bytes;
 pub mod clock;
@@ -138,9 +138,11 @@ pub mod random;
 pub mod ready;
 pub mod record;
 pub mod signal;
+pub mod simd;
 pub mod subsystem;
 pub mod syscall;
 pub mod thread;
+pub mod uart;
 pub mod virtio;
 
 use alloc::boxed::Box;

@@ -1,13 +1,7 @@
-//! FP/SIMD registers in the kernel. Traps don't save the program's x87,
-//! SSE and AVX registers: the kernel builds for a target without them
-//! (`x86_64-unknown-none`: soft float, no SSE) and normally never touches
-//! them. Kernel code that does use them runs inside [`with`], which saves
-//! the program's registers around it. Thread switches save and restore
-//! them with `xsave`/`xrstor`, the state components boot enabled (x87,
-//! SSE, and AVX where the CPU has it: `boot`).
-//!
-//! `cargo xtask test` checks every kernel for FP/SIMD instructions outside
-//! the functions allowed to have them (`FP_ALLOWED` in xtask).
+//! x86_64's FP/SIMD registers (x87, SSE, and AVX where the CPU has it:
+//! the state components `boot` enabled), saved and restored with
+//! `xsave`/`xrstor` for [`crate::simd`]. The kernel's target
+//! (`x86_64-unknown-none`) is soft float without SSE.
 
 /// An `xsave` area: the legacy region (512 bytes), the header (64), then
 /// AVX's upper halves (256), within 1024 bytes.
@@ -48,23 +42,12 @@ pub(crate) extern "C" fn __purebin_fp_load(from: *const FpState) {
     unsafe { core::arch::asm!("xrstor64 [{}]", in(reg) from, in("eax") u32::MAX, in("edx") u32::MAX, options(nostack)) };
 }
 
-/// Runs `f`, which may use FP/SIMD registers, keeping the program's intact.
-/// `f` must not block or switch threads: it runs between a trap and the
-/// return to the program.
-pub fn with<R>(f: impl FnOnce() -> R) -> R {
-    let mut saved = FpState::ZERO;
-    __purebin_fp_save(&mut saved);
-    let r = f();
-    __purebin_fp_load(&saved);
-    r
-}
-
-/// The running program's FP/SIMD registers into `to` (thread switch).
-pub(crate) fn save_program(to: &mut FpState) {
+/// The FP/SIMD registers into `to`.
+pub(crate) fn save(to: &mut FpState) {
     __purebin_fp_save(to);
 }
 
-/// `from` as the running program's FP/SIMD registers (thread switch).
-pub(crate) fn load_program(from: &FpState) {
+/// `from` as the FP/SIMD registers (an earlier save, or `FpState::ZERO`).
+pub(crate) fn load(from: &FpState) {
     __purebin_fp_load(from);
 }

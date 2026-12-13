@@ -184,3 +184,13 @@ pub(crate) fn deliver(frame: &mut TrapFrame, sig: u32, blocked: u64) -> Option<u
 }
 
 pub use crate::arch::signal::rt_sigreturn;
+
+/// Writes `v` at byte `at` of a signal frame being built.
+pub(crate) fn put(frame: &mut [u8], at: usize, v: u64) {
+    frame[at..at + 8].copy_from_slice(&v.to_le_bytes());
+}
+
+/// The `u64` at byte `at` of a signal frame read back.
+pub(crate) fn get(frame: &[u8], at: usize) -> u64 {
+    u64::from_le_bytes(frame[at..at + 8].try_into().unwrap())
+}

@@ -553,7 +553,7 @@ fn program_trap(frame: &mut TrapFrame) {
     }
     // As on AArch64: the timer is armed again unless only the scheduler
     // touched it since it armed it.
-    if !irq::timer_kept() {
+    if !cores::timer_kept() {
         thread::arm_timer();
     }
     domain::leave();

@@ -1361,7 +1361,7 @@ fn arm_timer_in(t: &mut Threads) {
     let mine = earliest_of(t, cores::index());
     let until = slice_end.min(subsystem::poll_at());
     irq::timer_at(mine.map_or(until, |d| d.min(until)));
-    irq::timer_armed();
+    cores::timer_armed();
 }
 
 /// A signal is ready for runnable thread `i`: raised and not blocked.

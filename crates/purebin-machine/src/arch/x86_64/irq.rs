@@ -134,17 +134,6 @@ pub fn timer_at(ns: u64) {
     lapic_write(TIMER_INITIAL, ticks);
 }
 
-/// The scheduler armed the calling core's timer (`thread::arm_timer`).
-pub(crate) fn timer_armed() {
-    cores::mine().timer_kept.store(true, Relaxed);
-}
-
-/// True if nothing set or stopped the calling core's timer since the
-/// scheduler armed it.
-pub(crate) fn timer_kept() -> bool {
-    cores::mine().timer_kept.load(Relaxed)
-}
-
 /// Turns the timer off.
 pub fn stop_timer() {
     cores::mine().timer_kept.store(false, Relaxed);

@@ -17,6 +17,7 @@ use crate::process::Label;
 use crate::mmu::{UserAddr, copy_in, copy_out};
 use crate::simd::{self, FpState};
 use crate::syscall::{Ctx, Errno, SysResult};
+use crate::signal::{get, put};
 use crate::thread;
 use crate::trap::TrapFrame;
 
@@ -56,13 +57,6 @@ const UC_FLAGS: u64 = 0x3;
 /// direction, trap, resume and alignment check, not interrupts or I/O
 /// privilege.
 const FIX_EFLAGS: u64 = 0x5_0dd5;
-
-fn put(frame: &mut [u8], at: usize, v: u64) {
-    frame[at..at + 8].copy_from_slice(&v.to_le_bytes());
-}
-fn get(frame: &[u8], at: usize) -> u64 {
-    u64::from_le_bytes(frame[at..at + 8].try_into().unwrap())
-}
 
 /// The general registers the `sigcontext` holds, with their offsets.
 fn registers(f: &TrapFrame) -> [(usize, u64); 15] {

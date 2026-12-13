@@ -179,18 +179,6 @@ pub fn timer_at(ns: u64) {
     };
 }
 
-/// The scheduler armed the calling core's timer (`thread::arm_timer`).
-pub(crate) fn timer_armed() {
-    cores::mine().timer_kept.store(true, Relaxed);
-}
-
-/// True if nothing set or stopped the calling core's timer since the
-/// scheduler armed it: a trap that changed no thread's deadline or slice
-/// (a page fault) needn't arm it again.
-pub(crate) fn timer_kept() -> bool {
-    cores::mine().timer_kept.load(Relaxed)
-}
-
 /// Turns the timer off (its interrupt stops being pending).
 pub fn stop_timer() {
     cores::mine().timer_kept.store(false, Relaxed);

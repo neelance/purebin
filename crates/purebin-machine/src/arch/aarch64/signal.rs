@@ -5,6 +5,7 @@ use crate::simd::{self, FpState};
 use crate::syscall::{Ctx, Errno, SysResult};
 use crate::trap::TrapFrame;
 use crate::mmu::{self, UserAddr, copy_in, copy_out};
+use crate::signal::{get, put};
 use crate::thread;
 
 // The frame, as Linux lays it out:
@@ -31,13 +32,6 @@ const TRAMPOLINE: usize = FRAME_RECORD + 16;
 const FRAME_SIZE: usize = TRAMPOLINE + 16;
 /// `mov x8, #139` (`rt_sigreturn`); `svc #0`.
 const TRAMPOLINE_CODE: [u32; 2] = [0xd280_1168, 0xd400_0001];
-
-fn put(frame: &mut [u8], at: usize, v: u64) {
-    frame[at..at + 8].copy_from_slice(&v.to_le_bytes());
-}
-fn get(frame: &[u8], at: usize) -> u64 {
-    u64::from_le_bytes(frame[at..at + 8].try_into().unwrap())
-}
 
 /// Writes signal `sig`'s frame below the thread's stack pointer (the
 /// registers in `frame`, its FP/SIMD registers, the signals `blocked`),

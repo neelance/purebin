@@ -1,13 +1,5 @@
-//! FP/SIMD registers in the kernel. Traps don't save the program's
-//! FP/SIMD registers (q0..q31, FPCR, FPSR): the kernel builds for the
-//! soft-float target and normally never touches them. Kernel code that
-//! does use them (hardware SHA-256 in [`hash`](crate::hash)) runs inside
-//! [`with`], which saves the program's registers around it.
-//!
-//! `cargo xtask test` checks every kernel for FP/SIMD instructions outside
-//! the functions allowed to have them (`FP_ALLOWED` in xtask). A
-//! dependency that picks a SIMD backend at run time is set to its software
-//! one in `.cargo/config.toml` (`sha2`'s).
+//! AArch64's FP/SIMD registers (q0..q31, FPCR, FPSR), saved and restored
+//! for [`crate::simd`].
 
 /// The layout the assembly below writes: q0..q31, then FPCR and FPSR.
 #[repr(C, align(16))]
@@ -27,7 +19,7 @@ impl FpState {
 }
 
 // While a trap is handled, the FP/SIMD registers still hold the program's
-// values. Thread switches and `with` save and restore them here.
+// values. Thread switches and `simd::with` save and restore them here.
 core::arch::global_asm!(
     r#"
 .arch_extension fp
@@ -90,27 +82,15 @@ unsafe extern "C" {
     fn __purebin_fp_load(fp: *const FpState);
 }
 
-/// Runs `f`, which may use FP/SIMD registers, keeping the program's intact.
-/// `f` must not block or switch threads: it runs between a trap and the
-/// return to the program.
-pub fn with<R>(f: impl FnOnce() -> R) -> R {
-    let mut saved = FpState::ZERO;
-    // SAFETY: `saved` is an `FpState`, the area the assembly writes.
-    unsafe { __purebin_fp_save(&mut saved) };
-    let r = f();
-    // SAFETY: `saved` holds what `__purebin_fp_save` wrote just above.
-    unsafe { __purebin_fp_load(&saved) };
-    r
-}
-
-/// The running program's FP/SIMD registers into `to` (thread switch).
-pub(crate) fn save_program(to: &mut FpState) {
+/// The FP/SIMD registers into `to`.
+pub(crate) fn save(to: &mut FpState) {
     // SAFETY: `to` is an `FpState`, the area the assembly writes.
     unsafe { __purebin_fp_save(to) };
 }
 
-/// `from` as the running program's FP/SIMD registers (thread switch).
-pub(crate) fn load_program(from: &FpState) {
-    // SAFETY: `from` is an `FpState`, the area the assembly reads.
+/// `from` as the FP/SIMD registers.
+pub(crate) fn load(from: &FpState) {
+    // SAFETY: `from` is an `FpState`, the area the assembly reads (an
+    // earlier save, or `FpState::ZERO`).
     unsafe { __purebin_fp_load(from) };
 }

@@ -351,7 +351,7 @@ fn program_trap(kind: u64, esr: u64, far: u64, frame: &mut TrapFrame) {
     // for a lock, `irq::drain`) leaves it unkept: armed again here. A
     // timer that goes off early (a deadline gone, a slice renewed) is armed
     // again then.
-    if !irq::timer_kept() {
+    if !cores::timer_kept() {
         thread::arm_timer();
     }
     domain::leave();

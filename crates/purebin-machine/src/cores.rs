@@ -93,7 +93,7 @@ pub(crate) struct PerCore {
     /// The root table it has loaded; other cores look (`mmu`'s
     /// `loaded_elsewhere`).
     pub(crate) root: AtomicUsize,
-    /// Its timer is as the scheduler armed it last (`irq::timer_kept`).
+    /// Its timer is as the scheduler armed it last ([`timer_kept`]).
     pub(crate) timer_kept: AtomicBool,
     /// `syscall::after_this_syscall`'s function (0: none) and argument.
     pub(crate) after_fn: AtomicUsize,
@@ -180,6 +180,18 @@ const LOCK_SLEEP_NS: u64 = 1_000_000;
 
 /// The core holding the kernel lock, plus one (0: none).
 static HOLDER: Padded<AtomicUsize> = Padded(AtomicUsize::new(0));
+
+/// The scheduler armed the calling core's timer (`thread::arm_timer`).
+pub(crate) fn timer_armed() {
+    mine().timer_kept.store(true, Relaxed);
+}
+
+/// True if nothing set or stopped the calling core's timer since the
+/// scheduler armed it: a trap that changed no thread's deadline or slice
+/// (a page fault) needn't arm it again.
+pub(crate) fn timer_kept() -> bool {
+    mine().timer_kept.load(Relaxed)
+}
 
 /// True if the calling core holds the kernel lock.
 pub(crate) fn held() -> bool {
