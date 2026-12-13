@@ -41,6 +41,52 @@
 //! A process's main thread has its pid as thread id. Single-threaded
 //! programs take the same path, the timer included: most kernels run more
 //! than one thread, and one path is the one the tests exercise.
+//!
+//! ## Waiting
+//!
+//! A handler that must wait for something (a file's bytes, a descriptor
+//! becoming ready, a futex, a child) waits for a future. It returns one,
+//! the calling thread parks it with a waker of its own, and the future is
+//! polled again when that waker fires, under the locks the handler ran
+//! under, with a fresh [`Ctx`](crate::Ctx) on each poll. Its output is the
+//! syscall's result. So a handler keeps its progress in its future, and
+//! what it waits on only wakes whoever waits.
+//!
+//! - A parked future holds what belongs to its process's domain by
+//!   handle (a descriptor number, an `Open::id`, a futex address, a pid),
+//!   resolved through each poll's `Ctx`, and what belongs to no domain (a
+//!   tree, a cache part, a host file) by `Rc`. The compiler doesn't check
+//!   the first half: an `Rc` to the process's own open file compiles, and
+//!   a clone would then use the original's.
+//! - It is `Clone`. A snapshot's clone ([`take_out`]) copies each parked
+//!   future with the rest of the domain and polls each copy once, which
+//!   registers its waker with the clone's producers. Its handles resolve
+//!   to the clone's descriptors and memory; progress it committed (half a
+//!   write) is data, copied with it. So a thread waiting for anything can
+//!   be snapshotted.
+//! - Dropping a future cancels its wait: at its deadline, when its
+//!   process ends, when its run is aborted. A signal ends a wait as on
+//!   Linux, by the syscall's kind: the future is dropped and the syscall
+//!   runs again (`SA_RESTART`), returns `EINTR`, or returns what it
+//!   committed (a short write). That is Linux's contract for the syscall,
+//!   not a limit on how a handler is written.
+//! - A wait only the host can end (a cache read, a host file) says so,
+//!   so the kernel polls the devices instead of reporting a deadlock.
+//!
+//! Shortcuts:
+//!
+//! - No future is parked yet. A handler blocks on a `u64` key
+//!   ([`Ctx::block`](crate::Ctx::block)) and, with [`OnWake::Restart`],
+//!   runs again from the start when woken: it must compute its result
+//!   from scratch, and what it waits on keeps the waiter's state.
+//!   [`take_out`] rewinds such a wait so a clone runs the syscall again,
+//!   and a thread's `restart_deadline` keeps its deadline across runs.
+//! - Every descriptor's readiness shares one key
+//!   (`purebin_posix::fd::ready_key`): any change wakes every thread
+//!   waiting on any descriptor, and each runs its syscall again.
+//! - `purebin_posix::fs::Fetch::get` returns `Result<Bytes, Option<u64>>`:
+//!   `Err(Some(key))` while the bytes are on their way (the key to block
+//!   on), `Err(None)` when they can't be had.
 
 use alloc::vec::Vec;
 use core::ops::{Deref, DerefMut};

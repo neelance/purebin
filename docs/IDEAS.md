@@ -263,8 +263,10 @@ Reference paths are relative to the upstream repositories:
 - ASLR: the same addresses every run keep crash reports and traces
   comparable.
 - Wait queues with masks and the prepare/re-check/block loop (gVisor
-  `waiter`, Starnix `task/waiter.rs`): they exist for real concurrency and
-  lost wake-ups. Our `u64` keys plus `OnWake::Restart` are simpler.
+  `waiter`, Starnix `task/waiter.rs`): they exist against wake-ups lost
+  between checking and blocking. A future registers its waker in the
+  poll that returns pending, so none is lost (`purebin_machine::thread`'s
+  docs: waiting).
 - The `ERESTARTSYS` family and `restart_syscall`: a signal ends a wait as
   a wake, and the syscall restarts or returns `EINTR` by its kind.
 - PI futexes, `FUTEX_WAKE_OP`, futex hash buckets; VMA trees; dentry trees,
