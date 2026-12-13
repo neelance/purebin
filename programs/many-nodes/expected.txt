@@ -1,2 +1,0 @@
-Hello from Linux user space!
-300 nodes above the run, exit status 3
