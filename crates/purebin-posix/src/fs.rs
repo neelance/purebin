@@ -882,10 +882,7 @@ impl Files {
         let mounts = self.mounts.borrow();
         let m = mounts
             .iter()
-            .filter(|m| {
-                let at = m.at.as_bytes();
-                at.is_empty() || p == at || (p.starts_with(at) && p[at.len()] == b'/')
-            })
+            .filter(|m| under(p, m.at.as_bytes()))
             .max_by_key(|m| m.at.as_bytes().len())
             .expect("the root is always mounted");
         f(m)
