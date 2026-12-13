@@ -21,7 +21,7 @@
 //! 4. The heap's (`heap`), the address spaces' (`mmu::MEM`), then the
 //!    frame allocator's (`mmu`'s `FRAMES`), each a [`Locked`] its data is
 //!    reached through, never taken twice. The console's output is a leaf
-//!    too.
+//!    too. So nothing allocates while it holds `MEM` or `FRAMES`.
 //!
 //! [`Locked`]: crate::lock::Locked
 //!

@@ -8,6 +8,8 @@ use crate::process::{Label, StateRef};
 use crate::signal::Actions;
 use crate::trap::TrapFrame;
 use crate::{Bytes, Process, arch, klog, process, subsystem, syscall};
+use alloc::boxed::Box;
+use alloc::vec::Vec;
 
 /// The first process's id, also its main thread's id, in its
 /// [domain](crate::domain). Later processes and threads get the next ids.
@@ -511,38 +513,18 @@ struct Module {
     /// Address of file offset 0, and the end of the code mapped so far.
     base: usize,
     end: usize,
-    name: [u8; 48],
-    name_len: usize,
+    /// The file's name, its last path component.
+    name: Box<[u8]>,
 }
-
-const MAX_MODULES: usize = 32;
 
 /// A process's modules. Each process has its own address space, so its own
 /// addresses.
-#[derive(Clone)]
-pub(crate) struct Modules([Option<Module>; MAX_MODULES]);
-
-impl Modules {
-    pub(crate) const fn new() -> Self {
-        Modules([const { None }; MAX_MODULES])
-    }
-
-    /// Writes an empty table at `m` in place.
-    ///
-    /// # Safety
-    /// `m` must be valid for writes of a `Modules`.
-    pub(crate) unsafe fn init(m: *mut Modules) {
-        for i in 0..MAX_MODULES {
-            // SAFETY: `m` is valid for writes (the caller's promise); each
-            // slot is written once without reading it.
-            unsafe { core::ptr::addr_of_mut!((*m).0[i]).write(None) };
-        }
-    }
-}
+#[derive(Clone, Default)]
+pub(crate) struct Modules(Vec<Module>);
 
 /// The current process's modules. `None` before a process exists, or while
 /// its state is in use: reports then leave them out.
-fn modules() -> Option<StateRef<'static, [Option<Module>; MAX_MODULES]>> {
+fn modules() -> Option<StateRef<'static, Vec<Module>>> {
     process::try_current_process()?
         .try_state()
         .map(|s| s.map(|s| &mut s.modules.0))
@@ -554,24 +536,18 @@ fn modules() -> Option<StateRef<'static, [Option<Module>; MAX_MODULES]>> {
 #[doc(hidden)]
 pub fn add_module(path: &[u8], base: usize, start: usize, end: usize) {
     let name = path.rsplit(|&b| b == b'/').next().unwrap_or(path);
-    let n = name.len().min(48);
     let Some(mut table) = modules() else { return };
-    for m in table.iter_mut().flatten() {
-        if m.base == base && m.name[..m.name_len] == name[..n] {
+    for m in table.iter_mut() {
+        if m.base == base && *m.name == *name {
             m.end = m.end.max(end);
             return;
         }
     }
-    if let Some(slot) = table.iter_mut().find(|m| m.is_none()) {
-        let mut buf = [0; 48];
-        buf[..n].copy_from_slice(&name[..n]);
-        *slot = Some(Module {
-            base,
-            end: end.max(start),
-            name: buf,
-            name_len: n,
-        });
-    }
+    table.push(Module {
+        base,
+        end: end.max(start),
+        name: name.into(),
+    });
 }
 
 /// An address for a report: `0x2000123456`, followed by
@@ -588,11 +564,10 @@ impl fmt::Display for Addr {
         };
         let found = table
             .iter()
-            .flatten()
             .filter(|m| m.base <= a && a < m.end)
             .max_by_key(|m| m.base);
         if let Some(m) = found {
-            let name = str::from_utf8(&m.name[..m.name_len]).unwrap_or("?");
+            let name = str::from_utf8(&m.name).unwrap_or("?");
             write!(f, " ({name}+{:#x})", a - m.base)?;
         }
         Ok(())

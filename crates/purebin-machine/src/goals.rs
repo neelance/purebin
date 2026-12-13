@@ -8,6 +8,8 @@
 use core::ptr::{addr_of, addr_of_mut};
 use core::{fmt, ptr};
 
+use alloc::vec::Vec;
+
 use crate::exit_code;
 use crate::kernel::get;
 use crate::subsystem::subsystems;
@@ -54,9 +56,12 @@ pub(crate) fn failures(each: &mut dyn FnMut(fmt::Arguments<'_>)) {
 /// with it. True if something was done: a subsystem acted, or a goal woke
 /// itself ([`exit_code::woken`]).
 pub(crate) fn idle() -> bool {
+    // By index, read again each time: a hook may add one.
+    let mut i = 0;
     // SAFETY: the kernel lock; hooks are only added, never removed.
-    for hook in unsafe { (*addr_of!(IDLE_HOOKS)).iter().flatten() } {
+    while let Some(&hook) = unsafe { (&*addr_of!(IDLE_HOOKS)).get(i) } {
         hook();
+        i += 1;
     }
     let acted = subsystems().fold(false, |acted, s| s.idle() | acted);
     for &g in get().goals.as_slice() {
@@ -69,23 +74,18 @@ pub(crate) fn idle() -> bool {
     false
 }
 
-static mut IDLE_HOOKS: [Option<fn()>; 4] = [None; 4];
+static mut IDLE_HOOKS: Vec<fn()> = Vec::new();
 
 /// Runs `hook` whenever no thread can run, before the subsystems act.
 /// Nothing is in flight then (no handler, no subsystem acting), so what it
 /// frees can't be in use, e.g. views of trees replaced meanwhile that a
-/// handler may still have been reading. A hook added twice runs once; at
-/// most four.
+/// handler may still have been reading. A hook added twice runs once.
 pub fn at_idle(hook: fn()) {
     // SAFETY: the kernel lock: the kernel never runs concurrently with itself.
     let hooks = unsafe { &mut *addr_of_mut!(IDLE_HOOKS) };
-    if hooks.iter().flatten().any(|h| ptr::fn_addr_eq(*h, hook)) {
-        return;
+    if !hooks.iter().any(|h| ptr::fn_addr_eq(*h, hook)) {
+        hooks.push(hook);
     }
-    *hooks
-        .iter_mut()
-        .find(|h| h.is_none())
-        .expect("at_idle: at most four hooks") = Some(hook);
 }
 
 /// Once the exit code is known, the kernel's output is there: it exits with

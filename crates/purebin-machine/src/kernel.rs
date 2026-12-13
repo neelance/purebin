@@ -275,16 +275,6 @@ impl Kernel {
     }
 }
 
-/// `value` moved for good into memory of its own from the page allocator.
-pub(crate) fn leak_in_frames<T: 'static>(value: T) -> &'static T {
-    let p = alloc_frames::<T>("a value");
-    // SAFETY: fresh memory, big enough and page-aligned, never freed.
-    unsafe {
-        p.write(value);
-        &*p
-    }
-}
-
 /// Uninitialized memory for a `T` from the page allocator (never freed).
 pub(crate) fn alloc_frames<T>(what: &str) -> *mut T {
     let addr =

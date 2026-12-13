@@ -27,6 +27,8 @@ use core::sync::atomic::AtomicBool;
 use core::sync::atomic::Ordering::Relaxed;
 use core::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
 
+use alloc::boxed::Box;
+
 use crate::kernel;
 use crate::process::{self, Process};
 
@@ -40,12 +42,12 @@ pub(crate) trait Goal {
     fn code(&self) -> Option<u32>;
 }
 
-/// `future` as a goal, in memory from the page allocator.
+/// `future` as a goal, kept for good.
 pub(crate) fn goal(future: impl Future<Output = u32> + 'static) -> &'static dyn Goal {
-    kernel::leak_in_frames(Polled {
+    Box::leak(Box::new(Polled {
         future: RefCell::new(future),
         code: Cell::new(None),
-    })
+    }))
 }
 
 struct Polled<F> {

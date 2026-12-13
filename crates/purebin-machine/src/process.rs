@@ -8,7 +8,6 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 use core::marker::PhantomData;
-use core::mem::ManuallyDrop;
 use core::ops::{Deref, DerefMut};
 use core::ptr::addr_of_mut;
 use core::sync::atomic::Ordering::{Acquire, Relaxed, Release};
@@ -263,9 +262,8 @@ impl Strings {
 pub(crate) struct ProcessState {
     /// The harness's, or its own copy ([`Owned`]).
     pub(crate) argv: &'static [&'static str],
-    /// Dropped by hand ([`Process::release`]): a process's memory is never
-    /// freed, only reused.
-    pub(crate) owned: ManuallyDrop<Owned>,
+    /// Replaced by an empty one when released ([`Process::release`]).
+    pub(crate) owned: Owned,
     /// Null while released. The process's own (`Send` below).
     pub(crate) image: *mut Image,
     /// Made at run time.
@@ -313,7 +311,7 @@ impl ProcessState {
         // uninitialized rest.
         unsafe {
             addr_of_mut!((*s).argv).write(&[]);
-            addr_of_mut!((*s).owned).write(ManuallyDrop::new(Owned::default()));
+            addr_of_mut!((*s).owned).write(Owned::default());
             addr_of_mut!((*s).image).write(ptr::null_mut());
             addr_of_mut!((*s).spawned).write(false);
             addr_of_mut!((*s).released).write(false);
@@ -321,7 +319,7 @@ impl ProcessState {
             addr_of_mut!((*s).shares_space).write(false);
             addr_of_mut!((*s).process).write(ProcessInfo::EMPTY);
             addr_of_mut!((*s).life).write(Life::Running); // a process made at run time runs at once
-            Modules::init(addr_of_mut!((*s).modules));
+            addr_of_mut!((*s).modules).write(Modules::default());
             addr_of_mut!((*s).cwd).write(&[]);
         }
     }
@@ -524,7 +522,7 @@ impl Process {
         {
             let mut s = self.state();
             s.life = Life::Running;
-            s.modules = Modules::new();
+            s.modules = Modules::default();
         }
         let Some(elf) = self.program().binary_for(self) else {
             self.launch_failed("its binary isn't in its files", true);
@@ -593,9 +591,8 @@ impl Process {
             s.argv = &[];
             s.envp = None;
             s.cwd = &[];
-            // SAFETY: not used again: a reused process gets a new one.
-            unsafe { ManuallyDrop::drop(&mut s.owned) };
-            s.owned = ManuallyDrop::new(Owned::default());
+            s.owned = Owned::default();
+            s.modules = Modules::default();
             (!mem::take(&mut s.shares_space)).then_some(self.space())
         };
         self.set_space(usize::MAX);
