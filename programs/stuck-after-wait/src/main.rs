@@ -16,7 +16,7 @@ use purebin_machine::Kernel;
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{Files, Tree};
 use purebin_posix::{fd, process};
-use purebin_run::graph::first_failure;
+use purebin_run::first_failure;
 
 purebin_machine::entry!(setup);
 
@@ -68,12 +68,10 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
         OPENAT => files.openat(),
         PIPE2  => fds.pipe2(),
     });
-    let either = first_failure(&[
-        Box::leak(Box::new(Failed(0))),
-        Box::leak(Box::new(Outside(0))),
-    ]);
+    let failed: &'static dyn ExitCode = Box::leak(Box::new(Failed(0)));
+    let either = first_failure(&[failed, Box::leak(Box::new(Outside(0)))]);
     async move {
-        let status = purebin_run::wait(either).await;
+        let status = either.await;
         purebin_machine::klog!("first failure: {status}");
         p.await
     }

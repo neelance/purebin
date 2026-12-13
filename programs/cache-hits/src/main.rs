@@ -41,7 +41,8 @@ use purebin_net::Net;
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{Files, Source, Tree, Var};
 use purebin_posix::{fd, mem, process, thread};
-use purebin_run::{Run, Tool, graph, wait};
+use purebin_run::wait::Wait;
+use purebin_run::{Run, Tool, first_failure, wait};
 
 purebin_machine::entry!(setup);
 
@@ -58,10 +59,10 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     async move {
         hits.await;
         println!("== runs that differ only in their arguments");
-        wait(argv).await;
+        argv.await;
         argv_report();
         println!("== a labelled tool's key");
-        let status = wait(labelled).await;
+        let status = labelled.await;
         labelled_report();
         println!("== a label for a tool's mounts");
         let (e, f) = mounts_labelled(k_mounts);
@@ -90,12 +91,12 @@ fn hits(k: &mut Kernel) -> impl Future<Output = u32> + use<> {
     // a's, b's and c's statuses, observed for each version of /src. For
     // the second, a and b decide again (the code is unknown until they
     // have), and c executes again with b's new output.
-    let ran = graph::first_failure(&[a, b, c]);
+    let ran = [a, b, c];
     async move {
-        wait(ran).await;
+        first_failure(&ran).await;
         src.set(v0.file("/in.txt", b"two\n"));
         println!("-- /src/in.txt edited");
-        let status = wait(ran).await;
+        let status = first_failure(&ran).await;
         println!(
             "a: ran {}x, {} cache hits; b: ran {}x, {} cache hits",
             a.executions(),
@@ -127,15 +128,14 @@ fn copy(k: &mut Kernel) -> &'static Tool {
 
 /// Part 2: runs of the tool "echo" (`user/echo.rs`, which writes its
 /// argument into `/said.txt`) with argv `one` and `two`, and their report.
-fn argv(k: &mut Kernel) -> (&'static dyn ExitCode, impl Fn() + use<>) {
+fn argv(k: &mut Kernel) -> (Wait, impl Fn() + use<>) {
     let echo = Tool::new(k, "/bin/echo", c_syscalls).mount_read_only(
         "/bin",
         Tree::empty().file("/echo", purebin_machine::include_aligned!("../bin/echo")),
     );
     let a = echo.run(&["one"]);
     let b = echo.run(&["two"]);
-    let ran = graph::first_failure(&[a, b]);
-    (ran, move || {
+    (first_failure(&[a, b]), move || {
         let said = b.output().tree().read("/said.txt");
         let said = said.as_deref().unwrap_or(b"(nothing)\n");
         println!("b said: {}", str::from_utf8(said).unwrap_or("?").trim_end());
@@ -150,7 +150,7 @@ fn argv(k: &mut Kernel) -> (&'static dyn ExitCode, impl Fn() + use<>) {
 }
 
 /// Part 3: four labelled tools "conf", and their report.
-fn labelled(k: &mut Kernel) -> (&'static dyn ExitCode, impl Fn() + use<>) {
+fn labelled(k: &mut Kernel) -> (Wait, impl Fn() + use<>) {
     let elf = purebin_machine::include_aligned!("../bin/conf");
     let a = conf(k, elf, b"one\n");
     let b = conf(k, elf, b"one\n");
@@ -160,8 +160,7 @@ fn labelled(k: &mut Kernel) -> (&'static dyn ExitCode, impl Fn() + use<>) {
         purebin_machine::include_aligned!("../bin/conf2"),
         b"one\n",
     );
-    let all = graph::first_failure(&[a, b, c, d]);
-    (all, move || {
+    (first_failure(&[a, b, c, d]), move || {
         for (name, run, what) in [
             ("a", a, "the first"),
             ("b", b, "the same"),

@@ -241,8 +241,8 @@ purebin_machine::handler! {
   `setup` returns, a future of it. `p` is a process's exit status,
   `purebin_run::wait(run)` a graph's. `k.serve(..)`
   names a server. `purebin_machine::exit_code`'s docs show the forms
-  (`first_failure`, an `async` block of steps) and when a program must be a tool's run
-  rather than a process started at boot. A consumer of a failed run's
+  (`purebin_run::first_failure`, an `async` block of steps) and when a
+  program must be a tool's run rather than a process started at boot. A consumer of a failed run's
   output waits forever, so name the producer in the code too
   (`first_failure(&[build, run])`), or the kernel stops with 105.
 - One line per syscall, `nr::` implied (`p.syscall(nr::READ, fds.read())`
@@ -358,8 +358,8 @@ Prefer the smallest behavior that keeps *this* program correct:
 A kernel can run several programs, each with its own address space,
 syscall table and descriptors (`k.program` again, its own `Fds`), side by
 side, on all the cores. They share only what their handlers
-share. Programs whose codes all count are tool runs, merged in one
-evaluated graph (`purebin_run::graph::first_failure(&[a, b])`).
+share. Programs whose codes all count are tool runs, waited for
+together (`purebin_run::first_failure(&[a, b])`).
 Where to read on:
 
 | To | Use | Example |

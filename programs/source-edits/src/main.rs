@@ -15,7 +15,7 @@ use purebin_machine::{Kernel, Process, println};
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{Files, Source, Tree, Var};
 use purebin_posix::{fd, mem, process};
-use purebin_run::{Run, Tool, graph};
+use purebin_run::{Run, Tool};
 
 purebin_machine::entry!(setup);
 
@@ -40,7 +40,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
         .mount("/", src);
     let a = copy.run(&["/a.txt"]);
     let b = copy.run(&["/b.txt"]);
-    let all = graph::first_failure(&[a, b]);
+    let all = [a, b];
     let show = move || {
         println!(
             "   a: {} (executed {}x), b: {} (executed {}x)",
@@ -52,12 +52,12 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     };
     async move {
         for &(path, bytes, edit) in EDITS {
-            purebin_run::wait(all).await;
+            purebin_run::first_failure(&all).await;
             show();
             src.file(path, bytes);
             println!("-- {edit}");
         }
-        let status = purebin_run::wait(all).await;
+        let status = purebin_run::first_failure(&all).await;
         show();
         status
     }

@@ -30,7 +30,7 @@ use purebin_net::Net;
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{Files, Tree, TreeBuilder, Var};
 use purebin_posix::{fd, mem, process};
-use purebin_run::{Engine, Tool, graph};
+use purebin_run::{Engine, Tool};
 
 purebin_machine::entry!(setup);
 
@@ -108,14 +108,11 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let writer = Tool::new(k, "/in/bin/sum", c_syscalls).mount("/in", again);
     let wrote = writer.run(&["/in/pkg-03/lib/new.txt"]);
     let expected = again.tree.file("/pkg-03/lib/new.txt", b"written\n").hash();
-    let codes: Vec<&'static dyn ExitCode> =
-        read.iter().map(|r| *r as &'static dyn ExitCode).collect();
     // The two trees are read back together, and each says what it found
     // once both have: their answers come in either order.
-    let both = graph::first_failure(&codes);
     let forged = forged(cache);
     async move {
-        purebin_run::wait(both).await;
+        purebin_run::first_failure(&read).await;
         read.iter().for_each(|r| r.say());
         purebin_run::wait(again).await;
         again.say();

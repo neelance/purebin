@@ -8,7 +8,7 @@
 //! ```ignore
 //! p                                                         // p's exit status
 //! purebin_run::wait(tool.mount("/src", src).run(&[]))     // a graph's code
-//! purebin_run::wait(purebin_run::graph::first_failure(&[a, b])) // 0 once both are; else the first failure in order
+//! purebin_run::first_failure(&[a, b])                      // 0 once both are; else the first failure in order
 //! async move { /* wait, report, return a code */ }          // steps one after another
 //! ```
 //!
@@ -16,8 +16,8 @@
 //! graph. It starts when first polled (at boot, or when a block awaits
 //! it), so what it mounts must be ready then. A program that waits for
 //! what the graph computes is a tool's run, and several runs whose codes
-//! combine are a graph (`purebin_run::graph::first_failure`). There is no
-//! implicit rule.
+//! combine are waited for together (`purebin_run::first_failure`). There
+//! is no implicit rule.
 
 use core::cell::{Cell, RefCell};
 use core::future::{Future, IntoFuture};

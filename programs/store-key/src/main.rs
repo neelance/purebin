@@ -16,7 +16,7 @@ use purebin_net::Net;
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{Files, Tree, Var};
 use purebin_posix::{fd, mem, process};
-use purebin_run::{Tool, graph};
+use purebin_run::Tool;
 
 purebin_machine::entry!(setup);
 
@@ -44,9 +44,9 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let a = version.mount("/src", src(NPM_26)).run(&[]);
     let b = version.mount("/src", src(NPM_24)).run(&[]);
     // Both runs' statuses; b's output is read below.
-    let ran = graph::first_failure(&[a, b]);
+    let ran = [a, b];
     async move {
-        let status = purebin_run::wait(ran).await;
+        let status = purebin_run::first_failure(&ran).await;
         let text = b.output().tree().read("/result.txt");
         let text = text.as_deref().unwrap_or(b"(nothing)\n");
         println!(

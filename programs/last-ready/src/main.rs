@@ -17,7 +17,7 @@ use purebin_machine::{Kernel, Process, println};
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{Files, Source, Tree, Var};
 use purebin_posix::{fd, fs, mem, process};
-use purebin_run::{Run, Tool, graph};
+use purebin_run::{Run, Tool};
 
 purebin_machine::entry!(setup);
 
@@ -55,11 +55,11 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let lenient = copy.mount("/", fs::last_ready(checked)).run(args);
     // Known once all three succeeded, or as soon as one failed; strict
     // then waits, its status unknown.
-    let all = graph::first_failure(&[check, strict, lenient]);
+    let all = [check, strict, lenient];
     async move {
         let mut edits = edits.into_iter();
         loop {
-            let status = purebin_run::wait(all).await;
+            let status = purebin_run::first_failure(&all).await;
             show("check", check);
             show("strict", strict);
             show("lenient", lenient);

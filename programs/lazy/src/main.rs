@@ -18,7 +18,7 @@ use purebin_map::Map;
 use purebin_net::Net;
 use purebin_posix::fs::{Source, Tree};
 use purebin_posix::{fd, process};
-use purebin_run::{Tool, graph};
+use purebin_run::Tool;
 
 purebin_machine::entry!(setup);
 
@@ -70,9 +70,9 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let closure = downloads.nix().closure(HELLO);
 
     // Both runs' codes combined; once known, a report of what ran.
-    let ran = graph::first_failure(&[hello, fails]);
+    let ran = [hello, fails];
     async move {
-        let status = purebin_run::wait(ran).await;
+        let status = purebin_run::first_failure(&ran).await;
         println!(
             "map: gen ran {}x; hello's store path here: {}",
             generate.runs(),

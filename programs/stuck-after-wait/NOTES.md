@@ -1,12 +1,12 @@
 # stuck-after-wait
 
 `programs/stuck`'s binary, started at boot, awaited by setup's `async`
-block after a wait for `first_failure` of two codes: one known from the
-start (1) and one that never is, a node that says `WaitsOutside` (as a
-download waiting for an answer). The first makes the wait's answer
-known, in a step that also asked the second.
+block after `purebin_run::first_failure` of two codes (a wait for
+each): one known from the start (1) and one that never is, a node that
+says `WaitsOutside` (as a download waiting for an answer). The first
+makes the answer known, in a step that also asked the second.
 
-What it checks: once that wait has its answer, no wait is pending and
+What it checks: once it has its answer, no wait is pending and
 nothing steps the evaluator, so what its last step said (a node waits
 for the outside) is about goals gone. The kernel must not stay up for
 it: the process deadlocks on purpose, and the kernel reports it and

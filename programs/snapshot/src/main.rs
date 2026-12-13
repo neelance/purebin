@@ -21,7 +21,6 @@ use alloc::string::String;
 use core::str;
 
 use futures_util::FutureExt;
-use purebin_graph::ExitCode;
 use purebin_machine::clock::{Timer, uptime_ns};
 use purebin_machine::{Bytes, Kernel, Process, hash, println};
 use purebin_posix::fd::Fds;
@@ -29,7 +28,7 @@ use purebin_posix::fs::{Files, Source, Tree, TreeBuilder, Var};
 use purebin_posix::poll::Poll;
 use purebin_posix::{fd, mem, process, signal, thread};
 use purebin_map::Map;
-use purebin_run::{Tool, graph};
+use purebin_run::Tool;
 
 purebin_machine::entry!(setup);
 
@@ -82,7 +81,6 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
         "e" => nested.run(&[e]),
         _ => snap.run(&[e]),
     });
-    let all = graph::first_failure(&runs.map(|r| r as &'static dyn ExitCode));
     // A map's runs, of a startup of their own: the items go, and with
     // them the runs and their startup; one comes back, and so does it.
     let entries = Source::new();
@@ -107,7 +105,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
         let mut edits = edits.into_iter();
         let mut status;
         loop {
-            status = purebin_run::wait(all).await;
+            status = purebin_run::first_failure(&runs).await;
             // Each run waited for: `all` is known at the first failure,
             // maybe before the runs after it are.
             for (run, (e, path)) in runs.iter().zip(ENTRIES) {

@@ -1,18 +1,40 @@
 //! Kernel whose graph is deeper than 256 nodes, so one pass of the
 //! scheduler must hold more: the exit status of a run of `hello` observed
-//! through 300 nested nodes (`purebin_run::graph::first_failure`), each
-//! waiting for the one below. See NOTES.md.
+//! through 300 nested nodes (`Above`), each waiting for the one below.
+//! See NOTES.md.
 
 #![no_std]
 #![no_main]
 
-use purebin_graph::ExitCode;
+extern crate alloc;
+
+use alloc::boxed::Box;
+
+use purebin_graph::{ExitCode, Node, status_of};
 use purebin_machine::{Kernel, println};
 use purebin_posix::fs::Tree;
 use purebin_posix::{console, process};
 use purebin_run::Tool;
 
 purebin_machine::entry!(setup);
+
+/// A node above another, with its code: ready once it is.
+struct Above(&'static dyn ExitCode);
+
+impl Node for Above {
+    fn ready(&self) -> bool {
+        self.status().is_some()
+    }
+    fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
+        each(self.0);
+    }
+}
+
+impl ExitCode for Above {
+    fn status(&self) -> Option<u32> {
+        status_of(self.0)
+    }
+}
 
 /// How many nodes stack on the run's status.
 const DEPTH: usize = 300;
@@ -34,7 +56,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     );
     let mut code: &'static dyn ExitCode = hello.run(&[]);
     for _ in 0..DEPTH {
-        code = purebin_run::graph::first_failure(&[code]);
+        code = Box::leak(Box::new(Above(code)));
     }
     async move {
         let status = purebin_run::wait(code).await;

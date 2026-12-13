@@ -6,7 +6,7 @@
 //!
 //! ```ignore
 //! purebin_run::wait(tool.mount("/src", src).run(&[])) // returned by setup: a run's code
-//! purebin_run::wait(purebin_run::graph::first_failure(&[a, b]))   // 0 once both are
+//! purebin_run::first_failure(&[a, b])                // 0 once both are
 //! async move { purebin_run::wait(a).await }        // the harness's steps
 //! ```
 //!
@@ -26,7 +26,7 @@ use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 use core::fmt;
 
-use purebin_graph::{Evaluator, ExitCode, FirstFailure, Node, Step};
+use purebin_graph::{Evaluator, Node, Step};
 use purebin_machine::{KernelLocked, Subsystem, clock, cores, subsystem};
 
 /// The kernel's evaluator: the goals, and the scheduler's state between
@@ -109,7 +109,7 @@ static GRAPH: KernelLocked<Cell<Option<&'static Graph>>> = KernelLocked::new(Cel
 
 /// The kernel's evaluator, made and registered in setup with the first
 /// tool or node of the graph made there ([`Tool::new`](crate::Tool::new),
-/// [`first_failure`], [`goal`], [`wait`](crate::wait)): a wait in the
+/// [`goal`], [`wait`](crate::wait)): a wait in the
 /// `async` block setup returns is made after setup.
 pub(crate) fn graph() -> &'static Evaluator {
     if let Some(g) = GRAPH.get() {
@@ -177,22 +177,4 @@ pub fn needed(each: &mut dyn FnMut(&'static dyn Node)) {
 /// asked the map's 1633 runs 53 times (3.5 s).
 pub fn in_pass<R>(f: impl FnOnce() -> R) -> R {
     purebin_graph::in_pass(subsystem::changes(), f)
-}
-
-/// 0 once every one of `codes` is 0; else the first one's code, in order,
-/// that isn't, known once it is and every one before it is known (so the
-/// same inputs give the same code, whichever failed first): what is
-/// behind a failure (a consumer of a failed run's output) is known as
-/// [`EXIT_BEHIND_FAILURE`](purebin_machine::thread::EXIT_BEHIND_FAILURE)
-/// ([`purebin_graph::FirstFailure`]).
-pub fn first_failure(codes: &[&'static dyn ExitCode]) -> &'static dyn ExitCode {
-    graph();
-    Box::leak(Box::new(FirstFailure::new(codes)))
-}
-
-/// [`first_failure`] of `codes`, a step named `name` made of them: a
-/// dashboard shows them as one group ([`Node::group`]), as a map's runs.
-pub fn group(name: &'static str, codes: &[&'static dyn ExitCode]) -> &'static dyn ExitCode {
-    graph();
-    Box::leak(Box::new(FirstFailure::named(name, codes)))
 }

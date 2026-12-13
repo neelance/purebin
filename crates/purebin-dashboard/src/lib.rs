@@ -15,9 +15,8 @@
 //! It's a program (`bin/dashboard`, from `user/`: Rust std, static) with
 //! its own syscall table, like the file tree. It shows what the kernel's
 //! goals need (`purebin_run::graph::needed`, walked at each refresh): each
-//! run, and each step made of runs ([`Node::group`]: a map's, a
-//! [`group`](purebin_run::graph::group)) as one entry, its runs not shown
-//! again on their own. The program sees that as files the kernel makes
+//! run, and each step made of runs ([`Node::group`]: a map's) as one
+//! entry, its runs not shown again on their own. The program sees that as files the kernel makes
 //! each time they're opened
 //! ([`purebin_posix::fs::Generated`]): `/state/state.json`, and
 //! `/state/reads-<id>` for each run shown so far. Its page

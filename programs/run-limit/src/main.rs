@@ -13,12 +13,11 @@ extern crate alloc;
 
 use alloc::format;
 
-use purebin_graph::ExitCode;
 use purebin_machine::{Kernel, Process, println};
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{Files, Tree, Var};
 use purebin_posix::{fd, mem, process, thread};
-use purebin_run::{Tool, graph};
+use purebin_run::Tool;
 
 purebin_machine::entry!(setup);
 
@@ -33,14 +32,13 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
         .mount("/", Tree::empty().dir("/work"))
         .mount_read_only("/bin", Tree::empty().file("/nap", NAP))
         .max_executions(4);
-    let mut codes: [&'static dyn ExitCode; 8] = [limited.run(&["a"]); 8];
+    let mut codes = [limited.run(&["a"]); 8];
     for (i, name) in ["a", "b", "c", "d"].into_iter().enumerate() {
         codes[i] = limited.run(&[name]);
         codes[4 + i] = free.run(&[name]);
     }
-    let all = graph::first_failure(&codes);
     async move {
-        let status = purebin_run::wait(all).await;
+        let status = purebin_run::first_failure(&codes).await;
         println!(
             "limited to 2: ran {}x, at most {} at once",
             limited.runs(),

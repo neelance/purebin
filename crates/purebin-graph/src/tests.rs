@@ -285,31 +285,17 @@ fn code() -> &'static Code {
 
 #[test]
 fn first_failure_is_the_first_in_order() {
-    let (a, b) = (code(), code());
-    let f = FirstFailure::new(&[a, b]);
-    assert_eq!(f.status(), None);
-    a.0.set(Some(0));
-    assert_eq!(f.status(), None); // b unknown yet
-    b.0.set(Some(3));
-    assert_eq!(f.status(), Some(3));
-    // A failure is known while a source after it is unknown...
-    let (c, d) = (code(), code());
-    c.0.set(Some(2));
-    assert_eq!(FirstFailure::new(&[c, d]).status(), Some(2));
+    assert_eq!(first_failure([Some(0), None]), None); // the second unknown yet
+    assert_eq!(first_failure([Some(0), Some(3)]), Some(3));
+    // A failure is known while a code after it is unknown...
+    assert_eq!(first_failure([Some(2), None]), Some(2));
     // ...not while one before it is: that one may fail too, and its code
     // is the one, whichever failed first.
-    let before = FirstFailure::new(&[d, c]);
-    assert_eq!(before.status(), None);
-    d.0.set(Some(1));
-    assert_eq!(before.status(), Some(1));
-    let (g, h) = (code(), code());
-    h.0.set(Some(2));
-    g.0.set(Some(0));
-    assert_eq!(FirstFailure::new(&[g, h]).status(), Some(2));
-    // All 0: 0.
-    let e = code();
-    e.0.set(Some(0));
-    assert_eq!(FirstFailure::new(&[a, e]).status(), Some(0));
+    assert_eq!(first_failure([None, Some(2)]), None);
+    assert_eq!(first_failure([Some(1), Some(2)]), Some(1));
+    // All 0, or none: 0.
+    assert_eq!(first_failure([Some(0), Some(0)]), Some(0));
+    assert_eq!(first_failure([]), Some(0));
 }
 
 #[test]
@@ -395,7 +381,7 @@ fn an_exit_code_behind_a_failure_is_known() {
     ok.0.set(Some(0));
     assert_eq!(status_of(behind), Some(BEHIND_FAILURE));
     assert_eq!(
-        FirstFailure::new(&[ok, behind]).status(),
+        first_failure([status_of(ok), status_of(behind)]),
         Some(BEHIND_FAILURE)
     );
     // Not behind anything once a is ready.
@@ -688,23 +674,6 @@ fn in_pass_goes_on_with_the_last_step_unless_something_changed() {
     assert_eq!(e.step_for(5, &|_| false), Some(Step::Moved));
     let moved = last_seen(&[b])[0];
     assert_ne!(in_pass(5, pass), moved);
-}
-
-#[test]
-fn a_named_first_failure_is_a_group_of_its_codes() {
-    let (a, b) = (code(), code());
-    let named = FirstFailure::named("checks", &[a, b]);
-    let (name, parts) = named.group().unwrap();
-    assert_eq!(name, "checks");
-    let addresses = |ns: &[&'static dyn Node]| ns.iter().map(|&n| address(n)).collect::<Vec<_>>();
-    assert_eq!(addresses(&parts), addresses(&[a, b]));
-    assert!(FirstFailure::new(&[a, b]).group().is_none());
-}
-
-#[test]
-#[should_panic(expected = "no sources")]
-fn first_failure_takes_at_least_one_code() {
-    FirstFailure::new(&[]);
 }
 
 #[test]

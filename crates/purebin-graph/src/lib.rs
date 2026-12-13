@@ -1,6 +1,6 @@
 //! The graph a purebin kernel evaluates, and its scheduler's step: nodes
 //! ([`Node`], [`Step`]), nodes with an exit code ([`ExitCode`], combined by
-//! [`FirstFailure`]), the nodes the goals need ([`walk`]), and the goals
+//! [`first_failure`]), the nodes the goals need ([`walk`]), and the goals
 //! with the scheduler's state between its steps ([`Evaluator`]).
 //!
 //! There are no processes and no memory management here. `purebin-run`
@@ -37,7 +37,6 @@
 
 extern crate alloc;
 
-use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::any::Any;
 use core::cell::{Cell, RefCell};
@@ -131,60 +130,20 @@ pub trait ExitCode: Node {
     fn status(&self) -> Option<u32>;
 }
 
-/// 0 once every source is 0; else the first source's code, in order,
-/// that isn't, known once it is and every source before it is known. So
-/// the code doesn't depend on which source finished first, and once known
-/// it stays; a failure needn't wait for the sources after it. A source
-/// behind a failure (a consumer of a failed run's output) is known as
-/// [`BEHIND_FAILURE`] ([`status_of`]).
-pub struct FirstFailure {
-    codes: Box<[&'static dyn ExitCode]>,
-    name: Option<&'static str>,
-}
-
-impl FirstFailure {
-    pub fn new(codes: &[&'static dyn ExitCode]) -> FirstFailure {
-        assert!(!codes.is_empty(), "graph::first_failure: no sources");
-        FirstFailure {
-            codes: codes.into(),
-            name: None,
+/// 0 once every one of `codes` is 0; else the first one's code, in order,
+/// that isn't, known once it is and every one before it is known. So the
+/// code doesn't depend on which finished first, and once known it stays;
+/// a failure needn't wait for the codes after it. `purebin_run`'s
+/// `first_failure` waits for several nodes' codes ([`status_of`]: a node
+/// behind a failure has [`BEHIND_FAILURE`]) and combines them with this.
+pub fn first_failure(codes: impl IntoIterator<Item = Option<u32>>) -> Option<u32> {
+    for code in codes {
+        match code? {
+            0 => {}
+            code => return Some(code),
         }
     }
-
-    /// The same, a step named `name` made of `codes` ([`Node::group`]).
-    pub fn named(name: &'static str, codes: &[&'static dyn ExitCode]) -> FirstFailure {
-        FirstFailure {
-            name: Some(name),
-            ..FirstFailure::new(codes)
-        }
-    }
-}
-
-impl Node for FirstFailure {
-    fn ready(&self) -> bool {
-        self.status().is_some()
-    }
-    fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
-        for c in self.codes.iter() {
-            each(*c);
-        }
-    }
-    fn group(&self) -> Option<(&'static str, Vec<&'static dyn Node>)> {
-        let parts = self.codes.iter().map(|&c| c as &'static dyn Node);
-        self.name.map(|name| (name, parts.collect()))
-    }
-}
-
-impl ExitCode for FirstFailure {
-    fn status(&self) -> Option<u32> {
-        for c in self.codes.iter() {
-            match status_of(*c)? {
-                0 => {}
-                code => return Some(code),
-            }
-        }
-        Some(0)
-    }
+    Some(0)
 }
 
 /// Where [`walk`] puts the nodes it finds, a slice of them, indexed by
