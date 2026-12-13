@@ -104,7 +104,9 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     async move {
         let mut edits = edits.into_iter();
         loop {
-            let status = purebin_run::wait(step).await;
+            let out = purebin_run::tree(step.reader()).await;
+            let status = u32::from(out.is_none());
+            let out = out.unwrap_or_else(Tree::empty);
             println!(
                 "   [gen ran {}x, {} hits; size ran {}x, {} hits; published {}x, exit {status}]",
                 generate.runs(),
@@ -113,7 +115,6 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
                 size.hits(),
                 step.publishes()
             );
-            let out = step.reader().tree();
             for (path, item) in out.walk() {
                 let path = String::from_utf8_lossy(&path);
                 if let Item::File { bytes } = item

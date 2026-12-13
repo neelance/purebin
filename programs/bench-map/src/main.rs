@@ -72,10 +72,11 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     async move {
         purebin_run::wait(warmup).await;
         let start = clock::uptime_ns();
-        let code = purebin_run::wait(map).await;
+        let out = purebin_run::tree(map.reader()).await;
+        let code = u32::from(out.is_none());
         {
             let ms = (clock::uptime_ns() - start) / 1_000_000;
-            let pages = map.reader().tree().files().len();
+            let pages = out.map_or(0, |t| t.files().len());
             let (taken, continued) = render.snapshots();
             println!(
                 "{ITEMS} runs in {ms} ms ({} ms per run) on {} cores, at most {} at once; \

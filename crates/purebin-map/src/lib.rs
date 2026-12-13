@@ -71,8 +71,8 @@
 //! Programs that mount it start then, each run given the tree published
 //! when it started. Failed layers are a result too, without a tree, saying
 //! where each one's failure starts (a run that failed, one a layer is
-//! behind): the map's exit code is 1, and its readers fail until the next
-//! change. Steps that depend on each other's whole outputs are several
+//! behind): its readers fail until the next change (`purebin_run::tree`
+//! of one answers `None`). Steps that depend on each other's whole outputs are several
 //! `Map`s, one's reader the next one's input.
 //!
 //! Shortcut: unless a tool has a label (`tool.identity`), the cache key is
@@ -91,7 +91,7 @@ use core::any::Any;
 use core::cell::{Cell, OnceCell, RefCell};
 use core::{fmt, mem};
 
-use purebin_graph::{ExitCode, List, Node, Step};
+use purebin_graph::{List, Node, Step};
 use purebin_posix::fs::{Hold, Tree, Var};
 use purebin_run::{In, Run};
 
@@ -388,14 +388,4 @@ impl Var for Reader {
     /// Nothing: the map holds its layers, and lets go of one its mapping
     /// no longer returns.
     fn hold(&self, _holds: &mut Vec<Hold>) {}
-}
-
-/// Known once the evaluation for the inputs as they are has its result: 0
-/// for a tree, 1 for none. When a layer failed, the reader says why
-/// ([`Node::why_failed`]).
-impl ExitCode for Map {
-    fn status(&self) -> Option<u32> {
-        self.ready()
-            .then(|| u32::from(matches!(*self.result.borrow(), Some(Err(_)))))
-    }
 }

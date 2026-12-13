@@ -80,13 +80,14 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
             })
             .collect()
     });
-    // The step's status, observed for each version of the config: a.h as
+    // The step's tree, observed for each version of the config: a.h as
     // published, then the next version.
     async move {
         let mut edits = edits.into_iter();
         loop {
-            let status = purebin_run::wait(step).await;
-            let text = step.reader().tree().read("/a.h");
+            let out = purebin_run::tree(step.reader()).await;
+            let status = u32::from(out.is_none());
+            let text = out.and_then(|t| t.read("/a.h"));
             let text = text.as_deref().unwrap_or(b"(missing)\n");
             println!(
                 "[gen ran {}x, published {}x] a.h:",

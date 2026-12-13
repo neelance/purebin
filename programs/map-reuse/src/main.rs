@@ -59,8 +59,9 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
         [on_slow.into(), on_quick.into()].into()
     });
     async move {
-        let status = purebin_run::wait(step).await;
-        let y = step.reader().tree().read("/y.txt");
+        let out = purebin_run::tree(step.reader()).await;
+        let status = u32::from(out.is_none());
+        let y = out.and_then(|t| t.read("/y.txt"));
         println!(
             "y.txt: {}",
             y.as_deref()

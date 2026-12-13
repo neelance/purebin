@@ -77,7 +77,7 @@ use core::task::Poll;
 
 use purebin_cache::{Cache, Lookup};
 use purebin_fetch::nix::Nix;
-use purebin_graph::{ExitCode, Node, Step};
+use purebin_graph::{Node, Step};
 use purebin_machine::hash::{hex, sha256};
 use purebin_machine::syscall::Errno;
 use purebin_machine::{Bytes, Kernel, leak_str};
@@ -241,19 +241,6 @@ impl Var for Checkout {
 impl From<&'static Checkout> for Mounted {
     fn from(c: &'static Checkout) -> Self {
         Mounted::Var(c)
-    }
-}
-
-/// 0 once its tree is here, 1 if it can't be had (logged).
-impl ExitCode for Checkout {
-    fn status(&self) -> Option<u32> {
-        if self.done() {
-            Some(0)
-        } else if self.failed() {
-            Some(1)
-        } else {
-            None
-        }
     }
 }
 

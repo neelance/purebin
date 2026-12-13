@@ -15,7 +15,6 @@ use purebin_fetch::download::Downloads;
 use purebin_git::Git;
 use purebin_machine::{Kernel, println};
 use purebin_net::Net;
-use purebin_posix::fs::Var;
 
 purebin_machine::entry!(setup);
 
@@ -41,15 +40,13 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     } else {
         git.checkout(URL, git.resolve(URL, rev, purebin_run::world()))
     };
-    // The checkout's status (1 if it can't be had); once known, its tree.
+    // The checkout's tree, once here (1 if it can't be had).
     async move {
-        let status = purebin_run::wait(src).await;
-        if src.failed() {
+        let Some(tree) = purebin_run::tree(src).await else {
             println!("{URL}: the checkout failed");
-            return status;
-        }
+            return 1;
+        };
         println!("{URL} at {}", src.commit().unwrap_or_default());
-        let tree = Var::tree(src);
         for path in tree.files() {
             let path = String::from_utf8_lossy(&path);
             let text = tree.read(&path);
@@ -59,6 +56,6 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
                 println!("    {line}");
             }
         }
-        status
+        0
     }
 }

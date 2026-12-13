@@ -22,8 +22,8 @@
 //! code is 105. To go on with the last good tree instead, mount
 //! [`last_ready`](purebin_posix::fs::last_ready) of it: it fails only
 //! before its input was ever ready. Combined exit codes
-//! ([`first_failure`], a map's) report a failure at once, and a kernel
-//! exiting with 105 names the failures first.
+//! ([`first_failure`]) and a map's tree ([`tree`]) report a failure at
+//! once, and a kernel exiting with 105 names the failures first.
 //!
 //! **The engine** decides whether a run needs an execution. The plain
 //! engine, the default, always executes. The action cache
@@ -79,7 +79,7 @@ use purebin_posix::fs::{
 };
 use tool::Worker;
 pub use tool::{Tool, mapping};
-pub use wait::{first_failure, wait};
+pub use wait::{first_failure, tree, wait};
 pub use world::{World, world};
 
 /// The default wait (ms) before an aborted execution is retried. It doubles

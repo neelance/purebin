@@ -143,9 +143,11 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
         for (label, tree) in rounds {
             entries.set(tree);
             println!("-- map: {label}");
-            status = status.max(purebin_run::wait(map).await);
+            let tree = purebin_run::tree(map.reader()).await;
+            status = status.max(u32::from(tree.is_none()));
+            let tree = tree.unwrap_or_else(Tree::empty);
             for entry in ["a", "b"] {
-                if let Some(out) = map.reader().tree().read(&alloc::format!("/out/{entry}")) {
+                if let Some(out) = tree.read(&alloc::format!("/out/{entry}")) {
                     println!("{}", str::from_utf8(&out).unwrap_or("?").trim_end());
                 }
             }

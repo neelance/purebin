@@ -92,13 +92,16 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
             .collect()
     });
 
-    // The step's status, observed for each version of the input: what ran,
-    // what came from the cache, parts of the tree.
+    // The step's tree, observed for each version of the input: what ran,
+    // what came from the cache, parts of the tree (empty while it has
+    // none).
     async move {
         let mut edits = edits.into_iter();
         let mut n = 0;
         loop {
-            let status = purebin_run::wait(step).await;
+            let out = purebin_run::tree(step.reader()).await;
+            let status = u32::from(out.is_none());
+            let out = out.unwrap_or_else(Tree::empty);
             println!(
                 "   [gen ran {}x, published {}x]",
                 generate.runs(),
@@ -106,14 +109,14 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
             );
             match n {
                 0 => {
-                    show(step);
-                    print_file(step, "/schema/a.h");
+                    show(&out);
+                    print_file(&out, "/schema/a.h");
                 }
-                1 | 5 => print_file(step, "/schema/b.count"),
-                2 => print_file(step, "/schema/c.h"),
-                4 => show(step),
+                1 | 5 => print_file(&out, "/schema/b.count"),
+                2 => print_file(&out, "/schema/c.h"),
+                4 => show(&out),
                 11 => {
-                    show(step);
+                    show(&out);
                     println!("-- done");
                 }
                 _ => {}
@@ -129,8 +132,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
 }
 
 /// The output tree: its files and sizes.
-fn show(step: &'static Map) {
-    let out = step.reader().tree();
+fn show(out: &Tree) {
     for path in out.files() {
         let path = String::from_utf8_lossy(&path);
         let size = out.read(&path).map_or(0, |d| d.len());
@@ -138,8 +140,8 @@ fn show(step: &'static Map) {
     }
 }
 
-fn print_file(step: &'static Map, path: &str) {
-    let text = step.reader().tree().read(path);
+fn print_file(out: &Tree, path: &str) {
+    let text = out.read(path);
     let text = text.as_deref().unwrap_or(b"(missing)\n");
     println!("   {path}:");
     for line in str::from_utf8(text).unwrap_or("?").lines() {

@@ -20,7 +20,8 @@
 //! asked: a step that changes an input (`Source::set`) and waits again
 //! sees the code for the new version, never an answer from before.
 //! Several codes that count together are one wait ([`first_failure`]):
-//! their codes are from the same step.
+//! their codes are from the same step. A value the graph makes, a map's
+//! tree or a checkout, is waited for as its tree ([`tree`]).
 //!
 //! A future the block awaits that isn't a [`wait`] (a process ending,
 //! `p.await`) is polled whenever the kernel's idle work runs.
@@ -30,7 +31,8 @@ use core::future::Future;
 use core::pin::Pin;
 use core::task::{Context, Poll};
 
-use purebin_graph::{BEHIND_FAILURE, ExitCode, first_failure as first_of, status_of};
+use purebin_graph::{BEHIND_FAILURE, ExitCode, Node, first_failure as first_of, status_of};
+use purebin_posix::fs::{Tree, Var};
 
 use crate::graph;
 
@@ -62,9 +64,10 @@ pub fn wait(code: &'static dyn ExitCode) -> Wait {
 /// ```
 pub fn first_failure<C: AsCode + ?Sized>(codes: &[&'static C]) -> Wait {
     graph::graph();
+    let codes: Box<[_]> = codes.iter().map(|&c| c.as_code()).collect();
     Wait {
-        codes: codes.iter().map(|&c| c.as_code()).collect(),
-        asked: None,
+        goals: Goals::new(codes.iter().map(|&c| c as &'static dyn Node).collect()),
+        codes,
     }
 }
 
@@ -89,31 +92,90 @@ impl AsCode for dyn ExitCode {
 /// Nodes' exit code as a future ([`wait`], [`first_failure`]).
 pub struct Wait {
     codes: Box<[&'static dyn ExitCode]>,
-    /// While `codes` are goals (from the first poll until the code is
-    /// known): how many steps had moved nothing when they became goals
-    /// ([`graph::still_steps`]).
-    asked: Option<u64>,
-}
-
-impl Wait {
-    fn drop_goals(&mut self) {
-        for &c in self.codes.iter() {
-            graph::graph().drop_goal(c);
-        }
-        self.asked = None;
-    }
+    goals: Goals,
 }
 
 impl Future for Wait {
     type Output = u32;
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<u32> {
+        let Wait { codes, goals } = &mut *self;
+        goals.poll(cx, || {
+            let status = first_of(codes.iter().map(|&c| status_of(c)))?;
+            if status == BEHIND_FAILURE {
+                // The goal ends here: why, while it reaches it.
+                let first = codes.iter().find(|&&c| status_of(c) != Some(0));
+                graph::behind(*first.expect("a code behind a failure"));
+            }
+            Some(status)
+        })
+    }
+}
+
+/// `var`'s tree once it's ready, `None` once it failed (a map with no
+/// tree for its input, a checkout that can't be had, or behind a
+/// failure): a value made by the graph, waited for as a code is
+/// ([`wait`]), and the tree taken from the step that answers.
+///
+/// ```ignore
+/// async move {
+///     let Some(tree) = purebin_run::tree(map.reader()).await else {
+///         return 1;
+///     };
+///     println!("{} files", tree.files().len());
+///     0
+/// }
+/// ```
+pub fn tree(var: &'static dyn Var) -> TreeWait {
+    graph::graph();
+    TreeWait {
+        var,
+        goals: Goals::new(Box::new([var as &'static dyn Node])),
+    }
+}
+
+/// A variable's tree as a future ([`tree`]).
+pub struct TreeWait {
+    var: &'static dyn Var,
+    goals: Goals,
+}
+
+impl Future for TreeWait {
+    type Output = Option<Tree>;
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Tree>> {
+        let var = self.var;
+        self.goals.poll(cx, || {
+            if var.ready() {
+                Some(Some(var.tree()))
+            } else {
+                var.failed().then_some(None)
+            }
+        })
+    }
+}
+
+/// The nodes a wait waits for, goals while it's pending.
+struct Goals {
+    nodes: Box<[&'static dyn Node]>,
+    /// While `nodes` are goals (from the first poll until the answer):
+    /// how many steps had moved nothing when they became goals
+    /// ([`graph::still_steps`]).
+    asked: Option<u64>,
+}
+
+impl Goals {
+    fn new(nodes: Box<[&'static dyn Node]>) -> Goals {
+        Goals { nodes, asked: None }
+    }
+
     /// The first poll makes the nodes goals, and wakes the future: the
     /// kernel goes on to step. A later one answers once a step taken since
-    /// moved nothing and the code is known. The kernel polls its pending
-    /// goals at each round of its idle work, after the evaluator's step.
-    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<u32> {
+    /// moved nothing and `answer` (asked in a graph pass) has one; the
+    /// nodes are no goals then. The kernel polls its pending goals at
+    /// each round of its idle work, after the evaluator's step.
+    fn poll<T>(&mut self, cx: &mut Context<'_>, answer: impl FnOnce() -> Option<T>) -> Poll<T> {
         let Some(asked) = self.asked else {
-            for &c in self.codes.iter() {
-                graph::graph().goal(c);
+            for &n in self.nodes.iter() {
+                graph::graph().goal(n);
             }
             self.asked = Some(graph::still_steps());
             cx.waker().wake_by_ref();
@@ -122,28 +184,25 @@ impl Future for Wait {
         if graph::still_steps() == asked {
             return Poll::Pending;
         }
-        let codes = &self.codes;
-        let known = graph::in_pass(|| {
-            let status = first_of(codes.iter().map(|&c| status_of(c)))?;
-            if status == BEHIND_FAILURE {
-                // The goal ends here: why, while it reaches it.
-                let first = codes.iter().find(|&&c| status_of(c) != Some(0));
-                graph::behind(*first.expect("a code behind a failure"));
-            }
-            Some(status)
-        });
-        match known {
-            Some(code) => {
+        match graph::in_pass(answer) {
+            Some(answer) => {
                 self.drop_goals();
-                Poll::Ready(code)
+                Poll::Ready(answer)
             }
             None => Poll::Pending,
         }
     }
+
+    fn drop_goals(&mut self) {
+        for &n in self.nodes.iter() {
+            graph::graph().drop_goal(n);
+        }
+        self.asked = None;
+    }
 }
 
 /// A wait dropped while pending: what it waited for is no goal any more.
-impl Drop for Wait {
+impl Drop for Goals {
     fn drop(&mut self) {
         if self.asked.is_some() {
             self.drop_goals();
