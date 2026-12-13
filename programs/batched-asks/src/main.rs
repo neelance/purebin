@@ -73,21 +73,8 @@ impl Node for Ask {
     }
 }
 
-/// Exit status 0 once every ask is answered.
-struct All(Vec<&'static Ask>);
-
-impl Node for All {
-    fn ready(&self) -> bool {
-        self.0.iter().all(|a| a.ready())
-    }
-    fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
-        for a in &self.0 {
-            each(*a);
-        }
-    }
-}
-
-impl ExitCode for All {
+/// 0 once answered.
+impl ExitCode for Ask {
     fn status(&self) -> Option<u32> {
         self.ready().then_some(0)
     }
@@ -103,9 +90,8 @@ fn setup(_k: &mut Kernel) -> impl IntoFuture<Output = u32> {
             }))
         })
         .collect();
-    let all: &'static All = Box::leak(Box::new(All(asks)));
     // Made in setup: it makes the kernel's evaluator, as a tool would.
-    let all = purebin_run::wait(all);
+    let all = purebin_run::first_failure(&asks);
     async move {
         let status = all.await;
         println!(

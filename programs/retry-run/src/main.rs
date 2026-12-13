@@ -14,36 +14,14 @@
 #![no_std]
 #![no_main]
 
-use alloc::boxed::Box;
-
-use purebin_graph::{ExitCode, Node};
+use purebin_graph::ExitCode;
 use purebin_machine::{Kernel, clock, println};
 use purebin_posix::fs::Tree;
 use purebin_posix::{fd, mem, process};
+use purebin_run::Tool;
 use purebin_run::execution::State;
-use purebin_run::{Run, Tool};
 
 purebin_machine::entry!(setup);
-
-/// The first run's status once it was executed three times; the second
-/// is needed all along.
-struct Thrice(&'static Run, &'static Run);
-
-impl Node for Thrice {
-    fn ready(&self) -> bool {
-        self.0.executions() >= 3 && self.0.status().is_some() && self.1.status().is_some()
-    }
-    fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
-        each(self.0);
-        each(self.1);
-    }
-}
-
-impl ExitCode for Thrice {
-    fn status(&self) -> Option<u32> {
-        if self.ready() { self.0.status() } else { None }
-    }
-}
 
 fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let tool = Tool::new(k, "/bin/writer", |p, fds, files| {
@@ -83,10 +61,18 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     )
     .retry_backoff(50, 1_000);
     let refused = refused.run(&[]);
-    let thrice: &'static Thrice = Box::leak(Box::new(Thrice(run, refused)));
     let start = clock::uptime_ns();
     async move {
-        let status = purebin_run::wait(thrice).await;
+        // The writer's status once it was executed three times: until
+        // then each answer is an abort's, and the wait asks again (the
+        // writer executes again after its backoff). Both runs are needed
+        // all along, and both codes known.
+        let status = loop {
+            let status = purebin_run::first_failure(&[run, refused]).await;
+            if run.executions() >= 3 && refused.status().is_some() {
+                break status;
+            }
+        };
         // Two waits, 50 and 100 ms: at least 150 ms in all.
         let waited = (clock::uptime_ns() - start) / 1_000_000 >= 150;
         let aborted = matches!(run.last_execution().state, State::Aborted(_));
@@ -103,5 +89,3 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
         status
     }
 }
-
-extern crate alloc;

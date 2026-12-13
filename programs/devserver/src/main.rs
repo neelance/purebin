@@ -9,13 +9,12 @@
 
 extern crate alloc;
 
-use alloc::boxed::Box;
 use alloc::string::String;
 
 use purebin_fetch::download::Downloads;
 use purebin_graph::{ExitCode, Node};
 use purebin_machine::{Bytes, Kernel, print, println};
-use purebin_net::{Net, Serving, Sockets};
+use purebin_net::{Net, Sockets};
 use purebin_posix::fs::{Source, Tree, Var};
 use purebin_posix::{fd, fs, process};
 use purebin_run::execution::State;
@@ -124,17 +123,20 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     // core), and npm has its result for it. A standing or cached answer
     // doesn't wait for either (the server's answer may not change while npm
     // runs), but the test does, because what restarts is what it shows.
-    let observed: &'static Observed = Box::leak(Box::new(Observed {
-        run: get,
-        serving,
-        server: s.server,
-        npm: s.npm,
-    }));
     async move {
         let mut edits = edits.into_iter();
         let mut step = 0;
         loop {
-            purebin_run::wait(observed).await;
+            // The client's and npm's codes, again until the server serves
+            // and said so (the server is a goal for good: `k.serve`).
+            loop {
+                purebin_run::first_failure(&[get, s.npm]).await;
+                let terminal = s.server.last_execution().terminal;
+                let said = terminal.windows(LISTENING.len()).any(|w| w == LISTENING);
+                if serving.ready() && said && s.npm.status().is_some() {
+                    break;
+                }
+            }
             print!("{}", response(get));
             let npm = s.npm.last_execution();
             let npm_last = match npm.state {
@@ -175,42 +177,6 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
 fn response(run: &'static Run) -> String {
     let out = run.outcome().map(|(_, t)| t).unwrap_or_else(Tree::empty);
     String::from_utf8_lossy(&out.read("/response").unwrap_or(Bytes::EMPTY)).into_owned()
-}
-
-/// A client's answer for the version being observed: its run's status,
-/// once it has its result, the server serves and npm has its result.
-struct Observed {
-    run: &'static Run,
-    serving: &'static Serving,
-    server: &'static Run,
-    npm: &'static Run,
-}
-
-impl Node for Observed {
-    fn ready(&self) -> bool {
-        self.status().is_some()
-    }
-    fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
-        each(self.run);
-        each(self.serving);
-        each(self.npm);
-    }
-}
-
-impl ExitCode for Observed {
-    fn status(&self) -> Option<u32> {
-        let said = self
-            .server
-            .last_execution()
-            .terminal
-            .windows(LISTENING.len())
-            .any(|w| w == LISTENING);
-        if self.serving.ready() && said && self.npm.status().is_some() {
-            self.run.status()
-        } else {
-            None
-        }
-    }
 }
 
 /// What the server prints once it listens.

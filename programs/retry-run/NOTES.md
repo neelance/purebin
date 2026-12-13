@@ -12,12 +12,13 @@ after the first abort in a row, doubling; the default is 5 s up to a
 minute).
 
 The exit code is the run's status once it was executed three times
-(`Thrice`), so the kernel waits for two retries (50 ms, then 100 ms:
-the harness checks that 150 ms or more passed); each is aborted again.
+(setup's `async` block waits again until then), so the kernel waits
+for two retries (50 ms, then 100 ms: the harness checks that 150 ms or
+more passed); each is aborted again.
 
 A second tool runs the same writer with an `openat` the kernel doesn't
 serve (`Ctx::unsupported`). That abort isn't to be retried
 (`Abort::retry` false): retrying can't serve the call, so the run
-executes again only when what it read changes. `Thrice` needs it all
+executes again only when what it read changes. The wait needs it all
 along, so a retry would come within the writer's backoff; the harness
 checks that it executed once, aborted that way, with status 104.

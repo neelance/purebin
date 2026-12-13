@@ -17,34 +17,9 @@
 use purebin_machine::{Kernel, println};
 use purebin_posix::fs::Tree;
 use purebin_posix::{mem, process, signal, thread};
-use purebin_graph::{ExitCode, Node};
-use purebin_run::execution::State;
-use purebin_run::{Run, Tool, wait};
+use purebin_run::{Tool, wait};
 
 purebin_machine::entry!(setup);
-
-/// 104 once `run`'s execution was aborted, not to be retried: an aborted
-/// run has no status of its own.
-struct Aborted(&'static Run);
-
-impl Node for Aborted {
-    fn ready(&self) -> bool {
-        matches!(self.0.last_execution().state, State::Aborted(a) if !a.retry)
-    }
-    fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
-        each(self.0);
-    }
-}
-
-impl ExitCode for Aborted {
-    fn status(&self) -> Option<u32> {
-        self.ready().then_some(104)
-    }
-}
-
-fn aborted(run: &'static Run) -> &'static Aborted {
-    alloc::boxed::Box::leak(alloc::boxed::Box::new(Aborted(run)))
-}
 
 fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let crash = Tool::new(k, "/bin/crash", |p, _fds, _files| {
@@ -101,9 +76,9 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
             let status = wait(crash.run(&["fs"])).await;
             println!("arch_prctl to a bad FS base: exit {status}");
         }
-        let status = wait(aborted(script.run(&[]))).await;
+        let status = wait(script.run(&[])).await;
         println!("a script as the binary: exit {status}");
-        let status = wait(aborted(truncated.run(&[]))).await;
+        let status = wait(truncated.run(&[])).await;
         println!("a truncated ELF: exit {status}");
         let status = wait(crash.run(&[])).await;
         println!("after it: exit {status}");
