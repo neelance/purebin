@@ -7,7 +7,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64};
 
 use crate::domain::{self, Domain};
 use crate::kernel::{Table, alloc_frames, get};
-use crate::process::{Guarded, Process, ProcessState, StateRef, Strings};
+use crate::process::{Guarded, Process, ProcessState, StateRef, Strings, strings};
 use crate::subsystem::{Subsystem, hooks};
 use crate::syscall::Registered;
 use crate::{Bytes, cores, nr};
@@ -238,7 +238,7 @@ impl Program {
         set_up_image: impl FnOnce(&'static Process),
         start: impl FnOnce(&'static Process),
     ) -> &'static Process {
-        let p = self.new_process(argv, domain::new(), None).0;
+        let p = self.new_process(strings(argv), domain::new(), None).0;
         p.take_image(self, set_up_image);
         // Where its setup put it, also with an image set up before.
         // SAFETY: its image, which only it has.
@@ -251,18 +251,16 @@ impl Program {
     /// A process of this program in `domain`, made at run time, fresh or a
     /// released one reused, not started: the process, its index and pid.
     /// The pid is `pid` if given (a clone's, which keeps it), else the
-    /// domain's next id. `argv` is copied.
+    /// domain's next id.
     pub(crate) fn new_process(
         &'static self,
-        argv: &[&str],
+        argv: Strings,
         domain: Domain,
         pid: Option<u64>,
     ) -> (&'static Process, usize, u64) {
         let (p, index, pid) = self.made(domain, pid);
         let mut s = p.state();
-        let (strings, list) = Strings::of(argv);
-        s.argv = list;
-        s.owned.argv = strings;
+        s.argv = argv;
         s.spawned = true;
         drop(s);
         (p, index, pid)

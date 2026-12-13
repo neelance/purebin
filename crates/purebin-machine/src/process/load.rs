@@ -315,13 +315,18 @@ fn load(file: &Bytes, bias: usize, what: &str) -> Result<Loaded, Bad> {
 /// loader that can't be loaded is the run's fault: `Err` says why.
 pub(crate) fn load_program(p: &'static Process, file: &Bytes) -> Result<TrapFrame, Bad> {
     let elf = file.as_slice();
-    let (argv, own_envp) = {
+    let (own_argv, own_envp) = {
         let s = p.state();
-        (s.argv, s.envp)
+        (s.argv.clone(), s.envp.clone())
     };
-    let (envp, stack_size, vdso) = {
+    let (program_envp, stack_size, vdso) = {
         let t = p.program().state();
-        (own_envp.unwrap_or(t.envp), t.stack_size, t.vdso)
+        (t.envp, t.stack_size, t.vdso)
+    };
+    let argv: Vec<&str> = own_argv.iter().map(|a| &**a).collect();
+    let envp: Vec<&str> = match &own_envp {
+        Some(e) => e.iter().map(|a| &**a).collect(),
+        None => program_envp.to_vec(),
     };
     if elf.len() < 64 || &elf[0..4] != b"\x7fELF" {
         return Err(bad("program", "not an ELF file"));
@@ -336,7 +341,10 @@ pub(crate) fn load_program(p: &'static Process, file: &Bytes) -> Result<TrapFram
     let image_end = program.end;
     // With several programs, reports name each one's own code too.
     if process::several_processes() {
-        add_module(p.binary_name().as_bytes(), bias, program.start, image_end);
+        // argv[0] without its directory: the binary's file name.
+        let a0 = argv.first().copied().unwrap_or("?");
+        let name = a0.rsplit('/').next().unwrap_or(a0);
+        add_module(name.as_bytes(), bias, program.start, image_end);
     }
 
     // The dynamic loader, if any: the program starts in it, and it finds the

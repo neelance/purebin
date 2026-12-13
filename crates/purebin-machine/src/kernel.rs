@@ -8,7 +8,7 @@ use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize};
 use core::{ptr, slice};
 
 use crate::exit_code::{Goal, goal};
-use crate::process::{Abort, Life, Process};
+use crate::process::{self, Abort, Life, Process};
 use crate::program::{Binary, Image, Program, ProgramState};
 use crate::subsystem::Subsystem;
 use crate::{cores, domain, mmu};
@@ -232,7 +232,7 @@ impl Kernel {
         // (setup's) are its program's.
         let p = program.made(domain::new(), None).0;
         let mut s = p.state();
-        s.argv = argv;
+        s.argv = process::strings(argv);
         s.life = Life::Waiting; // until it's polled
         s.image = Image::alloc(false);
         drop(s);

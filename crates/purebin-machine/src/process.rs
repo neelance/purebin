@@ -4,6 +4,7 @@
 //! here.
 
 use alloc::boxed::Box;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 use core::marker::PhantomData;
@@ -218,51 +219,19 @@ impl<T: ?Sized> Drop for StateRef<'_, T> {
 }
 
 
-/// Strings a process owns, copied for it at run time: a spawn's or an
-/// `execve`'s arguments and environment, a working directory. They're
-/// freed when it's released or they're replaced. A harness's `&'static`
-/// strings aren't copied.
-#[derive(Default)]
-pub(crate) struct Owned {
-    pub(crate) argv: Strings,
-    pub(crate) envp: Strings,
-    pub(crate) cwd: Box<[u8]>,
-}
+/// A list of strings a process keeps (its arguments, its environment).
+/// Never changed, only replaced, so a child or a clone shares its
+/// parent's.
+pub(crate) type Strings = Arc<[Box<str>]>;
 
-/// A list of strings and the slice of them handed out. It's only kept,
-/// never read: it owns the bytes the handed-out slice points into.
-#[derive(Default)]
-#[allow(dead_code)]
-pub(crate) struct Strings {
-    strings: Vec<Box<str>>,
-    list: Box<[&'static str]>,
-}
-
-impl Strings {
-    /// A copy of `items`, and the list as the process's state keeps it.
-    pub(crate) fn of(items: &[&str]) -> (Strings, &'static [&'static str]) {
-        let strings: Vec<Box<str>> = items.iter().map(|s| (*s).into()).collect();
-        // SAFETY: each string's bytes are on the heap and don't move when
-        // the `Vec` does; they live as long as this `Strings`, which the
-        // process's state keeps while it hands the list out (until it's
-        // released, or the list replaced).
-        let list: Box<[&'static str]> = strings
-            .iter()
-            .map(|s| unsafe { &*(&**s as *const str) })
-            .collect();
-        // SAFETY: the boxed slice is on the heap and doesn't move with
-        // `list`; it lives as long as this `Strings`, kept as the strings
-        // are.
-        let out = unsafe { &*(&*list as *const [&'static str]) };
-        (Strings { strings, list }, out)
-    }
+/// A copy of `items`.
+pub(crate) fn strings(items: &[&str]) -> Strings {
+    items.iter().map(|s| Box::from(*s)).collect()
 }
 
 pub(crate) struct ProcessState {
-    /// The harness's, or its own copy ([`Owned`]).
-    pub(crate) argv: &'static [&'static str],
-    /// Replaced by an empty one when released ([`Process::release`]).
-    pub(crate) owned: Owned,
+    /// Its arguments.
+    pub(crate) argv: Strings,
     /// Null while released. The process's own (`Send` below).
     pub(crate) image: *mut Image,
     /// Made at run time.
@@ -270,7 +239,7 @@ pub(crate) struct ProcessState {
     /// Not a process any more until reused.
     pub(crate) released: bool,
     /// Its environment if not its program's (given to `execve`).
-    pub(crate) envp: Option<&'static [&'static str]>,
+    pub(crate) envp: Option<Strings>,
     /// Runs in its parent's address space ([`Process::fork_vm`]) until it
     /// execs, so the space isn't its to free.
     pub(crate) shares_space: bool,
@@ -282,7 +251,7 @@ pub(crate) struct ProcessState {
     /// Its working directory (normalized, no leading `/`), as `chdir` left
     /// it. A child starts there ([`fork`](Process::fork)), and an `execve`
     /// keeps it. `Files` made in the process's setup start there.
-    pub(crate) cwd: &'static [u8],
+    pub(crate) cwd: Arc<[u8]>,
     /// The futures its threads wait for ([`Ctx::wait`](crate::Ctx::wait)),
     /// dropped when it ends.
     pub(crate) futures: Vec<Parked>,
@@ -309,8 +278,7 @@ impl ProcessState {
     /// `s` must be valid for writes of a `ProcessState`.
     pub(crate) unsafe fn init(s: *mut ProcessState) {
         let fresh = ProcessState {
-            argv: &[],
-            owned: Owned::default(),
+            argv: Strings::default(),
             image: ptr::null_mut(),
             spawned: false,
             released: false,
@@ -319,7 +287,7 @@ impl ProcessState {
             process: ProcessInfo::EMPTY,
             life: Life::Running, // a process made at run time runs at once
             modules: Modules::default(),
-            cwd: &[],
+            cwd: Arc::default(),
             futures: Vec::new(),
         };
         // SAFETY: `s` is valid for writes (the caller's promise).
@@ -500,7 +468,7 @@ impl Process {
             .processes
             .get(self.index())
             .expect("not one of this kernel's processes");
-        me.state().cwd = &[]; // a run starts at the root
+        me.state().cwd = Arc::default(); // a run starts at the root
         for sub in hooks(me) {
             sub.run_starting(me);
         }
@@ -590,10 +558,9 @@ impl Process {
                 "release: the process hasn't exited"
             );
             s.released = true;
-            s.argv = &[];
+            s.argv = Strings::default();
             s.envp = None;
-            s.cwd = &[];
-            s.owned = Owned::default();
+            s.cwd = Arc::default();
             s.modules = Modules::default();
             (!mem::take(&mut s.shares_space)).then_some(self.space())
         };
@@ -657,7 +624,7 @@ impl Process {
                 self.state().image = image;
                 set_up(set_up_image, self);
                 // SAFETY: its new image, which only it has.
-                unsafe { (*image).cwd = self.state().cwd.into() };
+                unsafe { (*image).cwd = Box::from(&*self.state().cwd) };
             }
         }
     }
@@ -739,15 +706,6 @@ impl Process {
         self.program().name()
     }
 
-    /// `argv[0]` without its directory: the binary's file name, for code
-    /// addresses in reports.
-    pub(crate) fn binary_name(&self) -> &'static str {
-        let a0 = self
-            .try_state()
-            .and_then(|s| s.argv.first().copied())
-            .unwrap_or("?");
-        a0.rsplit('/').next().unwrap_or(a0)
-    }
 }
 
 fn current_index() -> usize {
@@ -932,25 +890,19 @@ impl Process {
         start: impl FnOnce(&'static Process),
     ) -> &'static Process {
         let (space, domain) = (self.space(), self.domain());
+        // Shared with the parent: an exec or a chdir replaces its own.
         let (argv, info, envp, cwd) = {
             let s = self.state();
-            (s.argv, s.process, s.envp, s.cwd)
+            (s.argv.clone(), s.process, s.envp.clone(), s.cwd.clone())
         };
-        // Its own copies: the parent may exec or go while it runs.
         let (child, index, pid) = self.program().new_process(argv, domain, None);
         child.set_space(if copy { mmu::share_space(space) } else { space });
         {
             let mut s = child.state();
             s.process = info;
             s.shares_space = !copy;
-            if let Some(envp) = envp {
-                let (strings, list) = Strings::of(envp);
-                s.envp = Some(list);
-                s.owned.envp = strings;
-            }
-            s.owned.cwd = cwd.into();
-            // SAFETY: owned by the child's state, as `Strings::of`.
-            s.cwd = unsafe { &*(&*s.owned.cwd as *const [u8]) };
+            s.envp = envp;
+            s.cwd = cwd;
         }
         if copy {
             let modules = self.state().modules.clone();
@@ -1026,12 +978,8 @@ impl Process {
         let old_program = self.program();
         let old = {
             let mut s = self.state();
-            let (argv_strings, argv) = Strings::of(argv);
-            let (envp_strings, envp) = Strings::of(envp);
-            s.argv = argv;
-            s.envp = Some(envp);
-            s.owned.argv = argv_strings; // the old image's go
-            s.owned.envp = envp_strings;
+            s.argv = strings(argv);
+            s.envp = Some(strings(envp));
             if mem::take(&mut s.shares_space) {
                 self.set_space(usize::MAX); // the parent's: not freed
             }
@@ -1072,20 +1020,15 @@ impl Process {
 
     /// Its working directory, without the leading `/` (empty: the root).
     /// `files.chdir()` sets it. A run starts at the root, a child in its
-    /// parent's, and an `execve` keeps it. A copy: its own is freed when
-    /// it changes directory, execs or is released.
+    /// parent's, and an `execve` keeps it. A copy.
     pub fn cwd(&self) -> Vec<u8> {
-        self.state().cwd.into()
+        self.state().cwd.to_vec()
     }
 
     /// Sets its working directory ([`cwd`](Self::cwd)) to a copy of
     /// `cwd`.
     pub fn set_cwd(&self, cwd: &[u8]) {
-        let mut s = self.state();
-        s.owned.cwd = cwd.into();
-        // SAFETY: owned by its state until replaced or released (as
-        // `Strings::of`).
-        s.cwd = unsafe { &*(&*s.owned.cwd as *const [u8]) };
+        self.state().cwd = cwd.into();
     }
 }
 
@@ -1127,10 +1070,10 @@ impl Stopped {
     ) -> &'static Process {
         let from = self.process;
         let program = from.program();
-        // Its own copies, as a child's: `from` is stopped meanwhile.
+        // Shared, as a child's.
         let (argv, info, envp, cwd, modules) = {
             let f = from.state();
-            (f.argv, f.process, f.envp, Box::<[u8]>::from(f.cwd), f.modules.clone())
+            (f.argv.clone(), f.process, f.envp.clone(), f.cwd.clone(), f.modules.clone())
         };
         let domain = domain::clone(from.domain());
         let (p, index, _pid) = program.new_process(argv, domain, Some(from.pid()));
@@ -1138,14 +1081,8 @@ impl Stopped {
         {
             let mut s = p.state();
             s.process = info;
-            if let Some(envp) = envp {
-                let (strings, list) = Strings::of(envp);
-                s.envp = Some(list);
-                s.owned.envp = strings;
-            }
-            s.owned.cwd = cwd;
-            // SAFETY: owned by its state, as `Strings::of`.
-            s.cwd = unsafe { &*(&*s.owned.cwd as *const [u8]) };
+            s.envp = envp;
+            s.cwd = cwd;
             s.modules = modules;
         }
         p.take_image(program, set_up_image);
