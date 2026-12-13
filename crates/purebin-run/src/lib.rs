@@ -64,6 +64,7 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, OnceCell, RefCell};
+use core::task::Waker;
 use core::{fmt, mem, ptr, str};
 
 pub use engine::{Answer, Engine, RunKey, Set, use_engine};
@@ -72,7 +73,7 @@ use purebin_graph::{ExitCode, Node, Step};
 use purebin_machine::{clock, hash};
 use purebin_posix::fs;
 use purebin_posix::fs::{
-    Fetching, FileSystem, Held, Hold, Mounted, NotHere, Reads, Subtree, Tree, Var,
+    FileSystem, Held, Hold, Mounted, NotHere, Reads, Subtree, Tree, Var,
 };
 use tool::Worker;
 pub use tool::{Tool, mapping};
@@ -842,7 +843,8 @@ impl Run {
         };
         let view = input.var().tree().view();
         match FileSystem::lookup(&view, rel.as_bytes()) {
-            Ok(node) => !matches!(FileSystem::fetch(&view, node), Fetching::Coming(_)),
+            Ok(node) => FileSystem::fetch(&view, node)
+                .is_none_or(|f| f.get(Waker::noop()).is_ready()),
             Err(_) => true,
         }
     }

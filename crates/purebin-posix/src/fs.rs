@@ -71,7 +71,7 @@ pub use ram::Ram;
 pub use reads::{ReadSet, Reads};
 pub use source::Source;
 pub use tree::{
-    Fetch, Fetching, Item, Listed, Listing, Load, NotHere, Tree, TreeBuilder, TreeFs,
+    Fetch, Item, Listed, Listing, Load, NotHere, Tree, TreeBuilder, TreeFs,
 };
 pub use var::{
     AsOne, Held, Hold, LastReady, Overlaid, Subtree, Var, at, cache_as_one, last_ready, overlay,
@@ -197,11 +197,11 @@ pub trait FileSystem {
     fn read_only(&self) -> bool {
         false
     }
-    /// Asks for file `node`'s bytes if they aren't here yet, as in a tree
-    /// read from the action cache ([`Fetch`]). Opening the file, or
-    /// running it, waits for them.
-    fn fetch(&self, _node: usize) -> Fetching {
-        Fetching::Here
+    /// Where file `node`'s bytes come from if it's a fetched file, as in
+    /// a tree read from the action cache ([`Fetch`]): they may not be here
+    /// yet. Opening the file, or running it, waits for them.
+    fn fetch(&self, _node: usize) -> Option<Rc<dyn Fetch>> {
+        None
     }
     /// The SHA-256 of file `node`'s bytes, if it's known without them
     /// (read tracking records it).
@@ -940,7 +940,7 @@ impl Files {
     /// handler: while they're coming, the caller waits for them
     /// ([`Ctx::run_again_after`]) and the syscall starts over when they
     /// came (the error is never seen); if they can't be had,
-    /// [`lost`](Self::lost). `p` is the resolved path.
+    /// [`lost`](Self::lost). Bytes already here cost one poll. `p` is the resolved path.
     pub(super) fn wait_for(
         &self,
         ctx: &mut Ctx<'_>,
@@ -948,13 +948,14 @@ impl Files {
         node: usize,
         p: &[u8],
     ) -> Result<(), Errno> {
-        match fs.fetch(node) {
-            Fetching::Here => Ok(()),
-            Fetching::Coming(f) => {
-                let came = core::future::poll_fn(move |cx| f.get(cx.waker()).map(drop));
-                Err(ctx.run_again_after(came, true))
-            }
-            Fetching::Lost => Err(self.lost(ctx, p)),
+        let Some(f) = fs.fetch(node) else {
+            return Ok(());
+        };
+        let came = core::future::poll_fn(move |cx| f.get(cx.waker()).map(|b| b.is_some()));
+        if ctx.run_again_after(came, true)? {
+            Ok(())
+        } else {
+            Err(self.lost(ctx, p))
         }
     }
 

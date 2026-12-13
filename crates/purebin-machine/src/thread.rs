@@ -54,8 +54,8 @@
 //! under, with a fresh [`Ctx`](crate::Ctx) on each poll. Its output is the
 //! syscall's result. The future is kept until it finishes, so it keeps its
 //! progress, may commit as it goes, and may be an `async` block. A handler
-//! that only needs something to be there (a file's bytes) waits for it and
-//! then runs again from the start
+//! that only needs something to be there (a file's bytes) goes on if it
+//! is, else waits for it and then runs again from the start
 //! ([`Ctx::run_again_after`](crate::Ctx::run_again_after)).
 //!
 //! - Such a wait is uninterruptible, as Linux's disk reads are: a signal

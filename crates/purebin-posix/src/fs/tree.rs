@@ -45,7 +45,8 @@
 //! A file may be here only by its hash and size, its bytes fetched when a
 //! program opens it ([`Fetch`]), e.g. in a tree read from the action
 //! cache. Its hash is the same as if its bytes were here, and opening it
-//! waits for them ([`FileSystem::fetch`]).
+//! waits for them ([`FileSystem::fetch`]). The source keeps the bytes
+//! once they came; the tree asks it.
 //!
 //! File contents are [`Bytes`]: embedded, or frames shared with whoever
 //! else holds them (the layer a run wrote them in, a program mapping
@@ -191,12 +192,16 @@ struct Dir {
 }
 
 struct File {
-    bytes: OnceCell<Bytes>,
+    contents: Contents,
     size: usize,
-    /// Only a fetched file has it: where its bytes come from, and their
-    /// SHA-256.
-    fetch: Option<(Rc<dyn Fetch>, [u8; 32])>,
     hash: OnceCell<[u8; 32]>,
+}
+
+enum Contents {
+    Here(Bytes),
+    /// A fetched file: where its bytes come from, which keeps them once
+    /// they came, and their SHA-256.
+    Fetched(Rc<dyn Fetch>, [u8; 32]),
 }
 
 /// Where a file's bytes come from when a tree has it only by hash and
@@ -205,18 +210,9 @@ struct File {
 pub trait Fetch {
     /// The bytes, once here (`None`: they can't be had); else asks for
     /// them, and `waker` is woken when they come. Once ready, it stays so:
-    /// asked again, it answers the same.
+    /// asked again, it answers the same. The tree doesn't keep them: this
+    /// does.
     fn get(&self, waker: &Waker) -> Poll<Option<Bytes>>;
-}
-
-/// Where file `node`'s bytes are ([`FileSystem::fetch`]).
-pub enum Fetching {
-    /// Here (also for anything that isn't a fetched file).
-    Here,
-    /// Asked for: they come from this.
-    Coming(Rc<dyn Fetch>),
-    /// They can't be had.
-    Lost,
 }
 
 /// Where a directory's entries come from when a tree has it only by its
@@ -268,9 +264,8 @@ impl Unlisted {
             for (name, l) in self.listing.list(&self.path, hash) {
                 let e = match l {
                     Listed::File { size, sha, fetch } => Entry::File(Rc::new(File {
-                        bytes: OnceCell::new(),
+                        contents: Contents::Fetched(fetch, sha),
                         size,
-                        fetch: Some((fetch, sha)),
                         hash: OnceCell::new(),
                     })),
                     Listed::Dir(h) => {
@@ -296,41 +291,29 @@ impl File {
     fn of(bytes: Bytes) -> File {
         File {
             size: bytes.len(),
-            bytes: OnceCell::from(bytes),
-            fetch: None,
+            contents: Contents::Here(bytes),
             hash: OnceCell::new(),
         }
     }
 
-    /// Asks for a fetched file's bytes unless they're here.
-    fn fetch(&self) -> Fetching {
-        match &self.fetch {
-            Some((f, _)) if self.bytes.get().is_none() => match f.get(Waker::noop()) {
-                Poll::Ready(Some(b)) => {
-                    let _ = self.bytes.set(b);
-                    Fetching::Here
-                }
-                Poll::Ready(None) => Fetching::Lost,
-                Poll::Pending => Fetching::Coming(f.clone()),
-            },
-            _ => Fetching::Here,
-        }
-    }
-
-    /// Its contents, if here: there's no other way to its bytes, so no
-    /// caller can take bytes that aren't here yet for an empty file.
+    /// Its contents, if here (a fetched file's are asked for if not):
+    /// there's no other way to its bytes, so no caller can take bytes that
+    /// aren't here yet for an empty file.
     fn here(&self) -> Option<Bytes> {
-        match self.fetch() {
-            Fetching::Here => self.bytes.get().cloned(),
-            _ => None,
+        match &self.contents {
+            Contents::Here(b) => Some(b.clone()),
+            Contents::Fetched(f, _) => match f.get(Waker::noop()) {
+                Poll::Ready(b) => b,
+                Poll::Pending => None,
+            },
         }
     }
 
     /// Its bytes' SHA-256, known without them for a fetched file.
     fn sha(&self) -> [u8; 32] {
-        match &self.fetch {
-            Some((_, sha)) => *sha,
-            None => sha256(self.bytes.get().expect("a file not fetched has its bytes")),
+        match &self.contents {
+            Contents::Fetched(_, sha) => *sha,
+            Contents::Here(b) => sha256(b),
         }
     }
 }
@@ -385,7 +368,9 @@ impl Entry {
     fn known_hash(&self) -> Option<[u8; 32]> {
         match self {
             Entry::Dir(d) => d.hash.get().copied(),
-            Entry::File(f) if f.hash.get().is_none() && f.fetch.is_none() => None,
+            Entry::File(f) if f.hash.get().is_none() && matches!(f.contents, Contents::Here(_)) => {
+                None
+            }
             _ => Some(self.hash()),
         }
     }
@@ -1496,9 +1481,8 @@ impl TreeBuilder {
     /// same as with the bytes here.
     pub fn file_fetched(&mut self, path: &str, size: usize, sha: [u8; 32], fetch: Rc<dyn Fetch>) {
         let f = File {
-            bytes: OnceCell::new(),
+            contents: Contents::Fetched(fetch, sha),
             size,
-            fetch: Some((fetch, sha)),
             hash: OnceCell::new(),
         };
         self.put(path, Some(Build::Done(Entry::File(Rc::new(f)))));
@@ -1654,15 +1638,21 @@ impl FileSystem for TreeFs {
             _ => None,
         }
     }
-    fn fetch(&self, node: usize) -> Fetching {
+    fn fetch(&self, node: usize) -> Option<Rc<dyn Fetch>> {
         match self.0.entry(node) {
-            Entry::File(f) => f.fetch(),
-            _ => Fetching::Here,
+            Entry::File(f) => match &f.contents {
+                Contents::Fetched(from, _) => Some(from.clone()),
+                Contents::Here(_) => None,
+            },
+            _ => None,
         }
     }
     fn content_hash(&self, node: usize) -> Option<[u8; 32]> {
         match self.0.entry(node) {
-            Entry::File(f) => f.fetch.as_ref().map(|(_, sha)| *sha),
+            Entry::File(f) => match f.contents {
+                Contents::Fetched(_, sha) => Some(sha),
+                Contents::Here(_) => None,
+            },
             _ => None,
         }
     }

@@ -1,8 +1,10 @@
 //! Syscall dispatch, the handler API, stop reports and tracing.
 
 use alloc::boxed::Box;
+use alloc::rc::Rc;
 use alloc::vec;
 use alloc::vec::Vec;
+use core::cell::Cell;
 use core::fmt::{self, Write};
 use core::future::Future;
 use core::pin::Pin;
@@ -341,41 +343,45 @@ impl Ctx<'_> {
         host: bool,
     ) -> SysResult {
         kernel_lock()?;
-        self.poll(Box::pin(future), host, false)
+        match self.poll(Box::pin(future), host, false) {
+            Poll::Ready(result) => result,
+            Poll::Pending => Ok(0), // not seen: the thread runs the syscall again when woken
+        }
     }
 
-    /// Waits for `future` as [`wait`](Self::wait) does, then runs the
+    /// `future`'s output if it is ready at once, and the handler goes on.
+    /// Else it waits for it as [`wait`](Self::wait) does, then runs the
     /// syscall again from the start: for a handler that only needs
     /// something to be there (a file's bytes) and computes its result from
-    /// scratch, which is cheap and commits nothing twice. Return what this
-    /// gives; the program doesn't see it. Such a future holds no progress,
+    /// scratch, which is cheap and commits nothing twice. Return the
+    /// error; the program doesn't see it. Such a future holds no progress,
     /// so a snapshot doesn't wait for it: it drops it, and the copy runs
     /// the syscall again.
     ///
     /// ```ignore
-    /// return Err(ctx.run_again_after(file.fetched(), true));
+    /// let bytes = ctx.run_again_after(file.fetched(), true)?;
     /// ```
-    pub fn run_again_after(
+    pub fn run_again_after<T: 'static>(
         &mut self,
-        future: impl Future<Output = ()> + 'static,
+        future: impl Future<Output = T> + 'static,
         host: bool,
-    ) -> Errno {
+    ) -> Result<T, Errno> {
+        kernel_lock()?;
+        let out = Rc::new(Cell::new(None));
+        let put = out.clone();
         let again = async move {
-            future.await;
+            put.set(Some(future.await));
             Err(Errno::NOT_SEEN)
         };
-        if let Err(e) = kernel_lock() {
-            return e;
-        }
         match self.poll(Box::pin(again), host, true) {
-            Err(e) => e,
-            Ok(_) => Errno::NOT_SEEN, // parked
+            Poll::Ready(_) => Ok(out.take().expect("set when ready")),
+            Poll::Pending => Err(Errno::NOT_SEEN),
         }
     }
 
     /// Polls a future the calling thread waits for ([`wait`](Self::wait)):
     /// its output, or it is parked (the thread blocks).
-    fn poll(&mut self, mut future: SysFuture, host: bool, run_again: bool) -> SysResult {
+    fn poll(&mut self, mut future: SysFuture, host: bool, run_again: bool) -> Poll<SysResult> {
         let waker = thread::polling();
         let me = cores::mine();
         me.ctx.store(ptr::from_mut(self) as usize, Relaxed);
@@ -384,10 +390,7 @@ impl Ctx<'_> {
         match polled {
             Poll::Ready(result) => {
                 thread::future_done();
-                if run_again {
-                    thread::run_again(self.nr, self.frame.syscall_clobbered());
-                }
-                result
+                Poll::Ready(result)
             }
             Poll::Pending => {
                 let tid = thread::current_tid();
@@ -396,7 +399,7 @@ impl Ctx<'_> {
                     .futures
                     .push(Parked { tid, host, run_again, future });
                 thread::park(host, run_again, self.nr, self.frame.syscall_clobbered());
-                Ok(0) // not seen: the thread runs the syscall again when woken
+                Poll::Pending
             }
         }
     }
@@ -524,7 +527,17 @@ pub(crate) fn dispatch(frame: &mut TrapFrame) {
     let run =
         |h: &Registered, frame: &mut TrapFrame| (h.call)(&h.data, &mut Ctx { frame, nr, args }, args);
     let result = match (parked, handler) {
-        (Some(f), _) => Ctx { frame, nr, args }.poll(f.future, f.host, f.run_again),
+        (Some(f), _) => {
+            let mut ctx = Ctx { frame, nr, args };
+            match ctx.poll(f.future, f.host, f.run_again) {
+                Poll::Ready(_) if f.run_again => {
+                    thread::run_again(nr, ctx.frame.syscall_clobbered());
+                    Err(Errno::NOT_SEEN)
+                }
+                Poll::Ready(result) => result,
+                Poll::Pending => Ok(0), // not seen: polled again when woken
+            }
+        }
         (None, Some(h)) => {
             let wants = &cores::mine().wants_kernel_lock;
             wants.store(false, Relaxed);
