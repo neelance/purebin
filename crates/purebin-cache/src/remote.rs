@@ -420,8 +420,9 @@ impl Remote {
             .expect("cache: no remote cache port from xtask");
         let address: &'static HostOutbound = Box::leak(Box::new(HostOutbound::new(HOST, port)));
         let to: &'static str = Box::leak(alloc::format!("{HOST}:{port}").into_boxed_str());
+        let kernel: &'static str = Box::leak(alloc::format!("127.0.0.1:{PORT}").into_boxed_str());
         let argv: &'static [&'static str] =
-            Box::leak(Box::new(["cache-proxy", "127.0.0.1:9092", to, "3", "4"]));
+            Box::leak(Box::new(["cache-proxy", kernel, to, "3", "4"]));
         let p = k.process(
             purebin_machine::include_aligned!("../bin/cache-proxy"),
             argv,
