@@ -128,8 +128,9 @@ Output that differs by architecture goes in `expected.<arch>.txt`
 (`expected_exit.<arch>`), which overrides `expected.txt` there.
 
 `expected_files/` holds files the program must write (exported with
-`files.export`), `expected_absent` symbol prefixes the kernel must not
-contain (a kernel doesn't carry subsystems it doesn't create:
+`files.export`), `expected_log` lines the kernel's log must have (what
+only the log says: why it stopped), `expected_absent` symbol prefixes
+the kernel must not contain (a kernel doesn't carry subsystems it doesn't create:
 `programs/hello-asm`); xtask's module docs describe each. Write every
 shortcut down in `programs/<name>/NOTES.md`, so a later change to the
 binary doesn't silently break an assumption.

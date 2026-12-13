@@ -21,15 +21,19 @@
 //! goals are, so that answer is always about the goals there are.
 
 use alloc::boxed::Box;
-use core::cell::Cell;
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::cell::{Cell, RefCell};
 use core::fmt;
 
 use purebin_graph::{Evaluator, ExitCode, FirstFailure, Node, Step};
 use purebin_machine::{KernelLocked, Subsystem, clock, cores, subsystem};
 
 /// The kernel's evaluator: the goals, and the scheduler's state between
-/// steps; and how many steps moved nothing, which a wait counts.
-struct Graph(Evaluator, Cell<u64>);
+/// steps; how many steps moved nothing, which a wait counts; and what
+/// failed behind the last wait that answered
+/// [`BEHIND_FAILURE`](purebin_graph::BEHIND_FAILURE) ([`behind`]).
+struct Graph(Evaluator, Cell<u64>, RefCell<Vec<String>>);
 
 /// One step of the scheduler over what the goals need: the first needed
 /// node that isn't ready while its inputs are and makes progress (a run
@@ -73,9 +77,13 @@ impl Subsystem for Graph {
         self.0.waits_outside()
     }
     /// Why each node the goals need failed, where a failure starts
-    /// ([`Node::why_failed`]).
+    /// ([`Node::why_failed`]), and what failed behind the last wait that
+    /// answered with a failure ([`behind`]).
     fn failed(&self, report: &mut dyn FnMut(fmt::Arguments<'_>)) {
         self.0.failures(report);
+        for why in self.2.borrow().iter() {
+            report(format_args!("{why}"));
+        }
     }
 }
 
@@ -111,10 +119,28 @@ pub(crate) fn graph() -> &'static Evaluator {
         subsystem::setting_up().is_none(),
         "the graph's first node is made in setup, not in a process's"
     );
-    let g: &'static Graph = Box::leak(Box::new(Graph(Evaluator::new(), Cell::new(0))));
+    let g: &'static Graph = Box::leak(Box::new(Graph(
+        Evaluator::new(),
+        Cell::new(0),
+        RefCell::default(),
+    )));
     purebin_machine::register_subsystem(g);
     GRAPH.set(Some(g));
     &g.0
+}
+
+/// `code`, a wait's node, is known as behind a failure: keeps why, for
+/// the kernel's report if it exits with that code. The wait's answer
+/// ends its goal, so the goals no longer reach what failed by then.
+pub(crate) fn behind(code: &'static dyn Node) {
+    let Some(g) = GRAPH.get() else {
+        return;
+    };
+    let mut list = purebin_graph::List::new();
+    purebin_graph::walk(&[code], &mut list);
+    let mut why = Vec::new();
+    purebin_graph::failures(&list, &mut |line| why.push(alloc::format!("{line}")));
+    *g.2.borrow_mut() = why;
 }
 
 /// How many steps moved nothing so far: a [`wait`](crate::wait) answers

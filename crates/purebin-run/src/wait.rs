@@ -27,7 +27,7 @@ use core::future::Future;
 use core::pin::Pin;
 use core::task::{Context, Poll};
 
-use purebin_graph::{ExitCode, status_of};
+use purebin_graph::{BEHIND_FAILURE, ExitCode, status_of};
 
 use crate::graph;
 
@@ -67,7 +67,15 @@ impl Future for Wait {
         if graph::still_steps() == asked {
             return Poll::Pending;
         }
-        match graph::in_pass(|| status_of(self.code)) {
+        let code = self.code;
+        let known = graph::in_pass(|| {
+            let status = status_of(code);
+            if status == Some(BEHIND_FAILURE) {
+                graph::behind(code); // the goal ends here: why, while it reaches it
+            }
+            status
+        });
+        match known {
             Some(code) => {
                 graph::graph().drop_goal(self.code);
                 self.asked = None;

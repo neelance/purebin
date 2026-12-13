@@ -1,0 +1,2 @@
+STOPPED behind a failure; what failed:
+  `fail` (fail) failed (exit 2)

@@ -51,7 +51,10 @@
 //! `trace` and `test` save exported files under
 //! `target/purebin-files/<name>/`. It also checks every kernel's code for
 //! FP/SIMD instructions ([`check_no_fp`]) and for symbols listed in
-//! `expected_absent` ([`check_absent`]).
+//! `expected_absent` ([`check_absent`]). `expected_log` lists lines the
+//! kernel's log (stderr) must have, each within a line of it
+//! ([`check_log`]): for what only the log says, such as why a kernel
+//! stopped behind a failure.
 //!
 //! The kernel's two UARTs are QEMU's stdout (the programs' output) and
 //! stderr (the kernel's log, the programs' stderr, announced files and the
@@ -1601,6 +1604,7 @@ fn test_one(name: &str, kernel: &Path, opts: &Options) -> Result<(), String> {
     problems.extend(boot.export_error);
     problems.extend(check_exports(name, &exports));
     problems.extend(check_absent(&dir, &kernel)?);
+    problems.extend(check_log(&dir, &stderr));
     problems.extend(check_no_fp(&kernel)?);
     if problems.is_empty() {
         return Ok(());
@@ -1739,6 +1743,19 @@ fn fp_uses_x86_64(kernel: &Records) -> Result<BTreeMap<String, usize>, String> {
         }
     }
     Ok(found)
+}
+
+/// Checks `programs/<name>/expected_log`, if there is one: each of its
+/// lines must be within a line of `log`, the kernel's stderr.
+fn check_log(dir: &Path, log: &str) -> Vec<String> {
+    let Ok(expected) = fs::read_to_string(dir.join("expected_log")) else {
+        return Vec::new();
+    };
+    expected
+        .lines()
+        .filter(|want| !want.is_empty() && !log.lines().any(|line| line.contains(want)))
+        .map(|want| format!("the kernel's log has no line with `{want}` (expected_log)"))
+        .collect()
 }
 
 /// Checks `programs/<name>/expected_absent`: one symbol path per line, e.g.

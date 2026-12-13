@@ -15,4 +15,8 @@ exiting.
 A harness that wants the failure's own status as its exit code says so:
 `first_failure(&[made, p])`.
 
+`expected_log` pins the stop's report: it names `fail`, what failed. The
+wait that answered 105 ended its goal, so the report uses what the wait
+kept when it answered (`graph::behind`), not the goals left at exit.
+
 The binaries are built by xtask from `user/*.rs` (rustc).
