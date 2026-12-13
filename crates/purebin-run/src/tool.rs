@@ -589,9 +589,10 @@ impl Tool {
     /// kernel of another one has other binaries and other syscall
     /// numbers; unless a [`mounts_identity`](Self::mounts_identity)
     /// promises the same output on all.) Change it when those change in a
-    /// way that matters. Mounts are in the read sets. The key holds every label on the chain; a
-    /// [`setup`](Self::setup) after the last one leaves its lines
-    /// uncovered, and its runs are keyed by the kernel image.
+    /// way that matters. Mounts are in the read sets. The key holds every
+    /// label on the chain; a [`setup`](Self::setup) after the last one
+    /// leaves its lines uncovered, and its runs are keyed by the kernel
+    /// image.
     #[must_use]
     pub fn identity(&'static self, label: &'static str) -> &'static Tool {
         self.child(alloc::format!("identity {label}"), 0, |me| {

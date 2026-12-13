@@ -2,8 +2,8 @@
 //! over many files is (a template per page). `files/item.js` renders one
 //! generated item to HTML; each of the [`ITEMS`] runs continues a snapshot
 //! taken after Node's start and the script's setup (`Tool::start`), at
-//! most [`AT_ONCE`] at once. A warm-up run first fetches Node and takes
-//! the snapshot; then the map's runs are timed. The runs aren't answered
+//! most [`AT_ONCE`] at once. A warm-up run first fetches Node and has
+//! the startup made; then the map's runs are timed. The runs aren't answered
 //! from the action cache, so every boot executes them. The output is
 //! timings, so it isn't a test. See NOTES.md.
 
