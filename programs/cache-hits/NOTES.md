@@ -21,8 +21,8 @@ tool's runs (part 3).
 ## 2. Runs that differ only in their arguments
 
 Two runs, `a` and `b`, of the tool `echo` (`user/echo.rs`: its argument
-into `/said.txt`), with argv `one` and `two` and no inputs (a root,
-`Tool::root`). They read nothing that tells them apart: only the
+into `/said.txt`), with argv `one` and `two` and no mounts but its
+binary's (an empty root). They read nothing that tells them apart: only the
 arguments do, so a run's key holds argv (and the environment): `b` is
 executed instead of taking `a`'s record. Kernel arguments that reach a
 run's argv (not part of the kernel image) are covered the same way.
@@ -31,8 +31,9 @@ run's argv (not part of the kernel image) are covered the same way.
 
 A tool keyed by a label (`Tool::identity`) has records that stand for
 any kernel: what the kernel image held for it must be in them. That's
-its root (`Tool::root`) and its own files (`Tool::files`: its binary, at
-`/bin/conf`), the harness's, recorded as inputs after the others. Four tools
+its root (a tree mounted at `/`) and its binary (mounted read-only at
+`/bin`, `Tool::mount_read_only`), the harness's, recorded as inputs like
+any mount. Four tools
 of one label stand for four kernels: `a` executes, `b` (the
 same) waits for it and hits, `c` (another `/etc/conf.txt` in its root)
 and `d` (another binary, `user/conf2.rs`, which writes "v2 " first) miss.

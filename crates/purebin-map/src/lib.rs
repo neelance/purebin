@@ -6,37 +6,40 @@
 //!
 //! ```ignore
 //! cache.use_for_runs();                      // runs answered from the action cache (else always executed)
-//! let generate = purebin_run::Tool::new(k, "/bin/gen", &["/"], |p, fds, files| {
+//! let generate = purebin_run::Tool::new(k, "/bin/gen", |p, fds, files| {
 //!     purebin_machine::syscalls!(p, { OPENAT => files.openat(), READ => fds.read(), /* ... */ });
-//! }).files("/bin", purebin_posix::fs::Tree::empty().file("/gen", GEN));
+//! })
+//! .mount_read_only("/bin", purebin_posix::fs::Tree::empty().file("/gen", GEN))
+//! .mount("/", input);
 //! let step = Map::new("codegen", input, move |tree| {
 //!     tree.files().into_iter().filter_map(|p| String::from_utf8(p).ok()) // an argument is text
 //!         .filter(|p| p.ends_with(".def"))
-//!         .map(|path| generate.run(&[&path], &[input.into()]).into()) // each run's output, a layer
+//!         .map(|path| generate.run(&[&path]).into()) // each run's output, a layer
 //!         .collect()
 //! });
-//! let site = serve.run(&[], &[step.reader().into()]); // the layers overlaid, read-only; executes once published
+//! let site = serve.mount("/", step.reader()).run(&[]); // the layers overlaid; runs once published
 //! ```
 //!
 //! A chain per item: a second tool whose input is the first one's output.
 //!
 //! ```ignore
-//! let size = Tool::new(k, "/bin/size", &["/"], |p, fds, files| { /* ... */ }).files("/bin", purebin_posix::fs::Tree::empty().file("/size", SIZE));
-//! let a = generate.run(&[path], &[input.into()]);
-//! let b = size.run(&[&h], &[a.output().into()]);
+//! let size = Tool::new(k, "/bin/size", |p, fds, files| { /* ... */ })
+//!     .mount_read_only("/bin", purebin_posix::fs::Tree::empty().file("/size", SIZE));
+//! let a = generate.run(&[path]);
+//! let b = size.mount("/", a.output()).run(&[&h]);
 //! b.into()                                   // the layer: only b's output goes into the result; a runs as b's input
 //! ```
 //!
 //! **The inputs** are variables ([`Var`]: a `Source`, another
 //! map's reader). The map's own input is what its mapping looks at. It
 //! isn't in the result; a step after the map mounts both. Each run mounts
-//! its own inputs at its tool's mount points ([`Tool::new`]). A change is
+//! its own inputs, mounted on its tool ([`Tool::mount`]). A change is
 //! a different tree, by content hash.
 //!
 //! **The mapping**, a function in the harness, looks at the map's input
 //! tree and returns the layers ([`In`]: variables, each overlaid on the
 //! ones before), usually runs' outputs, each run made by its tool with
-//! arguments and inputs (`tool.run`); a layer may also be a part of a
+//! its inputs mounted and arguments (`tool.mount(..).run(..)`); a layer may also be a part of a
 //! run's output (`run.output().at(..)`) or another map's reader. A run
 //! made but neither a layer nor read by one isn't needed, so it doesn't
 //! run. What a run reads

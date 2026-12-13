@@ -254,7 +254,6 @@ impl Downloads {
         let tool = Tool::new(
             k,
             leak_str(format!("{CURL}/bin/curl").as_bytes()),
-            &["/", "/nix/store", "/in"],
             move |p, fds, files| {
                 let sockets = Sockets::new(net, fds);
                 outbound.add(sockets);
@@ -288,8 +287,7 @@ impl Downloads {
             leak_str(format!("OPENSSL_armcap={:#x}", openssl_armcap(arch::hwcaps().0)).as_bytes());
         // It serves every layer's files: on the dashboard, after what they
         // do.
-        tool.shown_last();
-        tool.env(Box::leak(
+        let tool = tool.shown_last().env(Box::leak(
             alloc::vec![
                 armcap,
                 leak_str(format!("SSL_CERT_FILE={CACERT}/etc/ssl/certs/ca-bundle.crt").as_bytes())
@@ -319,17 +317,15 @@ impl Downloads {
             nix.closure_from_cache(cacert_rec.path()),
         );
         d.curl.set(Some([curl, cacert]));
-        // Its run's inputs: its root with an /etc/hosts of the hosts it may
+        // Its mounts: its root with an /etc/hosts of the hosts it may
         // reach, resolved at boot; its binary and CA bundle; the list.
         let root = net.with_hosts(root);
-        d.run.set(Some(tool.run(
-            ARGV,
-            &[
-                root.into(),
-                nix.store_of(&[curl, cacert]).into(),
-                input.into(),
-            ],
-        )));
+        d.run.set(Some(
+            tool.mount("/", root)
+                .mount("/nix/store", nix.store_of(&[curl, cacert]))
+                .mount("/in", input)
+                .run(ARGV),
+        ));
         d
     }
 

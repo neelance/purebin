@@ -54,14 +54,14 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let input = Source::new();
     input.set(first);
     let edits = [("/keep/c.txt edited", edited)];
-    let tool = Tool::new(k, "/bin/change", &["/"], c_syscalls).files(
+    let tool = Tool::new(k, "/bin/change", c_syscalls).mount_read_only(
         "/bin",
         Tree::empty().file(
             "/change",
             purebin_machine::include_aligned!("../bin/change"),
         ),
     );
-    let run = tool.run(&[], &[input.into()]);
+    let run = tool.mount("/", input).run(&[]);
     async move {
         let mut edits = edits.into_iter();
         let mut step = 0;

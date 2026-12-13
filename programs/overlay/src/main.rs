@@ -26,7 +26,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
         .file("/sub/y.txt", b"y\n");
     let store = Tree::empty().file("/s.txt", b"stored\n");
     // /store is read-only; the root is a tree it writes over.
-    let tool = Tool::new(k, "/bin/overlay", &["/in", "/store"], |p, fds, files| {
+    let tool = Tool::new(k, "/bin/overlay", |p, fds, files| {
         process::startup(p);
         fd::io(p, fds);
         fd::heap(p, fds); // brk (musl's malloc: opendir's buffer), mmap, munmap
@@ -42,20 +42,20 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
             FCNTL      => fds.fcntl(),
         });
     })
-    .files(
+    .mount("/in", input)
+    .mount_read_only("/store", store)
+    .mount_read_only(
         "/bin",
         Tree::empty().file(
             "/overlay",
             purebin_machine::include_aligned!("../bin/overlay"),
         ),
-    );
-    tool.root(Tree::empty().file("/etc/greeting", b"hello\n").dir("/tmp"))
-        .read_only("/store");
+    )
+    .mount("/", Tree::empty().file("/etc/greeting", b"hello\n").dir("/tmp"));
     // Once more, to see what's left of the first run: the second execution
     // starts with an empty layer.
-    let inputs = [input.into(), store.into()];
-    let first = tool.run(&[], &inputs);
-    let again = tool.run(&["again"], &inputs);
+    let first = tool.run(&[]);
+    let again = tool.run(&["again"]);
     async move {
         purebin_run::wait(first).await;
         let code = purebin_run::wait(again).await;

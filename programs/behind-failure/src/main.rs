@@ -20,7 +20,7 @@ purebin_machine::entry!(setup);
 fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let net = purebin_net::Net::new();
     purebin_cache::open(k, net, purebin_cache::host_cache!()).use_for_runs();
-    let fail = Tool::new(k, "/bin/fail", &[], |p, fds, files| {
+    let fail = Tool::new(k, "/bin/fail", |p, fds, files| {
         process::startup(p);
         mem::heap(p);
         fd::io(p, fds);
@@ -29,12 +29,12 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
         });
     })
     .identity("behind-failure fail 1")
-    .files(
+    .mount_read_only(
         "/bin",
         Tree::empty().file("/fail", purebin_machine::include_aligned!("../bin/fail")),
     );
-    let made = fail.run(&[], &[]);
-    let show = Tool::new(k, "/bin/show", &["/made"], |p, fds, files| {
+    let made = fail.run(&[]);
+    let show = Tool::new(k, "/bin/show", |p, fds, files| {
         process::startup(p);
         mem::heap(p);
         fd::io(p, fds);
@@ -43,10 +43,11 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
         });
     })
     .identity("behind-failure show 1")
-    .files(
+    .mount("/made", made.output())
+    .mount_read_only(
         "/bin",
         Tree::empty().file("/show", purebin_machine::include_aligned!("../bin/show")),
     );
-    let shown = show.run(&[], &[made.output().into()]); // its output: ready only after a success
+    let shown = show.run(&[]); // its output: ready only after a success
     purebin_run::wait(shown)
 }

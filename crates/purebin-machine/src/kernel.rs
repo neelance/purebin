@@ -254,26 +254,46 @@ impl Kernel {
     /// up when the process starts; a run whose binary isn't there is
     /// aborted.
     pub fn program_at(&mut self, name: &'static str, path: &'static str) -> &'static Program {
-        let t = self.new_program(name);
-        t.state().binary = Binary::Path(path);
-        t
+        Program::at(name, path)
     }
 
     fn new_program(&mut self, name: &'static str) -> &'static Program {
-        // From the page allocator, never freed.
-        // SAFETY: fresh memory of the right size, never freed; every field
-        // is written before use.
-        let t: &'static Program = unsafe {
-            let t = alloc_frames::<Program>("a program");
-            ProgramState::init(addr_of_mut!((*t).state.value) as *mut ProgramState);
-            addr_of_mut!((*t).state.in_use).write(AtomicBool::new(false));
-            // The counts start at zero: `alloc_frames`' memory is zeroed.
-            addr_of_mut!((*t).name).write(Cell::new(name));
-            &*t
-        };
-        get().programs.push(t, "programs");
+        new_program(name, false)
+    }
+}
+
+impl Program {
+    /// As [`Kernel::program_at`], at run time too, under the kernel lock:
+    /// for library code that makes programs as it needs them
+    /// (`purebin_run`'s tool stages).
+    #[doc(hidden)]
+    pub fn at(name: &'static str, path: &'static str) -> &'static Program {
+        let t = new_program(name, true);
+        t.state().binary = Binary::Path(path);
         t
     }
+}
+
+/// A new program named `name`, with no binary yet; only in setup unless
+/// `at_run_time`. Under the kernel lock.
+fn new_program(name: &'static str, at_run_time: bool) -> &'static Program {
+    // From the page allocator, never freed.
+    // SAFETY: fresh memory of the right size, never freed; every field
+    // is written before use.
+    let t: &'static Program = unsafe {
+        let t = alloc_frames::<Program>("a program");
+        ProgramState::init(addr_of_mut!((*t).state.value) as *mut ProgramState);
+        addr_of_mut!((*t).state.in_use).write(AtomicBool::new(false));
+        // The counts start at zero: `alloc_frames`' memory is zeroed.
+        addr_of_mut!((*t).name).write(Cell::new(name));
+        &*t
+    };
+    if at_run_time {
+        get().programs.grow(t);
+    } else {
+        get().programs.push(t, "programs");
+    }
+    t
 }
 
 /// Uninitialized memory for a `T` from the page allocator (never freed).

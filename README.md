@@ -366,7 +366,7 @@ Where to read on:
 | pipe one program into another | a parent that makes the pipe (`pipe2`) and starts its children with its ends as their stdin and stdout (`purebin_posix::spawn`) | `programs/spawn` (a child's stdout, read by its parent) |
 | connect over TCP, or from the Mac | `purebin_net` (`Net`, `Sockets`, `host_port!`) | `programs/sockets`, `programs/devserver-host` |
 | start programs (`posix_spawn`, `fork`, `execve`) | `purebin_posix::spawn` (the harness decides each exec) | `programs/spawn`, `programs/git-clone` |
-| a program that makes a tree from its inputs (a build step) | `purebin_run::Tool`, `tool.run`: a run, mounted by the next | `programs/devserver` (npm), `programs/cache-hits` |
+| a program that makes a tree from its inputs (a build step) | `purebin_run::Tool`, its inputs mounted (`tool.mount`), `.run`: a run, mounted by the next | `programs/devserver` (npm), `programs/cache-hits` |
 | commands that change a tree one after another | a chain of runs, each one's input the last one's with its output over it (`purebin_posix::fs::overlay`) | `programs/git-clone` |
 | an input the harness builds, edited while a program runs | `purebin_posix::fs::Source` | `programs/trees`, `programs/reads` |
 | versions of an input, one after another (a test of what reruns) | `purebin_posix::fs::Source` set by setup's `async` block | `programs/devserver`, `programs/codegen` |
@@ -378,7 +378,7 @@ Where to read on:
 | a chain of runs per item (one's output another's input) | `purebin_map::Map`, `Tool`, `Graph` | `programs/map-chain` |
 | many heavy runs (Node's: a dozen threads each) | `tool.max_executions(n)`: the rest wait | `programs/run-limit` |
 | an input read in thousands of places that changes as a whole (`node_modules`) | `fs::cache_as_one(var)`: its reads one entry, its tree's identity (no contents needed to decide) | `programs/cache-as-one`, `programs/as-one-hit` |
-| a long startup, the same for every run (Node loading a build tool) | `tool.snapshot(args)`: a run's arguments read from fd 3; the process stops at that read, and executions continue clones of it | `programs/snapshot` |
+| a long startup, the same for every run (Node loading a build tool) | `tool.start(args)`: a run's arguments read from fd 3; the process stops at that read, and executions continue clones of it | `programs/snapshot` |
 | a program from the Nix store | `purebin_fetch::nix` | `programs/nix-hello` |
 | a git repository's tree | `purebin_git::Git` | `programs/git-tree` |
 | a file pinned by hash | `purebin_fetch::download` | |
@@ -392,11 +392,14 @@ that mounts one executes once it's there. The model is in
 
 ```rust
 cache.use_for_runs();                                    // runs answered from the cache when they can be
-let npm = node.npm_tool(k, None, &["/app"], |_, _, _| {}); // npm's tool, its project at /app
-let deps = npm.install(&["--prefix", "/app"], &[app.into()]); // npm ci, its output what it wrote; app: a Source (or a host directory)
+let npm = node.npm_tool(k, None).mount("/app", app); // npm, its project at /app (a Source)
+let deps = npm.install(&["--prefix", "/app"]);             // npm ci, its output what it wrote
 let node_modules = deps.output().at("/app/node_modules");  // that directory, as a variable
-let server_tool = node.node_tool(k, &["/nix/store", "/app", "/app/node_modules"], setup); // Node: the store, the app, its modules
-let server = server_tool.run(&["/app/server.js"], &[node.store().into(), app.into(), purebin_posix::fs::last_ready(node_modules).into()]);
+let server = node.tool(k)                                  // Node, the store mounted at /nix/store
+    .mount("/app", app)
+    .mount("/app/node_modules", purebin_posix::fs::last_ready(node_modules))
+    .setup(setup)                                          // its own syscall lines (sockets)
+    .run(&["/app/server.js"]);
 k.serve(purebin_run::wait(server));                          // starts once deps has its result; restarts when what it read changed
 ```
 

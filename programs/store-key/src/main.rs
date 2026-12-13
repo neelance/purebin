@@ -33,7 +33,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     // "version" (`user/version.rs`) prints npm's version from
     // `/src/package.json`, with npm's tree (`lib/node_modules/npm` of its
     // store path) at `/src`.
-    let version = Tool::new(k, "/bin/version", &["/src"], c_syscalls).files(
+    let version = Tool::new(k, "/bin/version", c_syscalls).mount_read_only(
         "/bin",
         Tree::empty().file(
             "/version",
@@ -41,8 +41,8 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
         ),
     );
     let src = |npm| nix.closure(npm).tree("lib/node_modules/npm");
-    let a = version.run(&[], &[src(NPM_26).into()]);
-    let b = version.run(&[], &[src(NPM_24).into()]);
+    let a = version.mount("/src", src(NPM_26)).run(&[]);
+    let b = version.mount("/src", src(NPM_24)).run(&[]);
     // Both runs' statuses; b's output is read below.
     let ran = graph::first_failure(&[a, b]);
     async move {

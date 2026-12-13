@@ -99,12 +99,14 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     }));
     // `sum` from the first tree read back, over it. Its binary and every
     // file it opens are fetched then.
-    let sum = Tool::new(k, "/in/bin/sum", &["/in"], c_syscalls).run(&[], &[read[0].into()]);
+    let sum = Tool::new(k, "/in/bin/sum", c_syscalls)
+        .mount("/in", read[0])
+        .run(&[]);
     // `sum` writing a file beside others over the tree read back and
     // stored again, none of its files here. With its output overlaid on
     // that tree, the files it didn't write are the input's, not fetched.
-    let writer = Tool::new(k, "/in/bin/sum", &["/in"], c_syscalls);
-    let wrote = writer.run(&["/in/pkg-03/lib/new.txt"], &[again.into()]);
+    let writer = Tool::new(k, "/in/bin/sum", c_syscalls).mount("/in", again);
+    let wrote = writer.run(&["/in/pkg-03/lib/new.txt"]);
     let expected = again.tree.file("/pkg-03/lib/new.txt", b"written\n").hash();
     let codes: Vec<&'static dyn ExitCode> =
         read.iter().map(|r| *r as &'static dyn ExitCode).collect();

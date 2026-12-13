@@ -64,7 +64,6 @@ fn shell(
     let tool = Tool::new(
         k,
         sqlite.file("bin/sqlite3"),
-        &["/nix/store"],
         move |p, fds, files| {
             fds.stdin(stdin);
 
@@ -101,6 +100,7 @@ fn shell(
             });
         },
     );
-    tool.root(root);
-    tool.run(args, &[sqlite.store().into()])
+    tool.mount("/nix/store", sqlite.store())
+        .mount("/", root)
+        .run(args)
 }

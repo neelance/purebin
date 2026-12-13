@@ -42,20 +42,28 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
         "/make",
         purebin_machine::include_aligned!("../../lost-blob/bin/make"),
     );
-    let make = Tool::new(k, "/bin/make", &["/src"], c_syscalls).files("/bin", bin.clone());
-    let make = make.run(&[], &[input.into()]);
+    let make = Tool::new(k, "/bin/make", c_syscalls)
+        .mount("/src", input)
+        .mount_read_only("/bin", bin.clone())
+        .run(&[]);
     // `make` again, given all of the first's output, which it doesn't read.
-    let again = Tool::new(k, "/bin/make", &["/src", "/given"], c_syscalls).files("/bin", bin);
-    let again = again.run(&[], &[input.into(), make.output().into()]);
-    let sum = Tool::new(k, "/in/bin/sum", &["/in", "/in/src"], c_syscalls).files(
-        "/in/bin",
-        Tree::empty().file(
-            "/sum",
-            purebin_machine::include_aligned!("../../cache-trees/bin/sum"),
-        ),
-    );
+    let again = Tool::new(k, "/bin/make", c_syscalls)
+        .mount("/src", input)
+        .mount("/given", make.output())
+        .mount_read_only("/bin", bin)
+        .run(&[]);
     let out = fs::cache_as_one(make.output().at("/out"));
-    let sum = sum.run(&[], &[out.into(), input.into()]);
+    let sum = Tool::new(k, "/in/bin/sum", c_syscalls)
+        .mount("/in", out)
+        .mount("/in/src", input)
+        .mount_read_only(
+            "/in/bin",
+            Tree::empty().file(
+                "/sum",
+                purebin_machine::include_aligned!("../../cache-trees/bin/sum"),
+            ),
+        )
+        .run(&[]);
     async move {
         let mut edits = edits.into_iter();
         let mut step = 0;

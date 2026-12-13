@@ -72,7 +72,6 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let go_tool = Tool::new(
         k,
         go.file("bin/go"),
-        &["/nix/store", "/src"],
         move |p, fds, files| {
             files.mount("/dev", Dev::new()); // /dev/null
             procs.started(p, fds, files);
@@ -84,7 +83,13 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     // binary in /out; Go's build cache is in /tmp, which isn't output.
     let goroot: &'static str = format!("GOROOT={GO}/share/go").leak();
     let env: Vec<&'static str> = ENV.iter().copied().chain([goroot]).collect();
-    go_tool.env(env.leak()).root(scratch).identity("go build 3");
+    // Its runs: the store at /nix/store, the source at /src.
+    let go_tool = go_tool
+        .env(env.leak())
+        .mount("/", scratch)
+        .identity("go build 3")
+        .mount("/nix/store", go.store())
+        .mount("/src", src);
     procs.adopt(go_tool.program(), move |p, fds, files| {
         go_syscalls(p, fds, files, procs)
     }); // its vfork children, until they exec
@@ -104,14 +109,11 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
             }
         }
     });
-    let build = go_tool.run(
-        &["-C", "/src", "build", "-o", "/out/gostuff", "."],
-        &[go.store().into(), src.into()],
-    );
+    let build = go_tool.run(&["-C", "/src", "build", "-o", "/out/gostuff", "."]);
 
     // The binary it built, run by a tool whose input is the build's output
     // at /build, so it executes once the build has its result.
-    let gostuff = Tool::new(k, "/build/gostuff", &["/build"], |p, fds, files| {
+    let gostuff = Tool::new(k, "/build/gostuff", |p, fds, files| {
         let poll = Poll::new(fds);
         mem::heap(p); // Go reserves ~600 MiB of address space; mmap is demand-zero
         fd::io(p, fds);
@@ -154,7 +156,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
         });
         poll.register_epoll(p); // epoll_create1, epoll_ctl, epoll_pwait
     });
-    let run = gostuff.run(&[], &[build.output().at("/out").into()]);
+    let run = gostuff.mount("/build", build.output().at("/out")).run(&[]);
     // The output is gostuff's; the kernel log says whether the build ran.
     async move {
         let status = purebin_run::wait(run).await;

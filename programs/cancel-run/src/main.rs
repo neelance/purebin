@@ -27,7 +27,7 @@ purebin_machine::entry!(setup);
 
 /// The tool "join".
 fn join(k: &mut Kernel) -> &'static Tool {
-    Tool::new(k, "/bin/join", &["/src"], |p, fds, files| {
+    Tool::new(k, "/bin/join", |p, fds, files| {
         process::startup(p);
         mem::heap(p);
         fd::io(p, fds);
@@ -37,7 +37,7 @@ fn join(k: &mut Kernel) -> &'static Tool {
             OPENAT          => files.openat(),
         });
     })
-    .files(
+    .mount_read_only(
         "/bin",
         Tree::empty().file("/join", purebin_machine::include_aligned!("../bin/join")),
     )
@@ -82,13 +82,13 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let tool = join(k);
     let runs = [
         (
-            tool.run(&[], &[read.into()]),
+            tool.mount("/src", read).run(&[]),
             read,
             v0.file("/a.txt", b"a2\n"),
             "a.txt (read) edited",
         ),
         (
-            tool.run(&[], &[unread.into()]),
+            tool.mount("/src", unread).run(&[]),
             unread,
             v0.file("/b.txt", b"b2\n"),
             "b.txt (not read yet) edited",

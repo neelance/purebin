@@ -15,7 +15,7 @@ use purebin_run::Tool;
 purebin_machine::entry!(setup);
 
 fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
-    let tool = Tool::new(k, "/bin/stuck", &["/src"], |p, fds, files| {
+    let tool = Tool::new(k, "/bin/stuck", |p, fds, files| {
         process::startup(p);
         fd::io(p, fds);
         purebin_machine::syscalls!(p, {
@@ -23,7 +23,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
             PIPE2  => fds.pipe2(),
         });
     })
-    .files(
+    .mount_read_only(
         "/bin",
         Tree::empty().file(
             "/stuck",
@@ -32,5 +32,5 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     );
     let src = Source::new();
     src.file("/input.txt", b"one\n");
-    purebin_run::wait(tool.run(&[], &[src.into()]))
+    purebin_run::wait(tool.mount("/src", src).run(&[]))
 }

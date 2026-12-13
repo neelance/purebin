@@ -4,7 +4,7 @@ A map of 200 short Node runs (`purebin_map::Map`), the shape of a build
 step over many files: `files/item.js` renders one generated item (3,000
 rows of JSON) to an HTML page through 300 compiled templates, then
 checksums the page. Every run continues one snapshot
-(`Tool::snapshot`) taken after Node's start and the script's setup, at
+(`Tool::start`) taken after Node's start and the script's setup, at
 the read of descriptor 3, so a run is mostly its own work: about 30 ms
 on one core. At most 16 execute at once (`max_executions`). A warm-up
 run (item `warmup`, not in the map) fetches Node and takes the snapshot; the

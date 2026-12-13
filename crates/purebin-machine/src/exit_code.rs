@@ -7,7 +7,7 @@
 //!
 //! ```ignore
 //! p                                                         // p's exit status
-//! purebin_run::wait(tool.run(&[], &[src.into()]))           // a graph's code
+//! purebin_run::wait(tool.mount("/src", src).run(&[]))     // a graph's code
 //! purebin_run::wait(purebin_run::graph::first_failure(&[a, b])) // 0 once both are; else the first failure in order
 //! async move { /* wait, report, return a code */ }          // steps one after another
 //! ```

@@ -26,12 +26,14 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let input = Source::new();
     input.set(v0);
     let edits = [("/other.txt edited (neither reads it)", v1)];
-    let plain = Tool::new(k, "/bin/copy", &["/src"], c_syscalls)
-        .files("/bin", Tree::empty().file("/copy", COPY));
-    let as_one = Tool::new(k, "/bin/copy", &["/src"], c_syscalls)
-        .files("/bin", Tree::empty().file("/copy", COPY));
-    let a = plain.run(&[], &[input.into()]);
-    let b = as_one.run(&[], &[fs::cache_as_one(input).into()]);
+    let a = Tool::new(k, "/bin/copy", c_syscalls)
+        .mount("/src", input)
+        .mount_read_only("/bin", Tree::empty().file("/copy", COPY))
+        .run(&[]);
+    let b = Tool::new(k, "/bin/copy", c_syscalls)
+        .mount("/src", fs::cache_as_one(input))
+        .mount_read_only("/bin", Tree::empty().file("/copy", COPY))
+        .run(&[]);
     let both = graph::first_failure(&[a, b]);
     async move {
         let mut edits = edits.into_iter();

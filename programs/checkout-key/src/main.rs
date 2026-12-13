@@ -41,13 +41,13 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let branch = git.checkout(URL, git.resolve(URL, "master", purebin_run::world()));
     // "show" (`user/show.rs`) prints the files of the tree at `/src`. It
     // starts once the checkout is there.
-    let show = Tool::new(k, "/bin/show", &["/src"], c_syscalls).files(
+    let show = Tool::new(k, "/bin/show", c_syscalls).mount_read_only(
         "/bin",
         Tree::empty().file("/show", purebin_machine::include_aligned!("../bin/show")),
     );
-    let a = show.run(&[], &[master.into()]);
-    let b = show.run(&[], &[test.into()]);
-    let c = show.run(&[], &[branch.into()]);
+    let a = show.mount("/src", master).run(&[]);
+    let b = show.mount("/src", test).run(&[]);
+    let c = show.mount("/src", branch).run(&[]);
     // The three runs' statuses; b's output is read below.
     let ran = graph::first_failure(&[a, b, c]);
     async move {

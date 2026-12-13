@@ -6,8 +6,8 @@
 //! let downloads = purebin_fetch::download::Downloads::new(k, cache, net);
 //! let nix = downloads.nix();
 //! let hello = nix.closure("/nix/store/cwn3i5s0ad1p1rn9ydg1wd3ql0rm2lri-hello-2.12.3");
-//! let tool = Tool::new(k, hello.file("bin/hello"), &["/nix/store"], setup); // a file of the top store path
-//! let run = tool.run(&[], &[hello.store().into()]); // its closure, read-only: its loader and
+//! let tool = Tool::new(k, hello.file("bin/hello"), setup); // a file of the top store path
+//! let run = tool.mount("/nix/store", hello.store()).run(&[]); // its closure: its loader and
 //!                                             // libraries; it executes once it's all here
 //! ```
 //!

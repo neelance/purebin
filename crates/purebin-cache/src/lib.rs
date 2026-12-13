@@ -518,18 +518,18 @@ impl Cache {
     ///
     /// The key holds everything that says what the run does but its
     /// inputs, whose reads a record must also match
-    /// ([`decide`](Engine::decide)): its tool's position unless the tool
+    /// ([`decide`](Engine::decide)): its tool's shape unless the tool
     /// is labelled, its arguments and environment, the kernel image (the
     /// cache's identity), and the kernel arguments given at boot
     /// ([`keyed`](purebin_machine::kernel_args::keyed)), and the version of
     /// the read sets' text ([`Reads::FORMAT`]).
     fn key(&'static self, run: &RunKey) -> (Vec<u8>, &'static PerKey) {
-        let tool = (run.tool as u64).to_le_bytes();
+        let tool = run.tool.to_le_bytes();
         let keyed = kernel_args::keyed();
         // A labelled tool's records stand for any kernel of the same
         // architecture: they're keyed by its label and the architecture
         // (its programs' binaries) instead of the kernel image and the
-        // tool's position, and kept across tests.
+        // tool's shape, and kept across tests.
         let mut parts: Vec<&[u8]> = match run.identity {
             Some(label) => {
                 let platform = purebin_machine::arch::PLATFORM;

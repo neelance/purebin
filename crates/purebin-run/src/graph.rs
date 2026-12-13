@@ -5,7 +5,7 @@
 //! ([`wait`](crate::wait)) and what they need.
 //!
 //! ```ignore
-//! purebin_run::wait(tool.run(&[], &[src.into()]))  // returned by setup: a run's code
+//! purebin_run::wait(tool.mount("/src", src).run(&[])) // returned by setup: a run's code
 //! purebin_run::wait(purebin_run::graph::first_failure(&[a, b]))   // 0 once both are
 //! async move { purebin_run::wait(a).await }        // the harness's steps
 //! ```

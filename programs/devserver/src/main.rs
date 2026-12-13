@@ -104,22 +104,21 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     // Its response (its stdout) is its output. Its input is what the port
     // serves (`net.serving`), so it executes again only when that changes,
     // and is answered from the cache when it's what was served before.
-    let fetch = Tool::new(k, "/bin/fetch", &["/serving"], move |p, fds, _files| {
+    let fetch = Tool::new(k, "/bin/fetch", move |p, fds, _files| {
         Sockets::new(s.net, fds).register(p);
         process::startup(p);
         fd::io(p, fds);
     })
-    .files(
+    .mount_read_only(
         "/bin",
         Tree::empty().file("/fetch", purebin_machine::include_aligned!("../bin/fetch")),
-    );
-    fetch.stdout_to("/response");
+    )
+    .stdout_to("/response");
     let serving = s.net.serving(8080, s.server);
-    let get = fetch.run(&[], &[serving.into()]);
-    let tree = fetch.run(
-        &["7401", "/api/files?path=/node_modules/is-odd"],
-        &[s.net.serving(purebin_dashboard_files::PORT, s.files).into()],
-    );
+    let get = fetch.mount("/serving", serving).run(&[]);
+    let tree = fetch
+        .mount("/serving", s.net.serving(purebin_dashboard_files::PORT, s.files))
+        .run(&["7401", "/api/files?path=/node_modules/is-odd"]);
     // Each version is observed once the client has its answer, the server
     // serves and said so (it prints after it listens, maybe on another
     // core), and npm has its result for it. A standing or cached answer

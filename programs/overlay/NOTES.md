@@ -13,7 +13,7 @@ output keeps. Everything goes into its layer
 (`fs/overlay.rs`): the second run (`again`, after the first, in
 setup's `async` block) sees the inputs as they were and nothing
 of the first run's files. `/store` is mounted read-only
-(`tool.read_only`).
+(`Tool::mount_read_only`).
 
 The expected output is the kernel's, not Linux's; on Linux the same
 would need an overlayfs over the input (without `redirect_dir`: renaming

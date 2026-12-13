@@ -128,7 +128,7 @@ installs the same tree (63 files).
 
 ## Shortcuts taken
 
-Node's (the server's table is Node's alone, `Node::node_tool`):
+Node's (the server's table is Node's alone, `Node::tool`):
 
 
 - `io_uring_setup` fails with `ENOSYS` (`purebin_posix::unavailable`): libuv falls

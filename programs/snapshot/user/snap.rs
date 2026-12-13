@@ -1,4 +1,4 @@
-//! A tool whose executions continue a snapshot (`Tool::snapshot`): its
+//! A tool whose executions continue a snapshot (`Tool::start`): its
 //! startup reads /in/config and starts a helper thread that waits in
 //! epoll_wait on an eventfd; then the main thread reads its run's entry
 //! from descriptor 3 (the snapshot point), hands it to the helper through

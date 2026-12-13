@@ -1,5 +1,5 @@
 //! Kernel for a tool whose executions continue a snapshot
-//! (`Tool::snapshot`). `snap` (`user/snap.rs`) reads `/in/config`, starts a
+//! (`Tool::start`). `snap` (`user/snap.rs`) reads `/in/config`, starts a
 //! helper thread waiting in `epoll_wait` on an eventfd, then reads its
 //! run's entry from descriptor 3, where the snapshot is taken. Three runs
 //! go over one input, the others waiting for the first's snapshot; then
@@ -39,12 +39,13 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     };
     let mut b = TreeBuilder::new();
     b.file_fetched("/f", 1, hash::sha256(b"L"), bytes.boxed_local().shared());
-    let snap = Tool::new(k, "/bin/snap", &["/in"], syscalls)
-        .files("/bin", Tree::empty().file("/snap", SNAP))
-        .files("/late", b.finish())
-        .snapshot(&[]);
+    let snap = Tool::new(k, "/bin/snap", syscalls)
+        .mount("/in", input)
+        .mount_read_only("/bin", Tree::empty().file("/snap", SNAP))
+        .mount_read_only("/late", b.finish())
+        .start(&[]);
     const ENTRIES: [(&str, &str); 3] = [("a", "/out/a"), ("b", "/out/b"), ("c", "/out/c")];
-    let runs = ENTRIES.map(|(e, _)| snap.run(&[e], &[input.into()]));
+    let runs = ENTRIES.map(|(e, _)| snap.run(&[e]));
     let all = graph::first_failure(&runs.map(|r| r as &'static dyn ExitCode));
     async move {
         let mut edits = edits.into_iter();

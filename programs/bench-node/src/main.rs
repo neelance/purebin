@@ -20,15 +20,14 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let downloads = Downloads::new(k, cache, net);
     let node = Node::v26(downloads);
     // The script is one of the tool's own files.
-    let tool = node.node_tool(k, &["/nix/store"], |_, _, _| {});
-    tool.files(
+    let tool = node.tool(k).mount_read_only(
         "/bench",
         Tree::empty().file("/bench.js", include_bytes!("../files/bench.js")),
     );
     // The second run, with V8's interpreter only, starts once the first
     // ended, so they don't share the CPU.
-    let jit = tool.run(&["/bench/bench.js"], &[node.store().into()]);
-    let jitless = tool.run(&["--jitless", "/bench/bench.js"], &[node.store().into()]);
+    let jit = tool.run(&["/bench/bench.js"]);
+    let jitless = tool.run(&["--jitless", "/bench/bench.js"]);
     async move {
         purebin_run::wait(jit).await;
         purebin_run::wait(jitless).await

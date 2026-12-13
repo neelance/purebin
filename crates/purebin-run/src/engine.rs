@@ -17,11 +17,12 @@ use purebin_posix::fs::{Reads, Tree};
 /// [`Tool::identity`](super::Tool::identity)). Its inputs are checked
 /// separately.
 pub struct RunKey {
-    /// Its tool's position among the kernel's tools: with the kernel's
-    /// identity, its setup (syscall table, mount points),
-    /// which the reads can't see. A labelled tool's key leaves it out:
-    /// the label stands for that, in any kernel.
-    pub tool: usize,
+    /// Its tool's shape (a hash of the tool's position among the kernel's
+    /// tools and of its stages' mount points, syscall lines, environment,
+    /// stdout and snapshot arguments): with the kernel's identity, what
+    /// the reads can't see. A labelled tool's key leaves it out: the
+    /// labels stand for that, in any kernel.
+    pub tool: u64,
     pub argv: Vec<String>,
     pub env: &'static [&'static str],
     /// The tool's label, standing for what the kernel gives its processes
@@ -53,9 +54,9 @@ impl Set {
 /// An engine's answer to a run about to decide ([`Engine::decide`]).
 pub enum Answer {
     /// A stored execution whose reads hold now: its exit status, output
-    /// tree, terminal output and read sets (one per input, then the
-    /// tool's root's if it isn't an input: [`Tool::root`](super::Tool::root),
-    /// then its own files': [`Tool::files`](super::Tool::files)).
+    /// tree, terminal output and read sets (one per mount point of its
+    /// tool, in the order [`Tool::mount`](super::Tool::mount) gave them,
+    /// then the root's if none was mounted at `/`).
     Hit(u32, Tree, Vec<u8>, Vec<Vec<u8>>),
     /// An execution with the same key is in flight: decide again once
     /// this node is ready (that execution stored).

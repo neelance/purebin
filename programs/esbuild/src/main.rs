@@ -51,7 +51,6 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let tool = Tool::new(
         k,
         esbuild.file("bin/esbuild"),
-        &["/nix/store"],
         move |p, fds, files| {
             let poll = Poll::new(fds);
             // nixpkgs builds esbuild with cgo, so it's linked against glibc:
@@ -95,8 +94,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
             poll.register_epoll(p); // epoll_create1, epoll_ctl, epoll_pwait
         },
     );
-    tool.root(root);
-    let run = tool.run(
+    let run = tool.mount("/", root).mount("/nix/store", esbuild.store()).run(
         &[
             "src/main.ts",
             "--bundle",
@@ -105,7 +103,6 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
             "--metafile=out/meta.json",
             "--log-level=warning",
         ],
-        &[esbuild.store().into()],
     );
     // Its status; once known, the bundle and its metafile are sent to the
     // host.

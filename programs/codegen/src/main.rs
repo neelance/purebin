@@ -71,7 +71,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let net = Net::new();
     let cache = purebin_cache::open(k, net, purebin_cache::host_cache!());
     cache.use_for_runs(); // every run answered from the cache when it can be
-    let generate = Tool::new(k, "/bin/codegen", &["/"], |p, fds, files| {
+    let generate = Tool::new(k, "/bin/codegen", |p, fds, files| {
         process::startup(p);
         fd::io(p, fds);
         purebin_machine::syscalls!(p, {
@@ -79,7 +79,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
             MKDIRAT => files.mkdirat(),
         });
     })
-    .files(
+    .mount_read_only(
         "/bin",
         Tree::empty().file("/codegen", purebin_machine::include_aligned!("../bin/gen")),
     );
@@ -88,7 +88,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
             .into_iter()
             .filter_map(|p| String::from_utf8(p).ok())
             .filter(|p| p.ends_with(".def"))
-            .map(|path| generate.run(&[&path], &[input.into()]).into())
+            .map(|path| generate.mount("/", input).run(&[&path]).into())
             .collect()
     });
 

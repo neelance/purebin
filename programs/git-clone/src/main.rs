@@ -155,7 +155,6 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let git_tool = Tool::new(
         k,
         git.file("bin/git"),
-        &["/", "/nix/store", "/repo", "/copy", "/world"],
         move |p, fds, files| {
             files.mount("/dev", Dev::new());
             procs.started(p, fds, files);
@@ -176,8 +175,19 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
             "SSL_CERT_FILE={CACERT}/etc/ssl/certs/ca-bundle.crt"
         ))
     ];
-    git_tool.env(Box::leak(env.into_boxed_slice()));
-    let git_t = git_tool.program();
+    let git_tool = git_tool
+        .env(Box::leak(env.into_boxed_slice()))
+        .mount("/", root_var)
+        .mount("/nix/store", store);
+    let world = purebin_run::world();
+    let empty: &'static dyn Var = Tree::empty().var();
+    // Its runs' program: every command mounts its repositories and the
+    // world at the same points.
+    let git_t = git_tool
+        .mount("/repo", empty)
+        .mount("/copy", empty)
+        .mount("/world", world)
+        .program();
     // Its processes' children, until they exec git again.
     procs.adopt(git_t, move |p, fds, files| {
         common(p, fds, files);
@@ -230,8 +240,6 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     // because the clone and the fetch read the remote as it is now. A
     // command that fails stops the chain: the next waits for an output
     // that never comes.
-    let world = purebin_run::world();
-    let empty: &'static dyn Var = Tree::empty().var();
     let mut runs: Vec<&'static Run> = Vec::new();
     let (mut repo, mut copy) = (empty, empty);
     for args in iter::once(CLONE).chain(STEPS.iter().copied()) {
@@ -239,16 +247,13 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
             repo = fs::overlay(&[repo, last.output().at("/repo")]);
             copy = fs::overlay(&[copy, last.output().at("/copy")]);
         }
-        runs.push(git_tool.run(
-            args,
-            &[
-                root_var.into(),
-                store.into(),
-                repo.into(),
-                copy.into(),
-                world.into(),
-            ],
-        ));
+        runs.push(
+            git_tool
+                .mount("/repo", repo)
+                .mount("/copy", copy)
+                .mount("/world", world)
+                .run(args),
+        );
     }
     // Each command's status, observed one after another: the next is
     // needed only once the last one is reported.

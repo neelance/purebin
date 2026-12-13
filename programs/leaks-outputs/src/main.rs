@@ -41,7 +41,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     // it and the latest one are replaced each time.
     let input = Source::new();
     input.file("/n", b"even");
-    let writer = Tool::new(k, "/bin/writer", &["/in"], |p, fds, files| {
+    let writer = Tool::new(k, "/bin/writer", |p, fds, files| {
         process::startup(p);
         fd::io(p, fds);
         purebin_machine::syscalls!(p, {
@@ -49,14 +49,14 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
             SYMLINKAT => files.symlinkat(),
         });
     })
-    .files(
+    .mount_read_only(
         "/bin",
         Tree::empty().file(
             "/writer",
             purebin_machine::include_aligned!("../bin/writer"),
         ),
     );
-    let run = writer.run(&[], &[input.into()]);
+    let run = writer.mount("/in", input).run(&[]);
     let out = run.output();
     let first: &'static Cell<(usize, usize)> = Box::leak(Box::new(Cell::new((0, 0))));
     async move {

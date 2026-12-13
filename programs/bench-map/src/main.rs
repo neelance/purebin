@@ -1,7 +1,7 @@
 //! Kernel for a benchmark: a map of many short Node runs, as a build step
 //! over many files is (a template per page). `files/item.js` renders one
 //! generated item to HTML; each of the [`ITEMS`] runs continues a snapshot
-//! taken after Node's start and the script's setup (`Tool::snapshot`), at
+//! taken after Node's start and the script's setup (`Tool::start`), at
 //! most [`AT_ONCE`] at once. A warm-up run first fetches Node and takes
 //! the snapshot; then the map's runs are timed. The runs aren't answered
 //! from the action cache, so every boot executes them. The output is
@@ -42,20 +42,21 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
         items.file(String::leak(format!("/{i:03}.json")), item(i));
     }
 
-    let render = node.node_tool(k, &["/nix/store", "/in"], |p, _, files| {
-        purebin_machine::syscalls!(p, {
-            MKDIRAT => files.mkdirat(),
-        });
-    });
-    render
-        .files(
+    let render = node
+        .tool(k)
+        .mount("/in", items)
+        .setup(|p, _, files| {
+            purebin_machine::syscalls!(p, {
+                MKDIRAT => files.mkdirat(),
+            });
+        })
+        .mount_read_only(
             "/bench",
             Tree::empty().file("/item.js", include_bytes!("../files/item.js")),
         )
-        .snapshot(&["/bench/item.js"])
+        .start(&["/bench/item.js"])
         .max_executions(AT_ONCE);
-    let inputs = [node.store().into(), items.into()];
-    let warmup = render.run(&["warmup"], &inputs);
+    let warmup = render.run(&["warmup"]);
     let map = Map::new("items", items, move |tree| {
         tree.files()
             .into_iter()
@@ -63,7 +64,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
             .filter(|path| path != "/warmup.json")
             .map(|path| {
                 let name = path.trim_start_matches('/').trim_end_matches(".json");
-                render.run(&[name], &inputs).into()
+                render.run(&[name]).into()
             })
             .collect()
     });

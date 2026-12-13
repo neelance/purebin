@@ -9,12 +9,12 @@
 //! let net = purebin_net::Net::new();
 //! let downloads = purebin_fetch::download::Downloads::new(k, purebin_cache::open(k, net, purebin_cache::host_cache!()), net);
 //! let node = purebin_node::Node::v26(downloads);
-//! // Node as a tool, the store (Node, its loader and libraries) its input
+//! // Node as a tool, the store (Node, its loader and libraries) mounted
 //! // at /nix/store.
-//! let run = node.node_tool(k, &["/nix/store"], |_, _, _| {}).run(&["-e", "console.log(6 * 7)"], &[node.store().into()]);
+//! let run = node.tool(k).run(&["-e", "console.log(6 * 7)"]);
 //! // npm: a tool with its project at /app, its packages from a mirror.
-//! let npm = node.npm_tool(k, None, &["/app"], |_, _, _| {});
-//! let deps = npm.install(&["--prefix", "/app"], &[app.into()]); // npm ci
+//! let npm = node.npm_tool(k, None).mount("/app", app);
+//! let deps = npm.install(&["--prefix", "/app"]); // npm ci
 //! ```
 //!
 //! All three come from one nixpkgs evaluation (Hydra eval 1831804 of
@@ -108,32 +108,26 @@ impl Node {
         }
     }
 
-    /// Node's and npm's store paths as one variable, a run's input at
-    /// `/nix/store`.
+    /// Node's and npm's store paths as one variable, mounted at
+    /// `/nix/store` by [`tool`](Self::tool).
     pub fn store(&self) -> &'static dyn Var {
         self.nix.store_of(&[self.node, self.npm])
     }
 
-    /// Node as a tool with inputs at `mounts`, absolute mount points: the
-    /// store ([`store`](Self::store)) at `/nix/store`, and its scripts and
-    /// files, written over in its layer. Its root has `/root` (its `HOME`)
-    /// and `/tmp`.
+    /// Node as a tool: the store ([`store`](Self::store)) mounted at
+    /// `/nix/store`, and a root with `/root` (its `HOME`) and `/tmp`. A
+    /// harness mounts its scripts and files on it (written over in each
+    /// execution's layer) and adds its syscall lines
+    /// ([`Tool::setup`]: sockets in a `Net`, say).
     ///
     /// Its syscall table has what Node itself needs: the dynamic loader,
     /// memory, glibc's startup and threads, clocks, who it is, its script
     /// and modules, libuv's event loop and stdio, nothing outside the
-    /// kernel. `setup`'s lines follow (sockets in a `Net`, say).
-    pub fn node_tool(
-        &self,
-        k: &mut Kernel,
-        mounts: &[&'static str],
-        setup: impl Fn(&'static Process, &'static Fds, &'static Files) + 'static,
-    ) -> &'static Tool {
-        let tool = Tool::new(k, self.binary(), mounts, move |p, fds, files| {
-            Node::syscalls(p, fds, files);
-            setup(p, fds, files);
-        });
-        tool.root(Tree::empty().dir("/root").dir("/tmp"))
+    /// kernel.
+    pub fn tool(&self, k: &mut Kernel) -> &'static Tool {
+        Tool::new(k, self.binary(), Node::syscalls)
+            .mount("/", Tree::empty().dir("/root").dir("/tmp"))
+            .mount("/nix/store", self.store())
             .env(&["HOME=/root", "PATH=/usr/bin"])
             .names_runs(Node::script_name)
     }
@@ -143,7 +137,7 @@ impl Node {
     /// (`patch-typings` for `src/tools/patch-typings.ts`), or for a
     /// package's generic entry point (`index`, `cli`, `main`,
     /// `bin`, `<package>-cli`) the package and the subcommand after it (`npm ci`,
-    /// `wrangler types`); `node` for code given with `-e`. What [`node_tool`](Self::node_tool)s name their
+    /// `wrangler types`); `node` for code given with `-e`. What [`tool`](Self::tool)s name their
     /// runs by, unless the harness names them ([`Tool::named`]).
     pub fn script_name(argv: &[String]) -> String {
         let mut args = argv.iter().skip(1).peekable();
@@ -193,7 +187,7 @@ impl Node {
         self.node.file("bin/node")
     }
 
-    /// Registers on `p` what Node itself needs ([`node_tool`](Self::node_tool)'s
+    /// Registers on `p` what Node itself needs ([`tool`](Self::tool)'s
     /// table): for a program of Node's child processes that start Node
     /// again (`Processes::program_at` with [`binary`](Self::binary)).
     pub fn syscalls(p: &'static Process, fds: &'static Fds, files: &'static Files) {
@@ -265,13 +259,13 @@ impl Node {
         poll.register_epoll(p);
     }
 
-    /// npm as a [`node_tool`](Self::node_tool), with the store at
-    /// `/nix/store`, npm's files at `/usr/lib/node_modules/npm`, and the
-    /// caller's inputs at `project`. The project is written over in its
-    /// layer; npm's cache and logs go to `/tmp`. Its syscall table adds what
-    /// npm needs in its own files (directories, links, renames), sockets in
-    /// its registry's `Net`, then `setup`'s lines
-    /// (`fds.stdout_to_stderr()`, say). Its runs are [`Npm::install`] and
+    /// npm as a [`tool`](Self::tool), with npm's files at
+    /// `/usr/lib/node_modules/npm`. A harness mounts its project on it
+    /// ([`Npm::mount`]), written over in each execution's layer, and adds
+    /// its syscall lines ([`Npm::setup`]: `fds.stdout_to_stderr()`, say);
+    /// npm's cache and logs go to `/tmp`. Its syscall table adds what npm
+    /// needs in its own files (directories, links, renames) and sockets
+    /// in its registry's `Net`. Its runs are [`Npm::install`] and
     /// [`Npm::run`].
     ///
     /// Its registry is a mirror of registry.npmjs.org in a `Net` of its own
@@ -287,13 +281,7 @@ impl Node {
     /// can then install packages the lockfile doesn't pin, at the newest
     /// version the snapshot knows (`npm install --no-save`). A new label
     /// takes a new snapshot.
-    pub fn npm_tool(
-        &self,
-        k: &mut Kernel,
-        snapshot: Option<&'static str>,
-        project: &[&'static str],
-        setup: impl Fn(&'static Process, &'static Fds, &'static Files) + 'static,
-    ) -> Npm {
+    pub fn npm_tool(&self, k: &mut Kernel, snapshot: Option<&'static str>) -> Npm {
         self.downloads
             .allow(purebin_net::outbound!("registry.npmjs.org", 443));
         let net = Net::new();
@@ -307,9 +295,7 @@ impl Node {
         if let Some(label) = snapshot {
             mirror.snapshot(label);
         }
-        let mut mounts = alloc::vec!["/nix/store", NPM_DIR];
-        mounts.extend_from_slice(project);
-        let tool = self.node_tool(k, &mounts, move |p, fds, files| {
+        let tool = self.tool(k).mount(NPM_DIR, self.npm()).setup(move |p, fds, files| {
             Sockets::new(net, fds).register(p);
             purebin_machine::syscalls!(p, {
                 // Who am I: npm asks for its groups.
@@ -340,13 +326,8 @@ impl Node {
                 UMASK             => process::umask,
                 GETRUSAGE         => process::getrusage,
             });
-            setup(p, fds, files);
         });
-        Npm {
-            tool,
-            node: *self,
-            snapshot,
-        }
+        Npm { tool, snapshot }
     }
 
     /// npm's files (`lib/node_modules/npm`), read-only.
@@ -360,20 +341,49 @@ pub const NPM_REGISTRY: &str = "http://127.0.0.1:4873/";
 
 const NPM_DIR: &str = "/usr/lib/node_modules/npm";
 
-/// npm as a tool ([`Node::npm_tool`]).
+/// npm as a tool ([`Node::npm_tool`]): a stage of Node's, and whether its
+/// registry is a snapshot.
 #[derive(Clone, Copy)]
 pub struct Npm {
     pub tool: &'static Tool,
-    node: Node,
     snapshot: Option<&'static str>,
 }
 
 impl Npm {
-    /// Its run of `npm <args>` on `project`, one input per project mount
-    /// point. Every run gets the registry, its cache and logs under `/tmp`,
-    /// and no audit, funding messages or update check (which would ask the
-    /// registry for npm itself).
-    pub fn run(&self, args: &[&str], project: &[In]) -> &'static Run {
+    /// It with `input` mounted at `at` ([`Tool::mount`]): its project.
+    #[must_use]
+    pub fn mount(&self, at: &'static str, input: impl Into<In>) -> Npm {
+        Npm {
+            tool: self.tool.mount(at, input),
+            ..*self
+        }
+    }
+
+    /// It with `setup`'s syscall lines added ([`Tool::setup`]).
+    #[must_use]
+    pub fn setup(
+        &self,
+        setup: impl Fn(&'static Process, &'static Fds, &'static Files) + 'static,
+    ) -> Npm {
+        Npm {
+            tool: self.tool.setup(setup),
+            ..*self
+        }
+    }
+
+    /// It with its runs' records keyed by `label` ([`Tool::identity`]).
+    #[must_use]
+    pub fn identity(&self, label: &'static str) -> Npm {
+        Npm {
+            tool: self.tool.identity(label),
+            ..*self
+        }
+    }
+
+    /// Its run of `npm <args>`. Every run gets the registry, its cache and
+    /// logs under `/tmp`, and no audit, funding messages or update check
+    /// (which would ask the registry for npm itself).
+    pub fn run(&self, args: &[&str]) -> &'static Run {
         let mut argv = alloc::vec!["/usr/lib/node_modules/npm/bin/npm-cli.js"];
         argv.extend_from_slice(args);
         argv.extend_from_slice(&[
@@ -387,21 +397,19 @@ impl Npm {
             "--no-fund",
             "--no-update-notifier",
         ]);
-        let mut inputs = alloc::vec![self.node.store().into(), self.node.npm().into()];
-        inputs.extend_from_slice(project);
-        self.tool.run(&argv, &inputs)
+        self.tool.run(&argv)
     }
 
     /// Its run installing `project`'s dependencies as its registry allows,
     /// then `args` (`--prefix`, say). That's `npm ci`, what the lockfile
     /// pins; or with a snapshot `npm install --no-save`, which also
     /// installs what it doesn't pin and leaves the lockfile as it is.
-    pub fn install(&self, args: &[&str], project: &[In]) -> &'static Run {
+    pub fn install(&self, args: &[&str]) -> &'static Run {
         let mut argv: Vec<&str> = match self.snapshot {
             Some(_) => alloc::vec!["install", "--no-save"],
             None => alloc::vec!["ci"],
         };
         argv.extend_from_slice(args);
-        self.run(&argv, project)
+        self.run(&argv)
     }
 }

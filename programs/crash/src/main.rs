@@ -47,7 +47,7 @@ fn aborted(run: &'static Run) -> &'static Aborted {
 }
 
 fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
-    let crash = Tool::new(k, "/bin/crash", &[], |p, _fds, _files| {
+    let crash = Tool::new(k, "/bin/crash", |p, _fds, _files| {
         process::startup(p);
         mem::heap(p);
         purebin_machine::syscalls!(p, {
@@ -64,48 +64,48 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
         });
     })
     .identity("crash 1")
-    .files(
+    .mount_read_only(
         "/bin",
         Tree::empty().file("/crash", purebin_machine::include_aligned!("../bin/crash")),
     );
-    k.serve(wait(crash.run(&["beside"], &[])));
+    k.serve(wait(crash.run(&["beside"])));
     let crash_elf = purebin_machine::include_aligned!("../bin/crash");
     let mut bad = |name: &'static str, bytes: &'static [u8]| {
         let path = alloc::format!("/bin/{name}");
         let path: &'static str = alloc::boxed::Box::leak(path.into_boxed_str());
-        Tool::new(k, path, &[], |p, _fds, _files| process::startup(p))
+        Tool::new(k, path, |p, _fds, _files| process::startup(p))
             .identity(name)
-            .files("/bin", Tree::empty().file(&path[4..], bytes))
+            .mount_read_only("/bin", Tree::empty().file(&path[4..], bytes))
     };
     let script = bad("script", b"#!/bin/sh\necho hi\n");
     // Its headers, not the segments they point to.
     let truncated = bad("truncated", &crash_elf[..256]);
     async move {
-        let status = wait(crash.run(&["crash"], &[])).await;
+        let status = wait(crash.run(&["crash"])).await;
         println!("crash: exit {status}");
-        let status = wait(crash.run(&["sp0"], &[])).await;
+        let status = wait(crash.run(&["sp0"])).await;
         println!("handler with sp near 0: exit {status}");
-        let status = wait(crash.run(&["ctid"], &[])).await;
+        let status = wait(crash.run(&["ctid"])).await;
         println!("misaligned clear-child-tid: exit {status}");
-        let status = wait(crash.run(&["rip"], &[])).await;
+        let status = wait(crash.run(&["rip"])).await;
         println!("handler returning to a bad pc: exit {status}");
-        let status = wait(crash.run(&["spinner"], &[])).await;
+        let status = wait(crash.run(&["spinner"])).await;
         println!("exit while a thread spins: exit {status}");
         #[cfg(target_arch = "aarch64")]
         {
-            let status = wait(crash.run(&["dit"], &[])).await;
+            let status = wait(crash.run(&["dit"])).await;
             println!("DIT kept through a handler: exit {status}");
         }
         #[cfg(target_arch = "x86_64")]
         {
-            let status = wait(crash.run(&["fs"], &[])).await;
+            let status = wait(crash.run(&["fs"])).await;
             println!("arch_prctl to a bad FS base: exit {status}");
         }
-        let status = wait(aborted(script.run(&[], &[]))).await;
+        let status = wait(aborted(script.run(&[]))).await;
         println!("a script as the binary: exit {status}");
-        let status = wait(aborted(truncated.run(&[], &[]))).await;
+        let status = wait(aborted(truncated.run(&[]))).await;
         println!("a truncated ELF: exit {status}");
-        let status = wait(crash.run(&[], &[])).await;
+        let status = wait(crash.run(&[])).await;
         println!("after it: exit {status}");
         status
     }

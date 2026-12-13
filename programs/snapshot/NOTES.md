@@ -1,6 +1,6 @@
 # snapshot
 
-Kernel for a tool whose executions continue a snapshot (`Tool::snapshot`).
+Kernel for a tool whose executions continue a snapshot (`Tool::start`).
 `bin/snap` (`user/snap.rs`, musl with pthreads) reads `/in/config`,
 makes an eventfd and an epoll instance watching it, starts a helper
 thread that waits in `epoll_wait`, sleeps 10 ms (so the helper waits

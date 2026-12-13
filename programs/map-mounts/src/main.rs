@@ -49,7 +49,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
         }
         Err(Errno::EEXIST) // `/` is there
     };
-    let generate = Tool::new(k, "/bin/gen", &["/", "/config"], move |p, fds, files| {
+    let generate = Tool::new(k, "/bin/gen", move |p, fds, files| {
         process::startup(p);
         fd::io(p, fds);
         purebin_machine::syscalls!(p, {
@@ -57,7 +57,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
             MKDIRAT => edit,
         });
     })
-    .files(
+    .mount_read_only(
         "/bin",
         Tree::empty().file(
             "/gen",
@@ -73,7 +73,9 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
             .filter(|p| p.ends_with(".def"))
             .map(|path| {
                 generate
-                    .run(&[&path], &[input.into(), config.into()])
+                    .mount("/", input)
+                    .mount("/config", config)
+                    .run(&[&path])
                     .into()
             })
             .collect()

@@ -31,9 +31,9 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     // executes. The second takes the first's output, so it runs after it
     // and their lines come in this order.
     let say = say(k);
-    let hello = say.run(&["hello from the goal"], &[Tree::empty().into()]);
-    let fails = say.run(&["fails ran", "3"], &[hello.into()]);
-    let _unneeded = say.run(&["unneeded ran"], &[Tree::empty().into()]);
+    let hello = say.mount("/in", Tree::empty()).run(&["hello from the goal"]);
+    let fails = say.mount("/in", hello).run(&["fails ran", "3"]);
+    let _unneeded = say.mount("/in", Tree::empty()).run(&["unneeded ran"]);
 
     // A map whose tree nobody mounts.
     let input = Source::new();
@@ -41,7 +41,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let net = Net::new();
     let cache = purebin_cache::open(k, net, purebin_cache::host_cache!());
     cache.use_for_runs(); // every run answered from the cache when it can be
-    let generate = Tool::new(k, "/bin/gen", &["/"], |p, fds, files| {
+    let generate = Tool::new(k, "/bin/gen", |p, fds, files| {
         process::startup(p);
         fd::io(p, fds);
         purebin_machine::syscalls!(p, {
@@ -49,7 +49,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
             MKDIRAT => files.mkdirat(),
         });
     })
-    .files(
+    .mount_read_only(
         "/bin",
         Tree::empty().file(
             "/gen",
@@ -61,7 +61,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
             .into_iter()
             .filter_map(|p| String::from_utf8(p).ok())
             .filter(|p| p.ends_with(".def"))
-            .map(|path| generate.run(&[&path], &[input.into()]).into())
+            .map(|path| generate.mount("/", input).run(&[&path]).into())
             .collect()
     });
 
@@ -85,13 +85,13 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
 /// The tool "say" (`user/say.rs`) prints its first argument and exits with
 /// its second (0 if none). Its input (at `/in`) only orders runs.
 fn say(k: &mut Kernel) -> &'static Tool {
-    Tool::new(k, "/bin/say", &["/in"], |p, fds, _| {
+    Tool::new(k, "/bin/say", |p, fds, _| {
         process::startup(p);
         purebin_machine::syscalls!(p, {
             WRITEV => fds.writev(),
         });
     })
-    .files(
+    .mount_read_only(
         "/bin",
         Tree::empty().file("/say", purebin_machine::include_aligned!("../bin/say")),
     )

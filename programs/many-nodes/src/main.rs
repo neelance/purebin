@@ -18,21 +18,21 @@ purebin_machine::entry!(setup);
 const DEPTH: usize = 300;
 
 fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
-    let hello = Tool::new(k, "/bin/hello", &[], |p, _, _| {
+    let hello = Tool::new(k, "/bin/hello", |p, _, _| {
         purebin_machine::syscalls!(p, {
             SET_TID_ADDRESS => process::set_tid_address,
             WRITE           => console::write,
             EXIT_GROUP      => process::exit,
         });
     })
-    .files(
+    .mount_read_only(
         "/bin",
         Tree::empty().file(
             "/hello",
             purebin_machine::include_aligned!("../../hello-asm/bin/hello"),
         ),
     );
-    let mut code: &'static dyn ExitCode = hello.run(&[], &[]);
+    let mut code: &'static dyn ExitCode = hello.run(&[]);
     for _ in 0..DEPTH {
         code = purebin_run::graph::first_failure(&[code]);
     }

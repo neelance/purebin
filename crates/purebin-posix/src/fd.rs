@@ -134,7 +134,7 @@ pub trait OpenFile: Any {
         false
     }
     /// A copy for a clone of its process, one going on from a stopped one
-    /// (`purebin_run::Tool::snapshot`). The copy starts with this one's
+    /// (`purebin_run::Tool::start`). The copy starts with this one's
     /// state and changes apart from it. What it shares with other open
     /// files of the process (a pipe's ends share their buffer) their
     /// copies share too: `copies` hands out one copy of each shared part.

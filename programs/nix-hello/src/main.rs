@@ -34,7 +34,6 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let tool = Tool::new(
         k,
         hello.file("bin/hello"),
-        &["/nix/store"],
         |p, fds, files| {
             fs::glibc(p, fds, files);
             purebin_machine::syscalls!(p, {
@@ -44,7 +43,9 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
         },
     );
     let store = hello.store();
-    let run = tool.run(&["--greeting=Hello from the Nix store!"], &[store.into()]);
+    let run = tool
+        .mount("/nix/store", store)
+        .run(&["--greeting=Hello from the Nix store!"]);
     // The run's status; once known, what its /nix/store held: only hello's
     // closure, not the fetcher's curl, which the same downloads' store has
     // too.

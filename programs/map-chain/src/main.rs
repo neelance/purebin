@@ -66,7 +66,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let cache = purebin_cache::open(k, net, purebin_cache::host_cache!());
     cache.use_for_runs(); // every run answered from the cache when it can be
 
-    let generate = Tool::new(k, "/bin/gen", &["/"], |p, fds, files| {
+    let generate = Tool::new(k, "/bin/gen", |p, fds, files| {
         process::startup(p);
         fd::io(p, fds);
         purebin_machine::syscalls!(p, {
@@ -74,7 +74,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
             MKDIRAT => files.mkdirat(),
         });
     })
-    .files(
+    .mount_read_only(
         "/bin",
         Tree::empty().file(
             "/gen",
@@ -82,7 +82,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
         ),
     );
     // "size" (`user/size.rs`), with gen's output at `/`.
-    let size = Tool::new(k, "/bin/size", &["/"], c_syscalls).files(
+    let size = Tool::new(k, "/bin/size", c_syscalls).mount_read_only(
         "/bin",
         Tree::empty().file("/size", purebin_machine::include_aligned!("../bin/size")),
     );
@@ -94,9 +94,9 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
             .filter_map(|p| String::from_utf8(p).ok())
             .filter(|p| p.ends_with(".def"))
             .map(|path| {
-                let a = generate.run(&[&path], &[input.into()]);
+                let a = generate.mount("/", input).run(&[&path]);
                 let h = alloc::format!("{}.h", path.trim_end_matches(".def"));
-                size.run(&[&h], &[a.output().into()]).into()
+                size.mount("/", a.output()).run(&[&h]).into()
             })
             .collect()
     });

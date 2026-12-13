@@ -25,18 +25,18 @@ purebin_machine::entry!(setup);
 const NAP: &[u8] = purebin_machine::include_aligned!("../bin/nap");
 
 fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
-    let limited = Tool::new(k, "/bin/nap", &[], c_syscalls)
-        .root(Tree::empty().dir("/work"))
-        .files("/bin", Tree::empty().file("/nap", NAP))
+    let limited = Tool::new(k, "/bin/nap", c_syscalls)
+        .mount("/", Tree::empty().dir("/work"))
+        .mount_read_only("/bin", Tree::empty().file("/nap", NAP))
         .max_executions(2);
-    let free = Tool::new(k, "/bin/nap", &[], c_syscalls)
-        .root(Tree::empty().dir("/work"))
-        .files("/bin", Tree::empty().file("/nap", NAP))
+    let free = Tool::new(k, "/bin/nap", c_syscalls)
+        .mount("/", Tree::empty().dir("/work"))
+        .mount_read_only("/bin", Tree::empty().file("/nap", NAP))
         .max_executions(4);
-    let mut codes: [&'static dyn ExitCode; 8] = [limited.run(&["a"], &[]); 8];
+    let mut codes: [&'static dyn ExitCode; 8] = [limited.run(&["a"]); 8];
     for (i, name) in ["a", "b", "c", "d"].into_iter().enumerate() {
-        codes[i] = limited.run(&[name], &[]);
-        codes[4 + i] = free.run(&[name], &[]);
+        codes[i] = limited.run(&[name]);
+        codes[4 + i] = free.run(&[name]);
     }
     let all = graph::first_failure(&codes);
     async move {
@@ -55,7 +55,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
             ["a", "b", "c", "d"]
                 .into_iter()
                 .filter(|n| {
-                    let out = tool.run(&[n], &[]).output().tree();
+                    let out = tool.run(&[n]).output().tree();
                     out.contains(&format!("/work/out/{n}"))
                 })
                 .count()

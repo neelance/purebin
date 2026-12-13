@@ -1,12 +1,12 @@
 //! The build engine: tools, their runs, and the graph's evaluator
 //! ([`graph`], [`wait`]).
 //!
-//! A [`Tool`] is a program, the harness's setup for its processes, and the
-//! mount points where each execution gets its inputs. A [`Run`] is a tool
-//! with given arguments and inputs. An execution is a process doing a run;
-//! a run answered from the action cache needs none. A tool's executions
-//! are pooled: each worker reuses one image of the tool's program, and
-//! gives its run the result when the process exits.
+//! A [`Tool`] is a chain of stages: a program, the harness's setup for
+//! its processes, and what each execution mounts, each stage adding one
+//! thing. A [`Run`] is a stage with given arguments. An execution is a
+//! process doing a run; a run answered from the action cache needs none.
+//! A tool's executions are pooled: each worker reuses one image of the
+//! program, and gives its run the result when the process exits.
 //!
 //! A server is a run whose execution doesn't end
 //! (`k.serve(purebin_run::wait(run))`). Its clients see it through
@@ -99,7 +99,7 @@ pub(crate) fn now_ms() -> u64 {
     clock::uptime_ns() / 1_000_000
 }
 
-/// An input of a run, mounted at one of its tool's mount points: any
+/// An input of a run, mounted by one of its tool's stages: any
 /// variable, such as a tree, another run's output or a host directory.
 #[derive(Clone, Copy)]
 pub struct In(&'static dyn Var);
@@ -125,8 +125,8 @@ impl In {
         Reads::hold_in(self.0, set)
     }
 
-    /// Identifies the variable: [`Tool::run`] reuses a run asked for again
-    /// with the same inputs.
+    /// Identifies the variable: [`Tool::mount`] gives the same stage
+    /// when asked again with the same input.
     #[doc(hidden)]
     pub fn id(self) -> usize {
         self.0 as *const dyn Var as *const () as usize
@@ -277,7 +277,7 @@ impl Run {
     }
 
     /// `from`'s execution goes on in `to`'s, a clone of its process
-    /// stopped as a snapshot (`Tool::snapshot`).
+    /// stopped as a snapshot ([`Tool::start`]).
     fn continued_in(&self, from: &'static Worker, to: &'static Worker) {
         let mut state = self.state.borrow_mut();
         if matches!(*state, State::Running(w) if ptr::eq(w, from)) {
@@ -376,7 +376,7 @@ impl Run {
     /// True if it's aborted and the backoff ([`retry_wait`]) is over.
     fn retry_due(&self) -> bool {
         let (n, at) = self.aborts.get();
-        self.aborted() && now_ms() >= at + retry_wait(n, self.tool.retry.get())
+        self.aborted() && now_ms() >= at + retry_wait(n, self.tool.retry)
     }
 
     /// How often it got a good output (exit status 0), executed or from
@@ -398,8 +398,8 @@ impl Run {
     }
 
     /// A hash of what its result depends on: its key (tool, arguments,
-    /// environment, label), its inputs' tree hashes, and its tool's own
-    /// trees (root and files, the binary among them). While it executes,
+    /// environment, label) and its inputs' tree hashes (every mount, the
+    /// binary's among them). While it executes,
     /// the inputs are those the execution started with, so a change the
     /// execution didn't read leaves the identity as it is. Same identity,
     /// same result: a server serves the same answers (`purebin_net`'s
@@ -422,12 +422,7 @@ impl Run {
             k.env.join("\0"),
             k.identity
         );
-        let own = self
-            .tool
-            .root_base()
-            .into_iter()
-            .chain(self.tool.own_files().into_iter().map(|(_, v)| v));
-        for h in hashes.into_iter().chain(own.map(|v| v.tree().hash())) {
+        for h in hashes {
             text.push('\0');
             text += &hash::hex(&h);
         }
@@ -460,14 +455,11 @@ impl Run {
     /// `each` of its result's read sets, with its mount point.
     fn result_read_sets<T>(&self, each: impl Fn(&str, &[u8]) -> T) -> Vec<T> {
         let read = self.read.borrow();
-        let root = self.tool.root_base().map(|_| "/");
-        let own = self.tool.own_files().into_iter().map(|(at, _)| at);
         self.tool
+            .shape
             .points
             .iter()
-            .copied()
-            .chain(root)
-            .chain(own)
+            .map(|(at, _)| *at)
             .zip(read.iter())
             .filter_map(|(at, set)| set.as_ref().map(|set| each(at, set)))
             .collect()
@@ -482,7 +474,7 @@ impl Run {
 
     /// The dashboard lists it after the others ([`Tool::shown_last`]).
     pub fn shown_last(&self) -> bool {
-        self.tool.last.get()
+        self.tool.last
     }
 
     /// A file of its output can't be had (the engine's copy is gone): it
@@ -602,24 +594,16 @@ impl Run {
         }
         let label = self.label();
         let inputs = &self.inputs;
-        // A stored record holds if the inputs, the tool's root and its own
-        // files show now what the record read of them. The root and own
-        // files count because a labelled tool's records outlive the kernel
-        // that made them.
-        let own: Vec<&'static dyn Var> = self
-            .tool
-            .root_base()
-            .into_iter()
-            .chain(self.tool.own_files().into_iter().map(|(_, v)| v))
-            .collect();
+        // A stored record holds if every mount shows now what the record
+        // read of it: the tool's own trees count too, because a labelled
+        // tool's records outlive the kernel that made them.
         let observe = |shapes: &[Set]| -> Option<Vec<Set>> {
-            if shapes.len() != inputs.len() + own.len() {
+            if shapes.len() != inputs.len() {
                 return None;
             }
             inputs
                 .iter()
                 .map(|i| i.var())
-                .chain(own.iter().copied())
                 .zip(shapes)
                 .map(|(var, shape)| observed(var, shape))
                 .collect()
@@ -630,7 +614,7 @@ impl Run {
             self.started_ms.set(now_ms());
             let me = *self.me.get().expect("a run knows itself");
             *self.started_with.borrow_mut() = self.hashes();
-            let w = self.tool.spawn(me, inputs);
+            let w = self.tool.spawn(me);
             started = Some(w);
             w as &'static dyn Node
         };
@@ -825,7 +809,7 @@ impl Run {
     /// the action cache ([`FileSystem::fetch`]). False while they're
     /// coming.
     fn binary_here(&self) -> bool {
-        let path = self.tool.path;
+        let path = self.tool.shape.path;
         let under = |at: &str| -> Option<&str> {
             if at == "/" {
                 return Some(path.trim_start_matches('/'));
@@ -834,10 +818,11 @@ impl Run {
         };
         let Some((rel, input)) = self
             .tool
+            .shape
             .points
             .iter()
             .zip(&self.inputs)
-            .filter_map(|(at, i)| Some((at.len(), under(at)?, i)))
+            .filter_map(|((at, _), i)| Some((at.len(), under(at)?, i)))
             .max_by_key(|(len, ..)| *len)
             .map(|(_, rel, i)| (rel, i))
         else {

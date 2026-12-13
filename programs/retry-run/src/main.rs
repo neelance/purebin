@@ -1,6 +1,6 @@
 //! Kernel for a run whose executions the kernel aborts. The tool "writer"
 //! (`programs/waitpid-kill`'s `bin/writer`) writes 1 MiB to `/tmp/big` in
-//! a root (`Tool::root`) that may hold 256 KiB, so its execution is
+//! a root (`Tool::mount` at `/`) that may hold 256 KiB, so its execution is
 //! aborted: out of RAM, which isn't a result of its inputs. Its status is
 //! known at once (104), and the run is executed again after the tool's
 //! backoff (50 ms, then 100 ms) without any input changing. The exit code
@@ -46,7 +46,7 @@ impl ExitCode for Thrice {
 }
 
 fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
-    let tool = Tool::new(k, "/bin/writer", &[], |p, fds, files| {
+    let tool = Tool::new(k, "/bin/writer", |p, fds, files| {
         files.ram_limit(256 << 10); // the writer wants 1 MiB
         process::startup(p);
         mem::heap(p);
@@ -55,18 +55,18 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
             OPENAT => files.openat(),
         });
     })
-    .files(
+    .mount_read_only(
         "/bin",
         Tree::empty().file(
             "/writer",
             purebin_machine::include_aligned!("../../waitpid-kill/bin/writer"),
         ),
-    );
-    tool.root(Tree::empty().dir("/tmp"))
-        .retry_backoff(50, 1_000);
-    let run = tool.run(&[], &[]);
+    )
+    .mount("/", Tree::empty().dir("/tmp"))
+    .retry_backoff(50, 1_000);
+    let run = tool.run(&[]);
 
-    let refused = Tool::new(k, "/bin/writer", &[], |p, fds, _files| {
+    let refused = Tool::new(k, "/bin/writer", |p, fds, _files| {
         process::startup(p);
         mem::heap(p);
         fd::io(p, fds);
@@ -74,15 +74,15 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
             OPENAT => |ctx, _args| Err(ctx.unsupported(format_args!("this kernel opens no files"))),
         });
     })
-    .files(
+    .mount_read_only(
         "/bin",
         Tree::empty().file(
             "/writer",
             purebin_machine::include_aligned!("../../waitpid-kill/bin/writer"),
         ),
-    );
-    refused.retry_backoff(50, 1_000);
-    let refused = refused.run(&[], &[]);
+    )
+    .retry_backoff(50, 1_000);
+    let refused = refused.run(&[]);
     let thrice: &'static Thrice = Box::leak(Box::new(Thrice(run, refused)));
     let start = clock::uptime_ns();
     async move {

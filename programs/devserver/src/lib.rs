@@ -68,30 +68,26 @@ pub fn setup(
     let app = app.into();
     let node = *node;
     cache.use_for_runs(); // runs (npm's) answered from the cache when they can be
-    let npm_tool = node.npm_tool(k, snapshot, &["/app"], |_, fds, _| {
-        // Its summary ("added 2 packages in 774ms") isn't the kernel's output.
-        fds.stdout_to_stderr();
-    });
+    let npm_tool = node
+        .npm_tool(k, snapshot)
+        .mount("/app", app)
+        .setup(|_, fds, _| {
+            // Its summary ("added 2 packages in 774ms") isn't the kernel's output.
+            fds.stdout_to_stderr();
+        });
     // Its errors and summary are on the dashboard.
-    let npm = npm_tool.install(&["--prefix", "/app", "--loglevel=error"], &[app.into()]);
+    let npm = npm_tool.install(&["--prefix", "/app", "--loglevel=error"]);
 
-    // The server's sockets are in the scenario's network namespace.
-    let server_tool = node.node_tool(
-        k,
-        &["/nix/store", "/app", "/app/node_modules"],
-        move |p, fds, _| {
-            Sockets::new(net, fds).register(p);
-        },
-    );
     let node_modules = npm.output().at("/app/node_modules");
-    let server = server_tool.run(
-        &["/app/server.js"],
-        &[
-            node.store().into(),
-            app.into(),
-            fs::last_ready(node_modules).into(),
-        ],
-    );
+    let server = node
+        .tool(k)
+        .mount("/app", app)
+        .mount("/app/node_modules", fs::last_ready(node_modules))
+        // The server's sockets are in the scenario's network namespace.
+        .setup(move |p, fds, _| {
+            Sockets::new(net, fds).register(p);
+        })
+        .run(&["/app/server.js"]);
     k.serve(purebin_run::wait(server));
 
     // A dashboard showing what each program read, why it restarted and what

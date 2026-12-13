@@ -44,15 +44,15 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
         ("make check fail", v0.file("/in.txt", b"fail\n")),
         ("a new input", v0.file("/in.txt", b"two\n")),
     ];
-    let copy = Tool::new(k, "/bin/copy", &["/"], c_syscalls).files(
+    let copy = Tool::new(k, "/bin/copy", c_syscalls).mount_read_only(
         "/bin",
         Tree::empty().file("/copy", purebin_machine::include_aligned!("../bin/copy")),
     );
     let args = &["/in.txt"];
-    let check = copy.run(args, &[input.into()]);
+    let check = copy.mount("/", input).run(args);
     let checked = check.output();
-    let strict = copy.run(args, &[checked.into()]);
-    let lenient = copy.run(args, &[fs::last_ready(checked).into()]);
+    let strict = copy.mount("/", checked).run(args);
+    let lenient = copy.mount("/", fs::last_ready(checked)).run(args);
     // Known once all three succeeded, or as soon as one failed; strict
     // then waits, its status unknown.
     let all = graph::first_failure(&[check, strict, lenient]);

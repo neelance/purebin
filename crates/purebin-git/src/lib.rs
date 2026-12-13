@@ -9,7 +9,7 @@
 //! git.allow(purebin_net::outbound!("github.com", 443));            // where git may connect
 //! let main = git.resolve(URL, "main", purebin_run::world());          // the branch, as of the world state
 //! let src = git.checkout(URL, main);                                // or a commit id: git.checkout(URL, "7fd1a60...")
-//! let run = tool.run(&[], &[src.into()]);                // read-only, tracked; executes once it's here
+//! let run = tool.mount("/src", src).run(&[]);           // tracked; executes once it's here
 //! ```
 //!
 //! **Revisions.** A checkout takes a full commit id: 40 hex digits in a
@@ -290,12 +290,10 @@ impl Node for Checkout {
 pub struct Git {
     cache: &'static Cache,
     net: &'static Net,
-    /// Each git command is a run of this tool on its root, its store and
-    /// the world at `/world` (an empty tree for a clone). Its output holds
-    /// the clone at `/repo` and its stdout at `/stdout`.
+    /// Each git command is a run of this tool, its root and store mounted,
+    /// with the world at `/world` (an empty tree for a clone). Its output
+    /// holds the clone at `/repo` and its stdout at `/stdout`.
     tool: &'static Tool,
-    root: &'static dyn Var,
-    store: &'static dyn Var,
     no_world: &'static dyn Var,
     /// Where `git-remote-https` may connect.
     outbound: &'static RefCell<Vec<&'static HostOutbound>>,
@@ -338,7 +336,6 @@ impl Git {
         let tool = Tool::new(
             k,
             git.file("bin/git"),
-            &["/", "/nix/store", "/world"],
             move |p, fds, files| {
                 files.mount("/dev", Dev::new());
                 procs.started(p, fds, files);
@@ -346,17 +343,26 @@ impl Git {
                 syscalls::git(p, fds, procs);
             },
         );
-        tool.env(Box::leak(
-            alloc::vec![
-                "HOME=/root",
-                "GIT_CONFIG_NOSYSTEM=1",
-                "GIT_TERMINAL_PROMPT=0",
-                leak_str(format!("SSL_CERT_FILE={CACERT}/etc/ssl/certs/ca-bundle.crt").as_bytes())
-            ]
-            .into_boxed_slice(),
-        ));
-        tool.stdout_to("/stdout").identity("purebin-git 3");
-        let git_t = tool.program();
+        let tool = tool
+            .env(Box::leak(
+                alloc::vec![
+                    "HOME=/root",
+                    "GIT_CONFIG_NOSYSTEM=1",
+                    "GIT_TERMINAL_PROMPT=0",
+                    leak_str(
+                        format!("SSL_CERT_FILE={CACERT}/etc/ssl/certs/ca-bundle.crt").as_bytes()
+                    )
+                ]
+                .into_boxed_slice(),
+            ))
+            .stdout_to("/stdout")
+            .identity("purebin-git 3")
+            // /etc/hosts holds the hosts it may reach, resolved at boot.
+            .mount("/", net.with_hosts(root))
+            .mount("/nix/store", store);
+        let no_world = Tree::empty().var();
+        // Its runs' program: every world is mounted at the same point.
+        let git_t = tool.mount("/world", no_world).program();
         // Its children, until they exec git again.
         procs.adopt(git_t, move |p, fds, files| {
             syscalls::common(p, fds, files, procs);
@@ -372,10 +378,7 @@ impl Git {
             cache,
             net,
             tool,
-            // /etc/hosts holds the hosts it may reach, resolved at boot.
-            root: net.with_hosts(root),
-            store,
-            no_world: Tree::empty().var(),
+            no_world,
             outbound,
             checkouts: RefCell::default(),
             running: RefCell::new(None),
@@ -421,10 +424,7 @@ impl Git {
         name: &'static str,
         world: impl Into<In>,
     ) -> &'static Resolved {
-        let run = self.tool.run(
-            &["ls-remote", url, name],
-            &[self.root.into(), self.store.into(), world.into()],
-        );
+        let run = self.tool.mount("/world", world).run(&["ls-remote", url, name]);
         Box::leak(Box::new(Resolved { url, name, run }))
     }
 
@@ -527,10 +527,10 @@ impl Git {
                     c.url,
                     "/repo",
                 ];
-                let run = self.tool.run(
-                    &[format, &clone].concat(),
-                    &[self.root.into(), self.store.into(), self.no_world.into()],
-                );
+                let run = self
+                    .tool
+                    .mount("/world", self.no_world)
+                    .run(&[format, &clone].concat());
                 *self.running.borrow_mut() = Some((c, run));
                 c.phase.set(Phase::Cloning);
                 true
