@@ -45,8 +45,8 @@
 //! A file may be here only by its hash and size, its bytes fetched when a
 //! program opens it ([`Fetch`]), e.g. in a tree read from the action
 //! cache. Its hash is the same as if its bytes were here, and opening it
-//! waits for them ([`FileSystem::fetch`]). The source keeps the bytes
-//! once they came; the tree asks it.
+//! waits for them ([`FileSystem::fetch`]). The file's [`Fetch`], a
+//! shared future, keeps the bytes once they came.
 //!
 //! File contents are [`Bytes`]: embedded, or frames shared with whoever
 //! else holds them (the layer a run wrote them in, a program mapping
@@ -194,8 +194,8 @@ struct File {
 
 enum Contents {
     Here(Bytes),
-    /// A fetched file: where its bytes come from, which keeps them once
-    /// they came, and their SHA-256.
+    /// A fetched file: the future of its bytes, which keeps them once they
+    /// came, and their SHA-256.
     Fetched(Fetch, [u8; 32]),
 }
 
