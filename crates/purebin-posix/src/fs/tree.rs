@@ -1248,37 +1248,6 @@ impl Tree {
         }
     }
 
-    /// Everything in `fs` as a tree: files, directories, links. The files'
-    /// bytes are shared, not copied. A name that isn't UTF-8 has its bad
-    /// bytes replaced (U+FFFD).
-    pub fn from_fs(fs: &'static dyn FileSystem) -> Tree {
-        let mut b = TreeBuilder::new();
-        for (path, node) in super::walk(fs) {
-            let path = String::from_utf8_lossy(&path);
-            let path = &*path;
-            let st = fs.stat(node);
-            match st.file_type() {
-                S_IFDIR => b.dir(path),
-                S_IFLNK => b.symlink(
-                    path,
-                    &fs.readlink(node).unwrap_or_else(|| Rc::from(&b""[..])),
-                ),
-                _ => {
-                    let bytes = fs
-                        .contents(node)
-                        .or_else(|| {
-                            super::read_all(fs, node)
-                                .ok()
-                                .and_then(|d| Bytes::copy_of(&d))
-                        })
-                        .unwrap_or(Bytes::EMPTY);
-                    b.file_bytes(path, bytes)
-                }
-            }
-        }
-        b.finish()
-    }
-
     /// Each absolute path in it and what is there, parents first. Each
     /// file is fetched ([`Fetch`]); one that can't be yet has no bytes
     /// ([`Item::File`]). Paths
@@ -1499,30 +1468,6 @@ impl TreeBuilder {
     /// A symbolic link at `path` to `target`.
     pub fn symlink(&mut self, path: &str, target: &[u8]) {
         self.put(path, Some(Build::Done(Entry::Link(Rc::from(target)))));
-    }
-
-    /// Everything at the top of `tree` at the top of this one, shared.
-    /// Directories of the same name are merged. Panics if `tree`'s
-    /// contents aren't here yet.
-    pub fn merge(&mut self, tree: &Tree) {
-        let root = tree.root_dir(format_args!("merge"));
-        for (name, e) in root.entries() {
-            match (e, self.root.entries.get(name)) {
-                (Entry::Dir(_), Some(_)) => {
-                    let sub = self.root.sub(name);
-                    if let Entry::Dir(d) = e {
-                        for (n, e) in d.entries() {
-                            sub.entries.insert(n.clone(), Build::Done(e.clone()));
-                        }
-                    }
-                }
-                _ => drop(
-                    self.root
-                        .entries
-                        .insert(name.clone(), Build::Done(e.clone())),
-                ),
-            }
-        }
     }
 
     pub fn finish(self) -> Tree {

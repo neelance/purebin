@@ -638,17 +638,11 @@ impl Var for ClosureStore {
                 for c in &self.closures {
                     c.nix.members(&c.top, &mut members);
                 }
-                let mut b = TreeBuilder::new();
-                for base in &members {
-                    if let Some(t) = self.closures[0]
-                        .nix
-                        .path(base)
-                        .and_then(|p| p.tree.borrow().clone())
-                    {
-                        b.merge(&t);
-                    }
-                }
-                b.finish().named(self.identity.clone())
+                let trees: Vec<Tree> = members
+                    .iter()
+                    .filter_map(|base| self.closures[0].nix.path(base)?.tree.borrow().clone())
+                    .collect();
+                Tree::overlay(&trees).named(self.identity.clone())
             })
             .clone()
     }

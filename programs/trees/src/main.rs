@@ -20,7 +20,7 @@ use futures_channel::oneshot;
 use futures_util::FutureExt;
 use purebin_machine::syscall::{Ctx, Errno, SysResult};
 use purebin_machine::{Bytes, Kernel, Process, hash, println};
-use purebin_posix::fd::Fds;
+use purebin_posix::fd::{Fds, S_IFDIR, S_IFLNK};
 use purebin_posix::fs::{
     Access, FileSystem, Files, Item, Listed, Listing, Load, Lost, Source, Tree,
     TreeBuilder, TreeFs, Var,
@@ -59,7 +59,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let view: &'static TreeFs = Box::leak(Box::new(t2.view()));
     println!(
         "t2's view, read back, hashes as t2: {}",
-        Tree::from_fs(view).hash() == t2.hash()
+        read_back(view).hash() == t2.hash()
     );
     // Overlaid: directories in both are overlaid; anything else in both is
     // the upper's.
@@ -341,4 +341,19 @@ fn c_syscalls(p: &Process, fds: &'static Fds, files: &'static Files) {
 /// `paths` as text, for printing.
 fn texts(paths: Vec<Vec<u8>>) -> Vec<String> {
     paths.iter().map(|p| String::from_utf8_lossy(p).into_owned()).collect()
+}
+
+/// Everything in `fs` as a tree, read through the file system's own
+/// calls: files (their bytes shared), directories, links.
+fn read_back(fs: &'static dyn FileSystem) -> Tree {
+    let mut b = TreeBuilder::new();
+    for (path, node) in purebin_posix::fs::walk(fs) {
+        let path = str::from_utf8(&path).expect("the test's names are text");
+        match fs.stat(node).file_type() {
+            S_IFDIR => b.dir(path),
+            S_IFLNK => b.symlink(path, &fs.readlink(node).expect("a link has a target")),
+            _ => b.file_bytes(path, fs.contents(node).expect("a tree's file is here")),
+        }
+    }
+    b.finish()
 }
