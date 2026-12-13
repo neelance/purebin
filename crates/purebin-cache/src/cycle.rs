@@ -320,7 +320,7 @@ impl Cache {
             for l in c.lookups {
                 if l.want.borrow().is_empty() {
                     l.queued.set(false);
-                    for w in mem::take(&mut *l.wakers.borrow_mut()) {
+                    if let Some(w) = l.waker.take() {
                         w.wake();
                     }
                     let waited = t - l.since.get();

@@ -189,6 +189,7 @@ use core::task::{Poll, Waker, ready};
 use core::{mem, str};
 
 use futures_util::FutureExt;
+use futures_util::future::{LocalBoxFuture, Shared};
 use purebin_graph::{Node, Step};
 use purebin_machine::hash::Sha256;
 use purebin_machine::{Bytes, Ended, Errno, Kernel, Subsystem, clock, kernel_args};
@@ -384,8 +385,9 @@ pub struct Lookup {
     queued: Cell<bool>,
     /// When it was queued (`uptime_ns`), for the summary's waits.
     since: Cell<u64>,
-    /// Woken when it's done, for the futures of a [`Blob`]'s files.
-    pub(crate) wakers: RefCell<Vec<Waker>>,
+    /// Woken when it's done: a [`Blob`]'s load, the one future that
+    /// waits for a lookup.
+    pub(crate) waker: RefCell<Option<Waker>>,
     /// True if it reads a file's bytes for a program that opened it
     /// ([`Blob`]): the summary counts those apart.
     pub(crate) on_demand: Cell<bool>,
@@ -503,7 +505,7 @@ impl Cache {
             want_sizes: RefCell::default(),
             queued: Cell::new(false),
             since: Cell::new(0),
-            wakers: RefCell::default(),
+            waker: RefCell::default(),
             on_demand: Cell::new(false),
         })
     }
@@ -1150,7 +1152,8 @@ impl Cache {
         }
         let mut tree = TreeBuilder::new();
         let path = |p: &[u8]| String::from_utf8_lossy(&[b"/", p].concat()).into_owned();
-        let mut blobs: BTreeMap<Vec<u8>, Rc<Blob>> = BTreeMap::new();
+        // Each blob, and its load, which its files' futures share.
+        let mut blobs: BTreeMap<Vec<u8>, (Rc<Blob>, BlobBytes)> = BTreeMap::new();
         for (chunk, range) in &lines {
             let line = &chunk[range.clone()];
             let f: Vec<&[u8]> = line.splitn(fields(line), |&b| b == b'\t').collect();
@@ -1193,22 +1196,21 @@ impl Cache {
             let Some(sha) = unhex(&file.hash) else {
                 return Poll::Ready(None);
             };
-            let blob = blobs.entry(blob.hash.clone()).or_insert_with(|| {
-                Rc::new(Blob {
+            let (blob, load) = blobs.entry(blob.hash.clone()).or_insert_with(|| {
+                let blob = Rc::new(Blob {
                     cache: l.cache,
                     r: blob,
                     parts: RefCell::default(),
-                    lookup: RefCell::new(None),
                     got: OnceCell::new(),
-                })
+                });
+                (blob.clone(), blob.load())
             });
             let index = {
                 let mut parts = blob.parts.borrow_mut();
                 parts.push((at, sha));
                 parts.len() - 1
             };
-            let blob = blob.clone();
-            let bytes = poll_fn(move |cx| blob.load(cx.waker()).map_ok(|all| all[index].clone()));
+            let bytes = load.clone().map(move |all| Ok(all?[index].clone()));
             tree.file_fetched(&path(p), file.size as usize, sha, bytes.boxed_local().shared());
         }
         let hashes: Vec<Vec<u8>> = blobs.keys().cloned().collect();
@@ -1217,12 +1219,12 @@ impl Cache {
         }
         let whole = match read {
             Read::Whole => true,
-            Read::BySize => read_whole(blobs.values().map(|b| b.r.size).sum()),
+            Read::BySize => read_whole(blobs.values().map(|(b, _)| b.r.size).sum()),
         };
         if whole {
             // Read with the manifest, by this lookup.
             let mut pending = false;
-            for b in blobs.values() {
+            for (b, _) in blobs.values() {
                 match l.blob(&b.r) {
                     Poll::Pending => pending = true,
                     Poll::Ready(data) => {
@@ -1664,38 +1666,36 @@ struct Blob {
     ///
     /// [`fill`]: Self::fill
     parts: RefCell<Vec<(Range<usize>, [u8; 32])>>,
-    /// Its read, while asked for.
-    lookup: RefCell<Option<Rc<Lookup>>>,
-    /// Its files' bytes once read. `None` if it's missing or damaged.
-    got: OnceCell<Option<Vec<Bytes>>>,
+    /// Its files' bytes once read: by its [`load`](Self::load), or with
+    /// the manifest (a tree read whole). `None` if it's missing or damaged.
+    got: OnceCell<Option<Rc<[Bytes]>>>,
 }
 
+/// A blob's files' bytes, to come ([`Blob::load`]), [`Lost`] if it's
+/// missing or damaged.
+type BlobBytes = Shared<LocalBoxFuture<'static, Result<Rc<[Bytes]>, Lost>>>;
+
 impl Blob {
-    /// Its files' bytes once read, [`Lost`] if it's missing or damaged.
-    /// Else they're asked for, `waker` is woken when they're read, and
-    /// this is pending.
-    fn load(&self, waker: &Waker) -> Poll<Result<&[Bytes], Lost>> {
-        if let Some(got) = self.got.get() {
-            return Poll::Ready(got.as_deref().ok_or(Lost));
-        }
-        if self.cache.evicted.borrow().contains(&self.r.hash) {
-            return Poll::Ready(self.fill(None).as_deref().ok_or(Lost));
-        }
-        let l = self
-            .lookup
-            .borrow_mut()
-            .get_or_insert_with(|| self.cache.lookup())
-            .clone();
-        {
-            let mut wakers = l.wakers.borrow_mut();
-            if !wakers.iter().any(|w| w.will_wake(waker)) {
-                wakers.push(waker.clone());
+    /// Its files' bytes: once a file is opened, read by a lookup of its
+    /// own, unless they came with the manifest (filled before any file's
+    /// future is polled: in the same [`Cache::tree`] call).
+    fn load(self: Rc<Self>) -> BlobBytes {
+        async move {
+            if self.got.get().is_none() && !self.cache.evicted.borrow().contains(&self.r.hash) {
+                let l = self.cache.lookup();
+                l.on_demand.set(true);
+                let data = poll_fn(|cx| {
+                    *l.waker.borrow_mut() = Some(cx.waker().clone());
+                    l.take(&self.r)
+                })
+                .await;
+                self.fill(data.as_deref());
             }
+            // Already filled, or missing (evicted).
+            self.fill(None).clone().ok_or(Lost)
         }
-        l.on_demand.set(true);
-        let data = ready!(l.take(&self.r));
-        *self.lookup.borrow_mut() = None;
-        Poll::Ready(self.fill(data.as_deref()).as_deref().ok_or(Lost))
+        .boxed_local()
+        .shared()
     }
 
     /// Its files' bytes from `data`, the blob read (checked against its
@@ -1704,7 +1704,7 @@ impl Blob {
     /// recorded lost: a miss for every tree in it this boot, never a
     /// wrong byte. A part that is the whole blob under the blob's own
     /// hash (an `f` line) isn't hashed again.
-    fn fill(&self, data: Option<&[u8]>) -> &Option<Vec<Bytes>> {
+    fn fill(&self, data: Option<&[u8]>) -> &Option<Rc<[Bytes]>> {
         self.got.get_or_init(|| {
             let parts = self.parts.borrow();
             let own = unhex(&self.r.hash);
@@ -1714,6 +1714,7 @@ impl Blob {
             };
             let got = data.filter(|d| parts.iter().all(|p| ok(d, p))).and_then(|d| {
                 Bytes::pack(&parts.iter().map(|(at, _)| &d[at.clone()]).collect::<Vec<_>>())
+                    .map(Rc::from)
             });
             if got.is_none() {
                 purebin_machine::klog!(
