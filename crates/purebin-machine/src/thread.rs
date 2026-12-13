@@ -545,11 +545,9 @@ impl Threads {
 }
 
 /// The running thread's id, in its process's domain. The main thread's is
-/// its process's pid.
+/// its process's pid. The core keeps it (`now_runs`): no lock is taken.
 pub fn current_tid() -> u64 {
-    let mut sched = sched();
-    let t = &mut *sched;
-    t.slots[t.current()].tid
+    cores::mine().tid.load(Relaxed)
 }
 
 /// The running thread, for reports: `t2`, or `d3 t2` outside the default

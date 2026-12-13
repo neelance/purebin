@@ -502,7 +502,7 @@ pub(crate) fn dispatch(frame: &mut TrapFrame) {
     let (handler, parked) = {
         let mut s = p.state();
         let handler = s.image().syscalls.get(nr).copied().flatten();
-        let tid = cores::mine().tid.load(Relaxed);
+        let tid = thread::current_tid();
         let parked = s.futures.iter().position(|f| f.tid == tid).map(|i| s.futures.swap_remove(i));
         (handler, parked)
     };
