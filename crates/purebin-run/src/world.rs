@@ -6,7 +6,7 @@ use alloc::string::String;
 use core::cell::OnceCell;
 
 use purebin_graph::Node;
-use purebin_machine::clock;
+use purebin_machine::{KernelLocked, clock};
 use purebin_posix::fs::{Tree, Var};
 
 /// The world's state for this boot ([`world`]).
@@ -33,10 +33,8 @@ pub struct World {
 /// boot's value gives its answers back while the cache holds them. It's
 /// fixed for the whole boot and logged when first used.
 pub fn world() -> &'static World {
-    static mut WORLD: OnceCell<&'static World> = OnceCell::new();
-    // SAFETY: used only with the kernel lock held, which no other core has then.
-    let cell = unsafe { &*core::ptr::addr_of!(WORLD) };
-    cell.get_or_init(|| {
+    static WORLD: KernelLocked<OnceCell<&'static World>> = KernelLocked::new(OnceCell::new());
+    WORLD.get_or_init(|| {
         let value = match purebin_machine::kernel_arg!("world", tracked) {
             Some(v) => {
                 purebin_machine::klog!("world: {v} (given)");

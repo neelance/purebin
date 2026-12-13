@@ -25,7 +25,9 @@
 use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::cell::{OnceCell, RefCell};
 
+use crate::cores::KernelLocked;
 use crate::record;
 
 /// A declared argument: the record xtask finds in the kernel image.
@@ -69,20 +71,19 @@ impl KernelArg {
     /// As [`get`](Self::get), for an argument declared `tracked`, which
     /// [`keyed`] leaves out.
     pub fn get_tracked(&'static self) -> Option<&'static str> {
-        // SAFETY: used only with the kernel lock held, which no other core has then.
-        unsafe { (*core::ptr::addr_of_mut!(TRACKED)).push(self.name()) };
+        TRACKED.borrow_mut().push(self.name());
         self.get()
     }
 }
 
 /// Arguments declared `tracked`, recorded as their declarations run.
-static mut TRACKED: Vec<&'static str> = Vec::new();
+static TRACKED: KernelLocked<RefCell<Vec<&'static str>>> =
+    KernelLocked::new(RefCell::new(Vec::new()));
 
 /// The arguments given at boot that are part of cached runs' keys: all
 /// but those declared `tracked`, as `name=value`, sorted.
 pub fn keyed() -> Vec<String> {
-    // SAFETY: as for TRACKED.
-    let tracked = unsafe { &*core::ptr::addr_of!(TRACKED) };
+    let tracked = TRACKED.borrow();
     let mut keyed: Vec<String> = given()
         .iter()
         .filter(|(n, _)| !tracked.contains(n))
@@ -117,20 +118,15 @@ macro_rules! kernel_arg {
 
 /// The arguments given, read once from fw_cfg.
 fn given() -> &'static [(&'static str, &'static str)] {
-    static mut GIVEN: Option<&'static [(&'static str, &'static str)]> = None;
-    // SAFETY: used only with the kernel lock held, which no other core has then.
-    unsafe {
-        if let Some(g) = GIVEN {
-            return g;
-        }
+    static GIVEN: KernelLocked<OnceCell<&'static [(&'static str, &'static str)]>> =
+        KernelLocked::new(OnceCell::new());
+    GIVEN.get_or_init(|| {
         let text = fw_cfg::file(b"opt/purebin/args").unwrap_or_default();
         let text = crate::leak_str(&text);
         let pairs: Vec<(&'static str, &'static str)> =
             text.lines().filter_map(|l| l.split_once('=')).collect();
-        let g: &'static [(&'static str, &'static str)] = Box::leak(pairs.into_boxed_slice());
-        GIVEN = Some(g);
-        g
-    }
+        Box::leak(pairs.into_boxed_slice())
+    })
 }
 
 /// A file xtask gives the kernel through fw_cfg (`opt/purebin/...`), like

@@ -10,20 +10,16 @@ use core::any::Any;
 use core::cell::RefCell;
 use core::mem;
 
-use purebin_machine::goals;
+use purebin_machine::{KernelLocked, goals};
 
-struct Retired(RefCell<Vec<Box<dyn Any>>>);
-
-// SAFETY: used only with the kernel lock held, which no other core has then.
-unsafe impl Sync for Retired {}
-
-static RETIRED: Retired = Retired(RefCell::new(Vec::new()));
+static RETIRED: KernelLocked<RefCell<Vec<Box<dyn Any>>>> =
+    KernelLocked::new(RefCell::new(Vec::new()));
 
 /// Frees `value` when the kernel is next idle (`goals::at_idle`).
 pub fn drop_when_idle(value: Box<dyn Any>) {
-    RETIRED.0.borrow_mut().push(value);
+    RETIRED.borrow_mut().push(value);
     goals::at_idle(|| {
-        let retired = mem::take(&mut *RETIRED.0.borrow_mut());
+        let retired = mem::take(&mut *RETIRED.borrow_mut());
         drop(retired); // outside the borrow: dropping may retire more
     });
 }

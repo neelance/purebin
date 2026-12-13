@@ -151,6 +151,7 @@ use core::panic::PanicInfo;
 pub use args::{CHUNK, FdNum, Plain, UserPtr};
 pub use bytes::Bytes;
 pub use exit_code::Status;
+pub use cores::KernelLocked;
 pub use kernel::Kernel;
 pub use process::{Abort, Ended, Process, StateRef};
 pub use program::Program;

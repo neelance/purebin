@@ -268,7 +268,7 @@ impl Program {
                 (p, index)
             }
             None => {
-                // SAFETY: used only with the kernel lock held, which no other core has then.
+                // SAFETY: the kernel lock is held: the tables grow only under it.
                 let p = unsafe { Process::alloc(self) };
                 (p, k.processes.grow(p))
             }

@@ -31,7 +31,7 @@ use core::cell::{Cell, RefCell};
 
 use futures_channel::oneshot::{self, Canceled, Receiver, Sender};
 use purebin_machine::virtio::Hal;
-use purebin_machine::{clock, virtio};
+use purebin_machine::{KernelLocked, clock, virtio};
 use virtio_drivers::queue::VirtQueue;
 use virtio_drivers::transport::mmio::MmioTransport;
 use virtio_drivers::transport::{DeviceType, Transport};
@@ -155,17 +155,13 @@ pub(crate) struct Link {
     roots: BTreeMap<Vec<u8>, [u8; 32]>,
 }
 
-struct Slot(Cell<Option<&'static RefCell<Link>>>);
-
-// SAFETY: the kernel lock: the host directories are used only under it.
-unsafe impl Sync for Slot {}
-
-static LINK: Slot = Slot(Cell::new(None));
+static LINK: KernelLocked<Cell<Option<&'static RefCell<Link>>>> =
+    KernelLocked::new(Cell::new(None));
 
 /// The channel, opened on first use. Panics if there is none: the kernel
 /// wasn't started by xtask.
 pub(crate) fn link() -> &'static RefCell<Link> {
-    if let Some(l) = LINK.0.get() {
+    if let Some(l) = LINK.get() {
         return l;
     }
     let port =
@@ -177,7 +173,7 @@ pub(crate) fn link() -> &'static RefCell<Link> {
         out: BTreeMap::new(),
         roots: BTreeMap::new(),
     })));
-    LINK.0.set(Some(l));
+    LINK.set(Some(l));
     l
 }
 

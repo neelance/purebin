@@ -29,6 +29,7 @@ use core::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
 
 use alloc::boxed::Box;
 
+use crate::cores::KernelLocked;
 use crate::kernel;
 use crate::process::{self, Process};
 
@@ -104,26 +105,21 @@ where
 {
     let goal = goal(code.into_future());
     kernel::get().goals.push(goal, "goals");
-    RESULT.0.set(Some(goal));
+    RESULT.set(Some(goal));
 }
 
 /// The exit code, once known; polls it until then.
 pub(crate) fn code() -> Option<u32> {
-    RESULT.0.get().expect("setup returned the exit code").poll()
+    RESULT.get().expect("setup returned the exit code").poll()
 }
 
 /// The exit code, if known when it was last polled.
 pub(crate) fn known() -> Option<u32> {
-    RESULT.0.get().expect("setup returned the exit code").code()
+    RESULT.get().expect("setup returned the exit code").code()
 }
 
-struct Slot(Cell<Option<&'static dyn Goal>>);
-
-// SAFETY: used only with the kernel lock held, which no other core has then.
-unsafe impl Sync for Slot {}
-
 /// What setup returned.
-static RESULT: Slot = Slot(Cell::new(None));
+static RESULT: KernelLocked<Cell<Option<&'static dyn Goal>>> = KernelLocked::new(Cell::new(None));
 
 /// A process's exit status, or
 /// [`EXIT_ABORTED`](crate::process::EXIT_ABORTED) for an aborted run; it

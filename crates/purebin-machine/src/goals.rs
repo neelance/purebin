@@ -5,11 +5,12 @@
 //! graph is evaluated by the futures that wait for it
 //! (`purebin_run::wait`).
 
-use core::ptr::{addr_of, addr_of_mut};
+use core::cell::RefCell;
 use core::{fmt, ptr};
 
 use alloc::vec::Vec;
 
+use crate::cores::KernelLocked;
 use crate::exit_code;
 use crate::kernel::get;
 use crate::subsystem::subsystems;
@@ -58,8 +59,8 @@ pub(crate) fn failures(each: &mut dyn FnMut(fmt::Arguments<'_>)) {
 pub(crate) fn idle() -> bool {
     // By index, read again each time: a hook may add one.
     let mut i = 0;
-    // SAFETY: the kernel lock; hooks are only added, never removed.
-    while let Some(&hook) = unsafe { (&*addr_of!(IDLE_HOOKS)).get(i) } {
+    // Hooks are only added, never removed.
+    while let Some(hook) = IDLE_HOOKS.borrow().get(i).copied() {
         hook();
         i += 1;
     }
@@ -74,15 +75,14 @@ pub(crate) fn idle() -> bool {
     false
 }
 
-static mut IDLE_HOOKS: Vec<fn()> = Vec::new();
+static IDLE_HOOKS: KernelLocked<RefCell<Vec<fn()>>> = KernelLocked::new(RefCell::new(Vec::new()));
 
 /// Runs `hook` whenever no thread can run, before the subsystems act.
 /// Nothing is in flight then (no handler, no subsystem acting), so what it
 /// frees can't be in use, e.g. views of trees replaced meanwhile that a
 /// handler may still have been reading. A hook added twice runs once.
 pub fn at_idle(hook: fn()) {
-    // SAFETY: used only with the kernel lock held, which no other core has then.
-    let hooks = unsafe { &mut *addr_of_mut!(IDLE_HOOKS) };
+    let mut hooks = IDLE_HOOKS.borrow_mut();
     if !hooks.iter().any(|h| ptr::fn_addr_eq(*h, hook)) {
         hooks.push(hook);
     }

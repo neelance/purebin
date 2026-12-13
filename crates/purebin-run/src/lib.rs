@@ -72,7 +72,7 @@ use futures_util::FutureExt;
 pub use engine::{Answer, Engine, RunKey, Set, use_engine};
 use execution::{Execution, State as ExecutionState, TERMINAL_KEPT};
 use purebin_graph::{ExitCode, Node, Step};
-use purebin_machine::{clock, hash};
+use purebin_machine::{KernelLocked, clock, hash};
 use purebin_posix::fs;
 use purebin_posix::fs::{
     FileSystem, Held, Hold, Lost, Mounted, Reads, Subtree, Tree, Var,
@@ -995,12 +995,12 @@ impl ExitCode for Run {
 fn observed(var: &dyn Var, shape: &Set) -> Option<Set> {
     let tree = var.tree();
     let key = (tree.version(), shape.hash);
-    if let Some(v) = OBSERVED.0.borrow().get(&key) {
+    if let Some(v) = OBSERVED.borrow().get(&key) {
         return v.clone();
     }
     let v = Reads::values_in(var, &shape.text).map(|v| Set::new(Rc::from(v)));
     if tree.is_here() || var.as_one() {
-        let mut kept = OBSERVED.0.borrow_mut();
+        let mut kept = OBSERVED.borrow_mut();
         if kept.len() >= OBSERVED_KEPT {
             kept.clear();
         }
@@ -1012,9 +1012,5 @@ fn observed(var: &dyn Var, shape: &Set) -> Option<Set> {
 /// How many observations [`observed`] keeps before it starts over.
 const OBSERVED_KEPT: usize = 4096;
 
-struct Observed(RefCell<BTreeMap<([u8; 32], [u8; 32]), Option<Set>>>);
-
-// SAFETY: used only with the kernel lock held, which no other core has then.
-unsafe impl Sync for Observed {}
-
-static OBSERVED: Observed = Observed(RefCell::new(BTreeMap::new()));
+static OBSERVED: KernelLocked<RefCell<BTreeMap<([u8; 32], [u8; 32]), Option<Set>>>> =
+    KernelLocked::new(RefCell::new(BTreeMap::new()));

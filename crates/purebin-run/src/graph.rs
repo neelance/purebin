@@ -25,7 +25,7 @@ use core::cell::Cell;
 use core::fmt;
 
 use purebin_graph::{Evaluator, ExitCode, FirstFailure, Node, Step};
-use purebin_machine::{Subsystem, clock, cores, subsystem};
+use purebin_machine::{KernelLocked, Subsystem, clock, cores, subsystem};
 
 /// The kernel's evaluator: the goals, and the scheduler's state between
 /// steps; and how many steps moved nothing, which a wait counts.
@@ -97,19 +97,14 @@ const SLICE_NS: u64 = 2_000_000;
 /// Starting a run takes about this long.
 const YIELD_NS: u64 = 500_000;
 
-struct Slot(Cell<Option<&'static Graph>>);
-
-// SAFETY: used only with the kernel lock held, which no other core has then.
-unsafe impl Sync for Slot {}
-
-static GRAPH: Slot = Slot(Cell::new(None));
+static GRAPH: KernelLocked<Cell<Option<&'static Graph>>> = KernelLocked::new(Cell::new(None));
 
 /// The kernel's evaluator, made and registered in setup with the first
 /// tool or node of the graph made there ([`Tool::new`](crate::Tool::new),
 /// [`first_failure`], [`goal`], [`wait`](crate::wait)): a wait in the
 /// `async` block setup returns is made after setup.
 pub(crate) fn graph() -> &'static Evaluator {
-    if let Some(g) = GRAPH.0.get() {
+    if let Some(g) = GRAPH.get() {
         return &g.0;
     }
     assert!(
@@ -118,14 +113,14 @@ pub(crate) fn graph() -> &'static Evaluator {
     );
     let g: &'static Graph = Box::leak(Box::new(Graph(Evaluator::new(), Cell::new(0))));
     purebin_machine::register_subsystem(g);
-    GRAPH.0.set(Some(g));
+    GRAPH.set(Some(g));
     &g.0
 }
 
 /// How many steps moved nothing so far: a [`wait`](crate::wait) answers
 /// after one taken since it asked.
 pub(crate) fn still_steps() -> u64 {
-    GRAPH.0.get().map_or(0, |g| g.1.get())
+    GRAPH.get().map_or(0, |g| g.1.get())
 }
 
 /// Makes `node` a goal for good: it's kept ready whatever the waits need.
@@ -144,7 +139,7 @@ pub fn goal(node: &'static dyn Node) {
 /// dashboard shows. Nothing before the first goal. Look at them in
 /// [`in_pass`].
 pub fn needed(each: &mut dyn FnMut(&'static dyn Node)) {
-    if let Some(g) = GRAPH.0.get() {
+    if let Some(g) = GRAPH.get() {
         g.0.needed(each);
     }
 }

@@ -4,10 +4,11 @@
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::cell::Cell;
 
 use purebin_graph::Node;
 use purebin_machine::syscall::Errno;
-use purebin_machine::{Ended, hash};
+use purebin_machine::{Ended, KernelLocked, hash};
 use purebin_posix::fs::{Reads, Tree};
 
 /// What a run is looked up and stored under: its tool, arguments and
@@ -140,15 +141,13 @@ impl Engine for Plain {
     }
 }
 
-static mut ENGINE: &'static dyn Engine = &Plain;
+static ENGINE: KernelLocked<Cell<&'static dyn Engine>> = KernelLocked::new(Cell::new(&Plain));
 
 /// Runs are decided by `engine` from now on (at setup: for every run).
 pub fn use_engine(engine: &'static dyn Engine) {
-    // SAFETY: used only with the kernel lock held, which no other core has then.
-    unsafe { ENGINE = engine };
+    ENGINE.set(engine);
 }
 
 pub(crate) fn engine() -> &'static dyn Engine {
-    // SAFETY: as in use_engine.
-    unsafe { ENGINE }
+    ENGINE.get()
 }

@@ -13,7 +13,7 @@ use purebin_graph::{Node, Step};
 use purebin_machine::process::{EXIT_ABORTED, NotStopped, Stopped};
 use purebin_machine::subsystem::Subsystem;
 use purebin_machine::syscall::Errno;
-use purebin_machine::{Ended, Kernel, Process, Program, cores, subsystem, syscall};
+use purebin_machine::{Ended, Kernel, KernelLocked, Process, Program, cores, subsystem, syscall};
 use purebin_posix::fd::{Fds, Open, OpenFile, Stat};
 use purebin_posix::fs::{Files, Mounted, ReadSet, Reads, Tree, Var};
 use purebin_posix::{fd, fs};
@@ -27,27 +27,18 @@ static TOOLS_MADE: AtomicUsize = AtomicUsize::new(0);
 
 /// Each process's worker, by process index (`Process::index`), while the
 /// process executes a run.
-struct Executing(RefCell<Vec<Option<&'static Worker>>>);
-
-// SAFETY: used only with the kernel lock held, which no other core has then.
-unsafe impl Sync for Executing {}
-
-static EXECUTING: Executing = Executing(RefCell::new(Vec::new()));
+static EXECUTING: KernelLocked<RefCell<Vec<Option<&'static Worker>>>> =
+    KernelLocked::new(RefCell::new(Vec::new()));
 
 fn executing(p: &Process) -> Option<&'static Worker> {
-    EXECUTING.0.borrow().get(p.index()).copied().flatten()
+    EXECUTING.borrow().get(p.index()).copied().flatten()
 }
 
 /// True while a map's mapping runs ([`mapping`]).
-struct Mapping(Cell<bool>);
-
-// SAFETY: used only with the kernel lock held, which no other core has then.
-unsafe impl Sync for Mapping {}
-
-static MAPPING: Mapping = Mapping(Cell::new(false));
+static MAPPING: KernelLocked<Cell<bool>> = KernelLocked::new(Cell::new(false));
 
 fn in_mapping() -> bool {
-    MAPPING.0.get()
+    MAPPING.get()
 }
 
 /// Runs a map's `mapping`: the runs it asks for are the map's to hold
@@ -55,14 +46,14 @@ fn in_mapping() -> bool {
 /// it asks for itself for good ([`Tool::run`]).
 #[doc(hidden)]
 pub fn mapping<R>(mapping: impl FnOnce() -> R) -> R {
-    let outer = MAPPING.0.replace(true);
+    let outer = MAPPING.replace(true);
     let r = mapping();
-    MAPPING.0.set(outer);
+    MAPPING.set(outer);
     r
 }
 
 fn set_executing(p: &Process, worker: Option<&'static Worker>) {
-    let mut all = EXECUTING.0.borrow_mut();
+    let mut all = EXECUTING.borrow_mut();
     let i = p.index();
     if all.len() <= i {
         all.resize(i + 1, None);

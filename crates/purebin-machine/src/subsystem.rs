@@ -1,11 +1,12 @@
 //! [`Subsystem`], its registration (the kernel's, or one process's
 //! image's), and polling devices when they're due ([`poll_soon`]).
 
+use core::cell::Cell;
 use core::sync::atomic::Ordering::{Relaxed, SeqCst};
 use core::sync::atomic::{AtomicBool, AtomicU64};
 use core::{fmt, slice};
 
-use crate::cores::Padded;
+use crate::cores::{KernelLocked, Padded};
 use crate::kernel::get;
 use crate::process::{Process, ProcessState, processes};
 use crate::{Bytes, clock, cores, virtio};
@@ -264,8 +265,7 @@ pub(crate) fn all_subsystems() -> impl Iterator<Item = &'static dyn Subsystem> {
 /// ([`Process::release`]).
 pub fn register_subsystem(s: &'static dyn Subsystem) {
     let k = get();
-    // SAFETY: used only with the kernel lock held, which no other core has then.
-    match unsafe { SETTING_UP } {
+    match SETTING_UP.get() {
         Some(p) if k.subsystems.frozen.load(Relaxed) => {
             p.state().image().own.grow(s);
         }
@@ -275,24 +275,23 @@ pub fn register_subsystem(s: &'static dyn Subsystem) {
     }
 }
 
-static mut SETTING_UP: Option<&'static Process> = None;
+static SETTING_UP: KernelLocked<Cell<Option<&'static Process>>> =
+    KernelLocked::new(Cell::new(None));
 
 /// The process being set up at run time (a spawn, a fork child, an
 /// `execve`), if any: subsystems made now belong to it.
 #[doc(hidden)]
 pub fn setting_up() -> Option<&'static Process> {
-    // SAFETY: the kernel lock; only written around setup calls.
-    unsafe { SETTING_UP }
+    SETTING_UP.get()
 }
 
 /// Runs `setup` for process `p` made at run time. Subsystem instances
 /// made meanwhile are `p`'s own.
 pub(crate) fn set_up(setup: impl FnOnce(&'static Process), p: &'static Process) {
-    // SAFETY: the kernel lock; setups don't nest (they only configure).
-    unsafe { SETTING_UP = Some(p) };
+    // Setups don't nest (they only configure).
+    SETTING_UP.set(Some(p));
     setup(p);
-    // SAFETY: the kernel lock; setups don't nest.
-    unsafe { SETTING_UP = None };
+    SETTING_UP.set(None);
 }
 
 pub(crate) fn subsystems() -> impl Iterator<Item = &'static dyn Subsystem> {

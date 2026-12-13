@@ -186,6 +186,32 @@ pub(crate) fn held() -> bool {
     HOLDER.load(Relaxed) == index() + 1
 }
 
+/// A value only the kernel lock's holder reaches, for a `static` that
+/// holds a `Cell` or a `RefCell`: setup, handlers that take the kernel
+/// lock, subsystems, the idle duty. Reaching it checks, in debug builds,
+/// that the calling core holds the lock: forgetting to is a panic, not a
+/// data race.
+pub struct KernelLocked<T>(T);
+
+// SAFETY: every access goes through `Deref`, by the kernel lock's holder
+// only (checked in debug builds), and the lock orders the accesses of
+// successive holders.
+unsafe impl<T> Sync for KernelLocked<T> {}
+
+impl<T> KernelLocked<T> {
+    pub const fn new(value: T) -> Self {
+        KernelLocked(value)
+    }
+}
+
+impl<T> core::ops::Deref for KernelLocked<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        debug_assert!(held(), "a KernelLocked static reached without the kernel lock");
+        &self.0
+    }
+}
+
 /// Waits for the kernel lock and takes it. Long work under the lock stops
 /// for the caller ([`contended`]). The caller holds no other lock (it
 /// comes first: [module docs](self)).
