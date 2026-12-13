@@ -283,13 +283,13 @@ fn build(program: &Program, trace: bool, opts: &Options) -> Result<PathBuf, Stri
     // From purebin's root, whatever the workspace, for its
     // `.cargo/config.toml` (the software SHA-256) and
     // toolchain.
+    // The package by its manifest, not by name (`--package`): a program
+    // may be named as a dependency is (`programs/spin`, the `spin` crate).
     cmd.current_dir(root())
-        .args(["build", "--quiet", "--package", name, "--target", arch().kernel_target()]);
-    if let Some(manifest) = &program.manifest {
-        cmd.arg("--manifest-path")
-            .arg(manifest)
-            .arg("--target-dir")
-            .arg(root().join("target"));
+        .args(["build", "--quiet", "--target", arch().kernel_target(), "--manifest-path"])
+        .arg(program.dir.join("Cargo.toml"));
+    if program.manifest.is_some() {
+        cmd.arg("--target-dir").arg(root().join("target"));
     }
     if opts.release {
         cmd.arg("--release");
