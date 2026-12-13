@@ -137,7 +137,7 @@ pub enum OnWake {
 }
 
 /// Why a thread is blocked.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Wait {
     /// [`wake`] with the same key ends the wait. Futexes use the user
     /// address; kernel objects use a kernel address, which is never a user
@@ -182,7 +182,8 @@ enum State {
     Free,
     /// Running (if it is `current`) or ready to run.
     Runnable,
-    Blocked,
+    /// Waiting, for this.
+    Blocked(Wait),
 }
 
 use crate::simd::FpState;
@@ -195,7 +196,6 @@ struct Thread {
     state: State,
     /// `CLONE_CHILD_CLEARTID` / `set_tid_address`: zeroed and futex-woken at exit.
     clear_child_tid: UserAddr,
-    wait: Option<Wait>,
     /// Set when woken with [`OnWake::Restart`]: the deadline of the wait,
     /// reused if the restarted syscall blocks again.
     restart_deadline: Option<Option<u64>>,
@@ -228,6 +228,16 @@ struct Thread {
     future: Waiting,
 }
 
+impl Thread {
+    /// What it waits for, if it's blocked.
+    fn wait(&self) -> Option<&Wait> {
+        match &self.state {
+            State::Blocked(w) => Some(w),
+            _ => None,
+        }
+    }
+}
+
 /// [`Thread`]'s `on` when no core runs it.
 const NOT_ON: u8 = u8::MAX;
 const _: () = assert!(MAX_CORES < NOT_ON as usize);
@@ -237,7 +247,6 @@ const EMPTY: Thread = Thread {
     process: 0,
     state: State::Free,
     clear_child_tid: UserAddr::NULL,
-    wait: None,
     restart_deadline: None,
     frame_saved: false,
     woken: None,
@@ -504,7 +513,6 @@ fn now_runs(t: &mut Threads, next: usize) {
 /// next trap ([`current_gone`]), which an interrupt brings at once.
 fn ended(s: &mut Thread) {
     s.state = State::Free;
-    s.wait = None;
     s.woken = None;
     s.frozen = false;
     s.future = Waiting::None;
@@ -804,7 +812,7 @@ pub(crate) fn take_out(process: usize) -> TakeOut {
         // the process: the copy runs the syscall again, and waits itself.
         copy.future = Waiting::None;
         let regs = *t.slots.regs(i);
-        if copy.state == State::Blocked && copy.wait.is_some_and(|w| w.on_wake == OnWake::Restart) {
+        if copy.wait().is_some_and(|w| w.on_wake == OnWake::Restart) {
             resume_slot(&mut copy, &regs, false);
         }
         saved.push(Saved(copy, regs));
@@ -876,8 +884,7 @@ pub(crate) fn block(
     t.seq += 1;
     let cur = t.current();
     let deadline = t.slots[cur].restart_deadline.take().unwrap_or(deadline);
-    t.slots[cur].state = State::Blocked;
-    t.slots[cur].wait = Some(Wait {
+    t.slots[cur].state = State::Blocked(Wait {
         key,
         deadline,
         on_wake,
@@ -927,8 +934,7 @@ pub(crate) fn park(host: bool, run_again: bool, nr: usize, clobbered: u64) {
     let woken = t.slots[cur].future == (Waiting::Polling { woken: true });
     t.slots[cur].future = Waiting::Parked { run_again };
     t.seq += 1;
-    t.slots[cur].state = State::Blocked;
-    t.slots[cur].wait = Some(Wait {
+    t.slots[cur].state = State::Blocked(Wait {
         key: FUTURE_KEY,
         deadline: None,
         on_wake: OnWake::Restart,
@@ -982,7 +988,7 @@ fn wake_future(data: usize) {
     }
     match s.future {
         Waiting::Polling { .. } => s.future = Waiting::Polling { woken: true },
-        Waiting::Parked { .. } if s.state == State::Blocked => resume(t, i, false),
+        Waiting::Parked { .. } if s.wait().is_some() => resume(t, i, false),
         _ => {}
     }
 }
@@ -998,8 +1004,7 @@ pub fn yield_now() {
 /// address (pipes, epoll) is the same object for every process.
 fn waits_on(t: &Threads, s: &Thread, key: u64) -> bool {
     let kernel_key = mmu::KERNEL_REGION.contains(&(key as usize));
-    s.state == State::Blocked
-        && s.wait.is_some_and(|w| w.key == key)
+    s.wait().is_some_and(|w| w.key == key)
         && (kernel_key || s.process == t.slots[t.current()].process)
 }
 
@@ -1021,7 +1026,7 @@ fn wake_in(t: &mut Threads, key: u64, max: usize) -> usize {
             .iter()
             .enumerate()
             .filter(|(_, s)| waits_on(t, s, key))
-            .min_by_key(|(_, s)| s.wait.unwrap().seq)
+            .min_by_key(|(_, s)| s.wait().map(|w| w.seq))
             .map(|(i, _)| i);
         let Some(i) = next else { break };
         resume(t, i, false);
@@ -1045,8 +1050,7 @@ fn wake_keys(t: &mut Threads, keys: core::ops::Range<u64>) -> usize {
     let mut woken = 0;
     for i in 0..t.slots.len() {
         let s = &t.slots[i];
-        let hit = s.state == State::Blocked
-            && s.wait.is_some_and(|w| keys.contains(&w.key))
+        let hit = s.wait().is_some_and(|w| keys.contains(&w.key))
             && (keys.end - keys.start > 1 || waits_on(t, s, keys.start));
         if hit {
             resume(t, i, false);
@@ -1073,9 +1077,9 @@ pub fn requeue(from: u64, to: u64, max: usize) -> usize {
     while moved < max {
         let next = (0..t.slots.len())
             .filter(|&i| waits_on(t, &t.slots[i], from))
-            .min_by_key(|&i| t.slots[i].wait.unwrap().seq);
+            .min_by_key(|&i| t.slots[i].wait().map(|w| w.seq));
         let Some(i) = next else { break };
-        if let Some(w) = t.slots[i].wait.as_mut() {
+        if let State::Blocked(w) = &mut t.slots[i].state {
             w.key = to;
         }
         moved += 1;
@@ -1095,7 +1099,9 @@ fn resume(t: &mut Threads, i: usize, timed_out: bool) {
 /// [`resume`] for a thread outside the table (a stopped process's,
 /// [`take_out`]).
 fn resume_slot(s: &mut Thread, regs: &Regs, timed_out: bool) {
-    let w = s.wait.take().expect("blocked thread without a wait");
+    let State::Blocked(w) = s.state else {
+        unreachable!("resumed a thread that doesn't wait")
+    };
     s.state = State::Runnable;
     if !timed_out {
         s.woken = Some(w);
@@ -1212,7 +1218,7 @@ pub(crate) fn syscall_done(frame: &mut TrapFrame) -> bool {
     if let Some(w) = s.woken.take() {
         woken(frame, &mut s.restart_deadline, w);
     }
-    if s.state != State::Blocked {
+    if s.wait().is_none() {
         return false;
     }
     r.frame = *frame;
@@ -1275,8 +1281,10 @@ pub(crate) fn interrupt(process: usize, pid: u64, bits: u64) {
     let s = &mut t.slots[i];
     s.pending |= bits;
     // A future's wait isn't interruptible: the signal comes after it.
-    if s.state == State::Blocked && bits & !s.blocked != 0 && s.future == Waiting::None {
-        if let Some(w) = s.wait.as_mut().filter(|w| w.on_wake != OnWake::Restart) {
+    if s.wait().is_some() && bits & !s.blocked != 0 && s.future == Waiting::None {
+        if let State::Blocked(w) = &mut s.state
+            && w.on_wake != OnWake::Restart
+        {
             w.on_wake = OnWake::Return((-(Errno::EINTR.0 as i64)) as u64);
         }
         resume(t, i, false);
@@ -1294,7 +1302,7 @@ pub(crate) fn set_blocked(mask: u64) {
 fn wake_expired(t: &mut Threads, now: u64) {
     for i in 0..t.slots.len() {
         let s = &t.slots[i];
-        if s.state == State::Blocked && s.wait.is_some_and(|w| w.deadline.is_some_and(|d| d <= now))
+        if s.wait().is_some_and(|w| w.deadline.is_some_and(|d| d <= now))
         {
             resume(t, i, true);
         }
@@ -1420,19 +1428,16 @@ fn switch_if_needed(frame: &mut TrapFrame) -> bool {
 fn earliest_of(t: &Threads, me: usize) -> Option<u64> {
     t.slots
         .iter()
-        .filter(|s| s.state == State::Blocked && s.last as usize == me)
-        .filter_map(|s| s.wait.and_then(|w| w.deadline))
+        .filter(|s| s.last as usize == me)
+        .filter_map(|s| s.wait().and_then(|w| w.deadline))
         .min()
 }
 
 /// The threads as a core without one sees them ([`View`]), all read
 /// under one hold of [`SCHED`] (a `&Threads`).
 fn view(t: &Threads, me: usize) -> View {
-    let deadline = |s: &Thread| match s.state {
-        State::Blocked => s.wait.and_then(|w| w.deadline),
-        _ => None,
-    };
-    let for_host = |s: &Thread| s.state == State::Blocked && s.wait.is_some_and(|w| w.host);
+    let deadline = |s: &Thread| s.wait().and_then(|w| w.deadline);
+    let for_host = |s: &Thread| s.wait().is_some_and(|w| w.host);
     View {
         earliest: t.slots.iter().filter_map(deadline).min(),
         mine: earliest_of(t, me),
@@ -1630,10 +1635,9 @@ fn deadlock() -> ! {
         }) else {
             break;
         };
-        if s.state != State::Blocked {
+        let State::Blocked(w) = s.state else {
             continue;
-        }
-        let w = s.wait.unwrap();
+        };
         let name = nr::name(w.nr).unwrap_or("?");
         process::switch_process(s.process);
         let tid = Tid(process::domain_of(s.process), s.tid);
