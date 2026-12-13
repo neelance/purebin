@@ -185,7 +185,7 @@ use alloc::vec::Vec;
 use core::cell::{Cell, OnceCell, RefCell};
 use core::future::poll_fn;
 use core::ops::Range;
-use core::task::{Poll, Waker};
+use core::task::{Poll, Waker, ready};
 use core::{mem, str};
 
 use purebin_graph::{Node, Step};
@@ -391,11 +391,11 @@ pub struct Lookup {
 }
 
 impl Lookup {
-    /// Entry `path`, a blob of `size` bytes or a record, if read. Else
-    /// it's asked for, and this returns `None`.
-    fn get(self: &Rc<Self>, path: Vec<u8>, size: u64) -> Option<Option<Rc<Vec<u8>>>> {
+    /// Entry `path`, a blob of `size` bytes or a record, once read
+    /// (`None`: not there). Else it's asked for, and this is pending.
+    fn get(self: &Rc<Self>, path: Vec<u8>, size: u64) -> Poll<Option<Rc<Vec<u8>>>> {
         if let Some(e) = self.got.borrow().get(&path) {
-            return Some(e.clone());
+            return Poll::Ready(e.clone());
         }
         let mut want = self.want.borrow_mut();
         if !want.iter().any(|(p, _)| *p == path) && !self.want_sizes.borrow().contains_key(&path) {
@@ -405,41 +405,41 @@ impl Lookup {
             self.since.set(clock::uptime_ns());
             self.cache.lookups.borrow_mut().push(self.clone());
         }
-        None
+        Poll::Pending
     }
 
     /// Record `ac/<key>`.
-    fn record(self: &Rc<Self>, key: &[u8]) -> Option<Option<Rc<Vec<u8>>>> {
+    fn record(self: &Rc<Self>, key: &[u8]) -> Poll<Option<Rc<Vec<u8>>>> {
         self.get([&b"ac/"[..], key].concat(), 0)
     }
 
-    fn blob(self: &Rc<Self>, r: &Ref) -> Option<Option<Rc<Vec<u8>>>> {
+    fn blob(self: &Rc<Self>, r: &Ref) -> Poll<Option<Rc<Vec<u8>>>> {
         self.get(r.path(), r.size)
     }
 
     /// The blob `r` refers to, read once a boot for every lookup and kept
     /// in memory. For blobs many runs' lookups share: read sets,
     /// manifests' chunks.
-    fn shared(self: &Rc<Self>, r: &Ref) -> Option<Option<Rc<Vec<u8>>>> {
+    fn shared(self: &Rc<Self>, r: &Ref) -> Poll<Option<Rc<Vec<u8>>>> {
         if let Some(b) = self.cache.shared.borrow().get(&r.hash) {
-            return Some(Some(b.clone()));
+            return Poll::Ready(Some(b.clone()));
         }
-        let e = self.blob(r)?;
+        let e = ready!(self.blob(r));
         if let Some(b) = &e {
             self.cache
                 .shared
                 .borrow_mut()
                 .insert(r.hash.clone(), b.clone());
         }
-        Some(e)
+        Poll::Ready(e)
     }
 
     /// The blob `r` refers to, if read, given up by the lookup: for the
     /// last use of it.
-    fn take(self: &Rc<Self>, r: &Ref) -> Option<Option<Vec<u8>>> {
-        let e = self.blob(r)?;
+    fn take(self: &Rc<Self>, r: &Ref) -> Poll<Option<Vec<u8>>> {
+        let e = ready!(self.blob(r));
         self.got.borrow_mut().remove(&r.path());
-        Some(e.map(|e| Rc::try_unwrap(e).unwrap_or_else(|e| (*e).clone())))
+        Poll::Ready(e.map(|e| Rc::try_unwrap(e).unwrap_or_else(|e| (*e).clone())))
     }
 
     /// True while it waits for the host. Compute it again once not.
@@ -577,7 +577,7 @@ impl Cache {
             } else {
                 // The host's list, read once in this lookup, for shapes
                 // this kernel hasn't seen: earlier boots', other kernels'.
-                let Some(listed) = l.record(l1) else {
+                let Poll::Ready(listed) = l.record(l1) else {
                     return Poll::Pending;
                 };
                 let mut fresh = Vec::new();
@@ -634,10 +634,7 @@ impl Cache {
         let Some(r) = Ref::parse(shape) else {
             return Poll::Ready(None);
         };
-        let Some(blob) = l.blob(&r) else {
-            return Poll::Pending;
-        };
-        let Some(blob) = blob else {
+        let Some(blob) = ready!(l.blob(&r)) else {
             return Poll::Ready(None);
         };
         let Some(refs) = blob.strip_prefix(b"refs\n") else {
@@ -650,9 +647,9 @@ impl Cache {
                 return Poll::Ready(None);
             };
             match l.shared(&r) {
-                None => pending = true,
-                Some(None) => return Poll::Ready(None),
-                Some(Some(set)) => sets.push(Set {
+                Poll::Pending => pending = true,
+                Poll::Ready(None) => return Poll::Ready(None),
+                Poll::Ready(Some(set)) => sets.push(Set {
                     hash: unhex(&r.hash).expect("a parsed reference's hash"),
                     text: Rc::from(&set[..]),
                 }),
@@ -671,10 +668,7 @@ impl Cache {
     /// The result stored under level-2 key `l2`, with its tree.
     fn result(&self, l: &Rc<Lookup>, l2: &[u8]) -> Poll<Option<(Stored, Tree)>> {
         if !self.results.borrow().contains_key(l2) {
-            let Some(bytes) = l.record(l2) else {
-                return Poll::Pending;
-            };
-            let Some(result) = bytes.and_then(|b| Stored::parse(&b)) else {
+            let Some(result) = ready!(l.record(l2)).and_then(|b| Stored::parse(&b)) else {
                 return Poll::Ready(None);
             };
             self.results.borrow_mut().insert(l2.to_vec(), result);
@@ -817,12 +811,13 @@ impl Cache {
     /// is what's at that path, links not followed (`Tree::at`).
     fn cut(&self, hash: &[u8; 32], path: &[u8]) -> Option<(Vec<Vec<u8>>, Vec<Vec<u8>>)> {
         let manifest = self.manifests.borrow().get(hash)?.clone();
-        let kept = |r: &Ref| Some(self.shared.borrow().get(&r.hash).cloned());
+        let kept = |r: &Ref| Poll::Ready(self.shared.borrow().get(&r.hash).cloned());
         let mut lines = Vec::new();
         // Every blob of it is here, so the lines are never pending.
-        if manifest_lines(&kept, kept(&manifest)??, &mut lines)? {
+        let data = self.shared.borrow().get(&manifest.hash).cloned()?;
+        let Poll::Ready(Some(())) = manifest_lines(&kept, data, &mut lines) else {
             return None;
-        }
+        };
         let (mut cut, mut blobs) = (Vec::new(), BTreeSet::new());
         let mut dir = path.is_empty();
         for (chunk, range) in &lines {
@@ -861,13 +856,10 @@ impl Cache {
     /// It's checked against both.
     #[doc(hidden)]
     pub fn blob(&self, l: &Rc<Lookup>, hash: &[u8], size: u64) -> Poll<Option<Vec<u8>>> {
-        match l.take(&Ref {
+        l.take(&Ref {
             hash: hash.to_vec(),
             size,
-        }) {
-            None => Poll::Pending,
-            Some(b) => Poll::Ready(b),
-        }
+        })
     }
 
     /// For tests: the tree whose contents are stored under its hash
@@ -918,9 +910,7 @@ impl Cache {
 
     /// The blob record `ac/<key>` refers to, of the kind `kind` names.
     fn named(&self, l: &Rc<Lookup>, key: &[u8], kind: &str) -> Poll<Option<Ref>> {
-        let Some(record) = l.record(key) else {
-            return Poll::Pending;
-        };
+        let record = ready!(l.record(key));
         Poll::Ready(record.and_then(|r| Ref::parse(r.strip_prefix(kind.as_bytes())?.trim_ascii())))
     }
 
@@ -1150,17 +1140,12 @@ impl Cache {
         };
         // Kept for the boot, with its chunks: a part of the tree is stored
         // by its lines ([`cut`](Self::cut)).
-        let Some(manifest) = l.shared(&r) else {
-            return Poll::Pending;
-        };
-        let Some(manifest) = manifest else {
+        let Some(manifest) = ready!(l.shared(&r)) else {
             return Poll::Ready(None);
         };
         let mut lines = Vec::new();
-        match manifest_lines(&|r| l.shared(r), manifest, &mut lines) {
-            None => return Poll::Ready(None),
-            Some(true) => return Poll::Pending,
-            Some(false) => {}
+        if ready!(manifest_lines(&|r| l.shared(r), manifest, &mut lines)).is_none() {
+            return Poll::Ready(None);
         }
         let mut tree = TreeBuilder::new();
         let path = |p: &[u8]| String::from_utf8_lossy(&[b"/", p].concat()).into_owned();
@@ -1222,10 +1207,9 @@ impl Cache {
                 parts.len() - 1
             };
             let blob = blob.clone();
-            let bytes = poll_fn(move |cx| match blob.load(cx.waker()) {
-                None => Poll::Pending,
-                Some(None) => Poll::Ready(Err(Lost)),
-                Some(Some(all)) => Poll::Ready(Ok(all[index].clone())),
+            let bytes = poll_fn(move |cx| {
+                blob.load(cx.waker())
+                    .map(|all| Ok(all.ok_or(Lost)?[index].clone()))
             });
             tree.file_fetched(&path(p), file.size as usize, sha, fetched(bytes));
         }
@@ -1242,8 +1226,8 @@ impl Cache {
             let mut pending = false;
             for b in blobs.values() {
                 match l.blob(&b.r) {
-                    None => pending = true,
-                    Some(data) => {
+                    Poll::Pending => pending = true,
+                    Poll::Ready(data) => {
                         if b.fill(data.as_deref().map(|d| &d[..])).is_none() {
                             return Poll::Ready(None);
                         }
@@ -1473,13 +1457,12 @@ impl TreeLoad {
             .get_or_insert_with(|| self.cache.lookup())
             .clone();
         let record = at_key(&self.hash, path);
-        match l.record(&record) {
-            None => Poll::Pending,
-            Some(Some(r)) if let Some(hash) = unhex(r.trim_ascii()) => {
+        match ready!(l.record(&record)) {
+            Some(r) if let Some(hash) = unhex(r.trim_ascii()) => {
                 self.cache.kept_at.borrow_mut().insert(record);
                 Poll::Ready(Some(hash))
             }
-            Some(_) => Poll::Ready(None),
+            _ => Poll::Ready(None),
         }
     }
 }
@@ -1690,14 +1673,15 @@ struct Blob {
 }
 
 impl Blob {
-    /// Its files' bytes, if read. Else they're asked for, `waker` is woken
-    /// when they're read, and this returns `None`.
-    fn load(&self, waker: &Waker) -> Option<&Option<Vec<Bytes>>> {
+    /// Its files' bytes once read (`None`: missing or damaged). Else
+    /// they're asked for, `waker` is woken when they're read, and this is
+    /// pending.
+    fn load(&self, waker: &Waker) -> Poll<Option<&[Bytes]>> {
         if let Some(got) = self.got.get() {
-            return Some(got);
+            return Poll::Ready(got.as_deref());
         }
         if self.cache.evicted.borrow().contains(&self.r.hash) {
-            return Some(self.fill(None));
+            return Poll::Ready(self.fill(None).as_deref());
         }
         let l = self
             .lookup
@@ -1711,9 +1695,9 @@ impl Blob {
             }
         }
         l.on_demand.set(true);
-        let data = l.take(&self.r)?;
+        let data = ready!(l.take(&self.r));
         *self.lookup.borrow_mut() = None;
-        Some(self.fill(data.as_deref()))
+        Poll::Ready(self.fill(data.as_deref()).as_deref())
     }
 
     /// Its files' bytes from `data`, the blob read (checked against its
@@ -1784,10 +1768,10 @@ fn line_path(line: &[u8]) -> &[u8] {
 /// asked for). `Some(true)` while a
 /// chunk is asked for, `None` if one is missing or a line damaged.
 fn manifest_lines(
-    get: &dyn Fn(&Ref) -> Option<Option<Rc<Vec<u8>>>>,
+    get: &dyn Fn(&Ref) -> Poll<Option<Rc<Vec<u8>>>>,
     data: Rc<Vec<u8>>,
     out: &mut Vec<(Rc<Vec<u8>>, Range<usize>)>,
-) -> Option<bool> {
+) -> Poll<Option<()>> {
     let mut pending = false;
     let mut at = 0;
     for line in data.split(|&b| b == b'\n') {
@@ -1800,13 +1784,20 @@ fn manifest_lines(
             out.push((data.clone(), range));
             continue;
         };
-        let r = Ref::parse(rest.split(|&b| b == b'\t').next()?)?;
+        let Some(r) = rest.split(|&b| b == b'\t').next().and_then(Ref::parse) else {
+            return Poll::Ready(None);
+        };
         match get(&r) {
-            None => pending = true,
-            Some(chunk) => pending |= manifest_lines(get, chunk?, out)?,
+            Poll::Pending => pending = true,
+            Poll::Ready(None) => return Poll::Ready(None),
+            Poll::Ready(Some(chunk)) => match manifest_lines(get, chunk, out) {
+                Poll::Pending => pending = true,
+                Poll::Ready(None) => return Poll::Ready(None),
+                Poll::Ready(Some(())) => {}
+            },
         }
     }
-    Some(pending)
+    if pending { Poll::Pending } else { Poll::Ready(Some(())) }
 }
 
 /// The level-2 key (hex) of a result of level-1 key `l1` with shape
