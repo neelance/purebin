@@ -40,6 +40,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let v1 = v0.file("/config", b"2");
     let vx = v0.file("/config", b"x");
     let vw = v0.file("/config", b"w");
+    let vk = v0.file("/config", b"k");
     let vo = v0.file("/config", b"o");
     let v3 = v0.file("/config", b"3");
     let input = Source::new();
@@ -49,6 +50,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
         ("config x: the startup exits", vx),
         ("config w: the startup writes its log and exits with 0", vw),
         ("config o: the startup can't be stopped", vo),
+        ("config k: the startup crashes", vk),
         ("config 3", v3),
     ];
     // `L`, LATE_AFTER it's first asked for.

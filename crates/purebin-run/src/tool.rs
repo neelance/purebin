@@ -192,9 +192,6 @@ pub(super) struct Shape {
     workers: RefCell<Vec<&'static Worker>>,
     /// The startups of its stages ([`Tool::start`]).
     startups: RefCell<Vec<&'static Run>>,
-    /// Executions that never run, to end with their startup's result once
-    /// their runs have them: their startup exited.
-    ending: RefCell<Vec<(Stopped, Ended)>>,
     /// How long its startups' executions took (ms), all together.
     startup_ms: Cell<u64>,
     /// Snapshots its startups took, and executions that continued one.
@@ -308,7 +305,6 @@ impl Shape {
             most_at_once: Cell::new(0),
             workers: RefCell::default(),
             startups: RefCell::default(),
-            ending: RefCell::default(),
             startup_ms: Cell::new(0),
             snapshots: Cell::new((0, 0)),
         }));
@@ -556,9 +552,11 @@ impl Tool {
     /// arguments joined by newlines, then end of file. Each clone begins
     /// with what the startup wrote and deleted (a copy of its file layer,
     /// bytes shared until written), so its output has the startup's files
-    /// too. A startup that ended before that read is each run's result, its
-    /// exit status and output: a fresh execution would end the same, since
-    /// the runs differ only in descriptor 3.
+    /// too. A startup that exits before that read is stopped at its exit
+    /// instead ([`Process::hold_exit`]): each clone runs that exit, so each
+    /// run ends with its status and the startup's files, as a fresh
+    /// execution would, since the runs differ only in descriptor 3. One that
+    /// crashes first is aborted: its runs are behind that failure.
     ///
     /// The result is the same as starting fresh, only faster: for programs
     /// whose long startup is the same for every run (Node loading a build
@@ -900,7 +898,7 @@ impl Tool {
             // A startup is made before its stage's startup is set to it:
             // this is the one above it.
             continues: self.startup(),
-            stopping: Cell::new(false),
+            stopping: Cell::new(None),
             state: RefCell::new(State::Asking),
             seen: RefCell::new(None),
             ready_in: purebin_graph::InPass::new(),
@@ -992,7 +990,6 @@ impl Shape {
             slots,
             reads,
             execution: RefCell::new(None),
-            given: RefCell::new(None),
         }));
         // Terminal output goes to the run being executed.
         fds.echo(move |bytes| {
@@ -1021,8 +1018,8 @@ impl Shape {
     /// Starts an execution of `run` on `inputs` (one per mount point): a
     /// fresh process, or for a stage after [`Tool::start`] a clone of its
     /// startup, which has its domain ([`Run::has_domain`]). A startup's
-    /// own execution is a fresh process, which stops at its first read of
-    /// descriptor 3 ([`Run::take`]).
+    /// process stops at its first read of descriptor 3 or at its exit
+    /// ([`Run::take`]).
     fn spawn(&'static self, run: &'static Run, inputs: &[In]) -> &'static Worker {
         let startup = run.continues;
         let program = self.program();
@@ -1036,11 +1033,12 @@ impl Shape {
                 let w = self.bind(p, inputs);
                 if run.stops {
                     give_entry(w, Vec::new(), true);
+                    p.hold_exit(take_at_exit, w as *const Worker as usize);
                 }
                 started = Some(w);
             }),
             // A clone of the stopped startup, going on with its read of
-            // descriptor 3: this run's arguments.
+            // descriptor 3 (this run's arguments) or its exit.
             Some(State::Stopped(t)) => {
                 let startup = startup.expect("a startup");
                 terminal = startup.last.borrow().terminal.clone();
@@ -1048,41 +1046,26 @@ impl Shape {
                     .set((self.snapshots.get().0, self.snapshots.get().1 + 1));
                 t.stopped.clone_running(program, |p| self.set_up(p, inputs), |p| {
                     let w = self.bind(p, inputs);
-                    let fds = t
-                        .worker
-                        .fds
-                        .copies(4)
-                        .expect("a stopped process's descriptors can be copied");
-                    for (n, file, cloexec) in fds {
-                        w.fds.place(n, file, cloexec);
+                    // One stopped at its exit goes on only to exit: it
+                    // needs no descriptors and reads no arguments.
+                    if t.at == StopsAt::Read {
+                        let fds = t
+                            .worker
+                            .fds
+                            .copies(4)
+                            .expect("a stopped process's descriptors can be copied");
+                        for (n, file, cloexec) in fds {
+                            w.fds.place(n, file, cloexec);
+                        }
+                        give_entry(w, args, run.stops);
                     }
                     self.import(w, startup.tool.shape, &t.reads);
                     w.files.continue_writes(t.worker.files); // as if it wrote them
-                    give_entry(w, args, run.stops);
+                    if run.stops {
+                        p.hold_exit(take_at_exit, w as *const Worker as usize);
+                    }
                     started = Some(w);
                 })
-            }
-            // The startup exited before reading its arguments, so this run
-            // ends as it did: a process that never runs, ended with its
-            // status once the run has it ([`Shape::idle`]).
-            Some(State::Ended(status, output)) => {
-                let startup = startup.expect("a startup");
-                terminal = startup.last.borrow().terminal.clone();
-                let reads: Vec<ReadSet> = startup
-                    .read
-                    .borrow()
-                    .iter()
-                    .map(|r| r.as_deref().and_then(ReadSet::parse).expect("a startup's reads"))
-                    .collect();
-                let start: Vec<&str> = startup.key.argv.iter().map(String::as_str).collect();
-                let stopped = program.empty(&start, |p| self.set_up(p, inputs));
-                let p = stopped.process();
-                let w = self.bind(p, inputs);
-                self.import(w, startup.tool.shape, &reads);
-                *w.given.borrow_mut() = Some(output.clone());
-                started = Some(w);
-                self.ending.borrow_mut().push((stopped, Ended::Exited(*status)));
-                p
             }
             Some(_) => unreachable!("tool {}: a run started before its startup", self.name),
         };
@@ -1160,22 +1143,17 @@ impl Subsystem for Shapes {
 }
 
 impl Shape {
-    /// Ends the executions that never run with their startup's result,
-    /// and stops a startup whose threads have left the other cores.
+    /// Stops a startup whose threads have left the other cores.
     fn idle(&'static self) -> bool {
-        let ending: Vec<(Stopped, Ended)> = self.ending.borrow_mut().drain(..).collect();
-        let mut acted = !ending.is_empty();
-        for (stopped, ended) in ending {
-            stopped.end(ended);
-        }
+        let mut acted = false;
         for s in self.startups.borrow().clone() {
-            let taking = match *s.state.borrow() {
-                State::Running(w) if s.stopping.get() => Some(w),
+            let taking = match (&*s.state.borrow(), s.stopping.get()) {
+                (State::Running(w), Some(at)) => Some((*w, at)),
                 _ => None,
             };
-            if let Some(w) = taking {
-                s.take(w);
-                acted |= !s.stopping.get();
+            if let Some((w, at)) = taking {
+                s.take(w, at);
+                acted |= s.stopping.get().is_none();
             }
         }
         acted
@@ -1235,42 +1213,58 @@ pub(super) struct Worker {
     reads: Vec<&'static Reads>,
     /// The current execution's process and run (a startup's too).
     execution: RefCell<Option<(&'static Process, &'static Run)>>,
-    /// The output of an execution that never runs: its exited startup's.
-    given: RefCell<Option<Tree>>,
 }
 
-/// A stopped startup ([`State::Stopped`]): its process, the worker whose
-/// image it keeps (its descriptors from 4 up are each clone's), and what it
-/// had read (one set per mount point of its shape, as a worker's reads).
+/// Where a startup's process stops: its first read of descriptor 3, or
+/// its exit ([`Process::hold_exit`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum StopsAt {
+    Read,
+    Exit,
+}
+
+/// A stopped startup ([`State::Stopped`]): its process, where it stopped,
+/// the worker whose image it keeps (its descriptors from 4 up are each
+/// clone's, its files each clone's start), and what it had read (one set
+/// per mount point of its shape, as a worker's reads).
 pub(super) struct Taken {
     stopped: Stopped,
+    at: StopsAt,
     worker: &'static Worker,
     reads: Vec<ReadSet>,
 }
 
 impl Run {
-    /// For a startup: `w`'s execution reached its first read of descriptor
-    /// 3 (blocked; every thread's registers saved). Stops its process
-    /// there, its value. If it can't be stopped, it's aborted, and its
-    /// runs are behind that failure. While its threads leave the other
-    /// cores they run on, the read waits and the shape's idle asks again.
-    fn take(&'static self, w: &'static Worker) {
-        self.stopping.set(false);
+    /// For a startup: `w`'s execution reached `at`, its first read of
+    /// descriptor 3 or its exit (blocked; every thread's registers saved).
+    /// Stops its process there, its value: each clone goes on from there,
+    /// with its run's arguments, or to the same exit. If it can't be
+    /// stopped, it's aborted, and its runs are behind that failure. While
+    /// its threads leave the other cores they run on, it waits and the
+    /// shape's idle asks again.
+    fn take(&'static self, w: &'static Worker, at: StopsAt) {
+        self.stopping.set(None);
         let Some((process, _)) = *w.execution.borrow() else {
             return;
         };
-        let stopped = w.fds.copies(4).and_then(|_| {
-            process.stop().map_err(|why| match why {
-                NotStopped::Yet => String::new(),
-                NotStopped::Never => String::from(
+        // One stopped at its exit gives its clones no descriptors.
+        let copies = match at {
+            StopsAt::Read => w.fds.copies(4).map(drop),
+            StopsAt::Exit => Ok(()),
+        };
+        let stopped = copies.and_then(|()| {
+            process.stop().map_err(|why| match (why, at) {
+                (NotStopped::Yet, _) => String::new(),
+                (NotStopped::Never, StopsAt::Read) => String::from(
                     "descriptor 3 was read without blocking (O_NONBLOCK), \
                      or by a process with children",
                 ),
+                (NotStopped::Never, StopsAt::Exit) => String::from("it exits with children"),
             })
         });
         let stopped = match stopped {
             Err(why) if why.is_empty() => {
-                self.stopping.set(true);
+                self.stopping.set(Some(at));
                 return;
             }
             Err(why) => {
@@ -1297,6 +1291,7 @@ impl Run {
         }
         shape.startup_ms.set(shape.startup_ms.get() + crate::now_ms() - self.started_ms.get());
         *self.state.borrow_mut() = State::Stopped(Taken {
+            at,
             reads: w.reads.iter().map(|r| r.read_set()).collect(),
             stopped,
             worker: w,
@@ -1361,11 +1356,21 @@ impl OpenFile for Entry {
 
 /// [`Run::take`], after the syscall that reached descriptor 3.
 fn take_snapshot(worker: usize) {
+    take_worker(worker, StopsAt::Read);
+}
+
+/// [`Run::take`], after the syscall that would have exited
+/// ([`Process::hold_exit`]).
+fn take_at_exit(worker: usize) {
+    take_worker(worker, StopsAt::Exit);
+}
+
+fn take_worker(worker: usize, at: StopsAt) {
     // SAFETY: a worker lives for the rest of the boot (leaked).
     let w: &'static Worker = unsafe { &*(worker as *const Worker) };
     let run = w.execution.borrow().map(|(_, run)| run);
     if let Some(run) = run.filter(|r| r.stops) {
-        run.take(w);
+        run.take(w, at);
     }
 }
 
@@ -1377,15 +1382,26 @@ impl Worker {
     /// process is released once the kernel is idle. This happens on the
     /// exit itself, even if nothing needs the run any more.
     ///
-    /// A startup that exits before descriptor 3 has that exit and what it
-    /// wrote as its value, not stored: its runs end with them.
+    /// A startup ends only when aborted: its exit is held, a stop point
+    /// ([`Run::take`]). One that crashed is aborted too: its runs are
+    /// behind that failure, as a fresh execution would crash again.
     fn finish(&'static self, process: &'static Process) {
         let Some((_, run)) = self.end_execution() else {
             return;
         };
         let label = run.label();
-        let ended = process.ended().expect("an exited execution");
-        let given = self.given.take();
+        let ended = match process.ended().expect("an exited execution") {
+            Ended::Aborted(a) => Ended::Aborted(a),
+            Ended::Killed(signal) if run.stops => Ended::Aborted(purebin_machine::Abort {
+                why: String::leak(alloc::format!("its startup crashed (signal {signal})")),
+                retry: false,
+            }),
+            Ended::Exited(_) if run.stops => Ended::Aborted(purebin_machine::Abort {
+                why: "its startup ended without stopping at its exit",
+                retry: false,
+            }),
+            ended => ended,
+        };
         let terminal = run.last.borrow().terminal.clone();
         let now = crate::now_ms();
         let ms = now - run.started_ms.get();
@@ -1408,9 +1424,7 @@ impl Worker {
         };
         // What it wrote, if it exited: its bytes shared (the tree keeps
         // them when the image's next execution empties its layer).
-        let output = if let Some(output) = given {
-            output // it never ran: its startup's
-        } else if let Ended::Exited(_) = ended {
+        let output = if let Ended::Exited(_) = ended {
             for path in self.files.deleted_inputs() {
                 purebin_machine::klog!(
                     "{}: `{label}` deleted {path}: not in its output",
@@ -1477,7 +1491,6 @@ impl Worker {
         let Some((program, run)) = self.end_execution() else {
             return;
         };
-        self.given.take();
         // An abort is no result: the engine only ends the claim (a
         // startup has none).
         if !run.stops

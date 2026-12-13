@@ -527,7 +527,16 @@ pub(crate) fn dispatch(frame: &mut TrapFrame) {
 
     let run =
         |h: &Registered, frame: &mut TrapFrame| (h.call)(&h.data, &mut Ctx { frame, nr, args }, args);
+    // A held exit (`Process::hold_exit`) blocks for good instead: what
+    // stops the process there, after this syscall, sees it exiting.
+    let held = parked.is_none().then(|| p.take_held_exit(nr)).flatten();
     let result = match (parked, handler) {
+        _ if let Some((f, arg)) = held => {
+            let never = &HELD_EXIT as *const u8 as u64;
+            thread::block(never, None, OnWake::Restart, false, nr, frame.syscall_clobbered());
+            after_this_syscall(f, arg);
+            Ok(0)
+        }
         (Some(f), _) => {
             let mut ctx = Ctx { frame, nr, args };
             match ctx.poll(f.future, f.host, f.run_again) {
@@ -612,6 +621,10 @@ pub(crate) fn dispatch(frame: &mut TrapFrame) {
 fn take_kernel_lock() -> bool {
     domain::upgrade() || !thread::current_gone()
 }
+
+/// The key a held exit blocks on, which nothing wakes: each clone runs the
+/// exit again ([`Process::hold_exit`](crate::process::Process::hold_exit)).
+static HELD_EXIT: u8 = 0;
 
 /// Calls `f(arg)` once, after the running syscall's handler has returned,
 /// before devices are polled or another thread runs. By then the result is

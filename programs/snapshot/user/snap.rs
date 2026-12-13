@@ -14,7 +14,8 @@
 //! again for the run's entry. Before the snapshot point it writes
 //! /out/log (`startup config ...`, and the prefix's line), and each run
 //! appends its own line: the startup's writes, continued by each clone.
-//! With config `w` it exits with 0 right after writing the log.
+//! With config `w` it exits with 0 right after writing the log; with `k`
+//! it crashes (a write to address 8) before descriptor 3.
 
 #![no_std]
 #![no_main]
@@ -168,6 +169,9 @@ unsafe extern "C" fn main() -> c_int {
         fclose(log);
         if *config == b'w' as c_char {
             return 0; // every run ends so, its output this log
+        }
+        if *config == b'k' as c_char {
+            (8 as *mut u8).write_volatile(1); // a crash: the startup is aborted
         }
         EFD = eventfd(0, 0);
         EP = epoll_create1(0);

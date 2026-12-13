@@ -213,9 +213,9 @@ pub struct Run {
     /// a run below [`Tool::start`]; for a startup, the one above it, if it
     /// is below another `start`.
     continues: Option<&'static Run>,
-    /// A startup's process is being stopped while its threads leave other
-    /// cores: its shape's idle asks again.
-    stopping: Cell<bool>,
+    /// A startup's process is being stopped (where) while its threads
+    /// leave other cores: its shape's idle asks again.
+    stopping: Cell<Option<tool::StopsAt>>,
     state: RefCell<State>,
     /// The inputs' hashes its state is for.
     seen: RefCell<Option<Vec<[u8; 32]>>>,
@@ -345,15 +345,12 @@ impl Run {
         input < self.key.stage.covered
     }
 
-    /// For a startup: its value is a domain to continue, stopped or
-    /// exited.
+    /// For a startup: its value is a domain to continue, a stopped
+    /// process (one that ended is aborted: [`domain_failed`]).
+    ///
+    /// [`domain_failed`]: Self::domain_failed
     fn has_domain(&self) -> bool {
-        let aborted = matches!(self.last.borrow().state, ExecutionState::Aborted(_));
-        match *self.state.borrow() {
-            State::Stopped(_) => true,
-            State::Ended(..) => !aborted,
-            _ => false,
-        }
+        matches!(*self.state.borrow(), State::Stopped(_))
     }
 
     /// For a startup: it was aborted and won't be retried until what it

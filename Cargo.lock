@@ -368,14 +368,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "exec-empty"
-version = "0.1.0"
-dependencies = [
- "purebin-machine",
- "purebin-posix",
-]
-
-[[package]]
 name = "files"
 version = "0.1.0"
 dependencies = [

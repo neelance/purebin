@@ -7,7 +7,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64};
 
 use crate::domain::{self, Domain};
 use crate::kernel::{Table, alloc_frames, get};
-use crate::process::{Guarded, Process, ProcessState, StateRef, Stopped, Strings, strings};
+use crate::process::{Guarded, Process, ProcessState, StateRef, Strings, strings};
 use crate::subsystem::{Subsystem, hooks};
 use crate::syscall::Registered;
 use crate::{Bytes, cores, nr};
@@ -246,24 +246,6 @@ impl Program {
         start(p);
         p.launch();
         p
-    }
-
-    /// A process of this program with `argv` and an image, but nothing
-    /// loaded and no threads: frozen as it is, in a fork of the root
-    /// domain (pid 1). Its image comes as in [`spawn`](Self::spawn):
-    /// `set_up_image` registers the syscall table and makes the instances
-    /// (descriptors, files) that each [`Stopped::exec`] of it copies in its
-    /// `start`. Kernel code (e.g. `purebin_run`'s tools), after setup.
-    pub fn empty(
-        &'static self,
-        argv: &[&str],
-        set_up_image: impl FnOnce(&'static Process),
-    ) -> Stopped {
-        let (p, _, _) = self.new_process(strings(argv), domain::fork(Domain::ROOT), None);
-        p.take_image(self, set_up_image);
-        // SAFETY: its image, which only it has.
-        p.set_cwd(unsafe { &(*p.state().image).cwd });
-        Stopped::empty(p)
     }
 
     /// A process of this program in `domain`, made at run time, fresh or a

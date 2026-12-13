@@ -317,7 +317,7 @@ impl Dashboard {
         let status = match run.state {
             ExecutionState::Running => String::from("running"),
             ExecutionState::Stopped => {
-                String::from("stopped at descriptor 3: its runs continue it")
+                String::from("stopped: its runs continue it")
             }
             _ if r.failed() => String::from("input failed"),
             ExecutionState::Waiting => String::from("waiting"),

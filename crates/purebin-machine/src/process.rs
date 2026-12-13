@@ -255,6 +255,8 @@ pub(crate) struct ProcessState {
     /// The futures its threads wait for ([`Ctx::wait`](crate::Ctx::wait)),
     /// dropped when it ends.
     pub(crate) futures: Vec<Parked>,
+    /// Its exit is held, and what to call then ([`Process::hold_exit`]).
+    pub(crate) held_exit: Option<(fn(usize), usize)>,
 }
 
 // SAFETY: its image is its own, reached only through the state (under its
@@ -289,6 +291,7 @@ impl ProcessState {
             modules: Modules::default(),
             cwd: Arc::default(),
             futures: Vec::new(),
+            held_exit: None,
         };
         // SAFETY: `s` is valid for writes (the caller's promise).
         unsafe { s.write(fresh) };
@@ -562,7 +565,6 @@ impl Process {
             s.envp = None;
             s.cwd = Arc::default();
             s.modules = Modules::default();
-            // None for a process that never had one (`Program::empty`).
             (!mem::take(&mut s.shares_space) && self.space() != usize::MAX)
                 .then_some(self.space())
         };
@@ -954,6 +956,27 @@ impl Process {
         }
     }
 
+    /// Holds its exit: its `exit_group`, or its last thread's `exit`,
+    /// blocks there instead of ending it (before the handler runs), and
+    /// `f(arg)` is called after that syscall, where it can be
+    /// [`stop`](Self::stop)ped. A clone of it then runs the exit again,
+    /// and ends as it would have: its value is that exit, made by each
+    /// clone. Only its next exit is held. For a process whose clones go on
+    /// from wherever it stops (`purebin_run`'s startups).
+    pub fn hold_exit(&self, f: fn(usize), arg: usize) {
+        self.state().held_exit = Some((f, arg));
+    }
+
+    /// Takes its held exit ([`hold_exit`](Self::hold_exit)), if this
+    /// syscall (`nr`) is the call that ends it.
+    pub(crate) fn take_held_exit(&self, nr: usize) -> Option<(fn(usize), usize)> {
+        let ends = nr == nr::EXIT_GROUP || nr == nr::EXIT && thread::is_last();
+        if !ends {
+            return None;
+        }
+        self.state().held_exit.take()
+    }
+
     /// Lets its threads run again after a [`stop`](Self::stop) that froze
     /// them and isn't asked again.
     pub fn thaw(&self) {
@@ -1044,78 +1067,21 @@ pub enum NotStopped {
     Yet,
 }
 
-/// A process stopped for good, and its domain, frozen: a template. One
-/// stopped as it ran ([`Process::stop`]) is gone on from by each
-/// [`clone_running`](Stopped::clone_running); one that never ran
-/// ([`Program::empty`]) is started by each [`exec`](Stopped::exec), as
-/// is one that ran. Dropping it ends the process (its subsystems let go
-/// of what it held) and releases it once the kernel is idle.
+/// A process stopped for good as it ran ([`Process::stop`]), and its
+/// domain, frozen: a template, gone on from by each
+/// [`clone_running`](Stopped::clone_running). Dropping it ends the process
+/// (its subsystems let go of what it held) and releases it once the
+/// kernel is idle.
 pub struct Stopped {
     process: &'static Process,
-    /// Its threads, saved; none if it never ran.
+    /// Its threads, saved.
     threads: Vec<Saved>,
 }
 
 impl Stopped {
-    /// `p`, which has nothing loaded and no threads, stopped as it is.
-    pub(crate) fn empty(p: &'static Process) -> Stopped {
-        domain::freeze(p.domain());
-        Stopped {
-            process: p,
-            threads: Vec::new(),
-        }
-    }
-
-    /// A new process of the stopped one's program in a fork of its
-    /// domain, started afresh: its binary loaded, its main thread at its
-    /// entry with `argv`. It keeps the stopped one's pid, environment and
-    /// working directory; its image comes as in [`Program::spawn`], and
-    /// `start` gives it, e.g., copies of the stopped process's descriptors.
-    /// Release it once it exited.
-    pub fn exec(
-        &self,
-        argv: &[&str],
-        set_up_image: impl FnOnce(&'static Process),
-        start: impl FnOnce(&'static Process),
-    ) -> &'static Process {
-        let from = self.process;
-        let program = from.program();
-        let (envp, cwd) = {
-            let f = from.state();
-            (f.envp.clone(), f.cwd.clone())
-        };
-        let domain = domain::fork(from.domain());
-        let (p, _, _) = program.new_process(strings(argv), domain, Some(from.pid()));
-        p.take_image(program, set_up_image);
-        {
-            let mut s = p.state();
-            s.envp = envp;
-            s.cwd = cwd;
-        }
-        start(p);
-        p.launch();
-        p
-    }
-
     /// The stopped process, e.g. to read its descriptors.
     pub fn process(&self) -> &'static Process {
         self.process
-    }
-
-    /// Ends a process that never ran with `ended`, as if it had run to that
-    /// end: its subsystems are told it exited. For a result known without
-    /// running (a clone of a process that exited). Release it once it's
-    /// handled.
-    pub fn end(self, ended: Ended) {
-        let p = self.process;
-        assert!(
-            self.threads.is_empty(),
-            "end: {} ran (only a process that never ran ends so)",
-            p.program().name()
-        );
-        p.state().life = Life::Ended(ended);
-        end_process(p);
-        mem::forget(self);
     }
 
     /// A new process of `program` going on from where the stopped one

@@ -33,14 +33,20 @@ an execution of its own that stops at descriptor 3 as the snapshot; each
 run continues a clone of it (memory, the threads, the eventfd, the epoll
 instance, the pipe, what it read). Then the input's `/config` changes:
 the startup read it, so it is taken again, and the four continue the new
-one. With config `x`, `snap` exits with 3 before descriptor 3: that is
-the startup's value, and each run ends with it (`a: exit 3`) without
-executing the program, as a fresh execution would have ended; the nested
-startup too, and so `e`. With config `o`, `snap` keeps `/in/config` open
-at descriptor 3: a regular file, which a snapshot can't copy. The
-startup is aborted, not retried until what it read changes, and its runs
-are behind that failure (`a: exit 105`), `e` behind the nested startup,
-which is behind it. With config `3` both are taken again.
+one. With config `x`, `snap` exits with 3 before descriptor 3: the
+startup is stopped at that exit instead (`Process::hold_exit`), a
+snapshot like any other, and each run is a clone that runs the exit (`a:
+exit 3`), as a fresh execution would have ended; the nested startup's
+clone is held at the same exit, and `e` continues that. So this version
+too takes two snapshots, and six executions continue one. With config
+`o`, `snap` keeps `/in/config` open at descriptor 3: a regular file,
+which a snapshot can't copy. The startup is aborted, not retried until
+what it read changes, and its runs are behind that failure (`a: exit
+105`), `e` behind the nested startup, which is behind it. With config
+`k`, `snap` crashes before descriptor 3: a crash can't be held as an
+exit can, so the startup is aborted (`its startup crashed (signal 11)`,
+pinned by `expected_log`) and its runs are behind it, as for `o`. With
+config `3` both are taken again.
 
 Before the snapshot point `snap` writes `/out/log` (`startup config
 N`; the nested startup appends `startup +n`), closed by then; each run
@@ -49,8 +55,8 @@ appends `run X`. A clone starts with a copy of its startup's file layer
 bytes shared until written), so `a`'s log is the startup's line and
 `run a` only, though `b` to `d` appended to theirs at the same time,
 and `e`'s has both startups' lines. With config `w`, `snap` writes the
-log and exits with 0 before descriptor 3: each run's result is that
-exit with the startup's output (`a: no file`, its log the startup's
+log and exits with 0 before descriptor 3: each run's clone exits with
+0, its output the startup's files (`a: no file`, its log the startup's
 line), at both levels. `fopen(..., "a")` asks `fcntl(F_GETFL)`
 (`fds.fcntl()`).
 

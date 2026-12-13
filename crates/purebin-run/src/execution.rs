@@ -24,7 +24,7 @@ pub enum State {
     Waiting,
     Running,
     /// A startup's ([`Tool::start`](super::Tool::start)), stopped at its
-    /// first read of descriptor 3: its runs continue it.
+    /// first read of descriptor 3 or at its exit: its runs continue it.
     Stopped,
     Exited(u32),
     /// Ended by the kernel (an input it couldn't give, a call it can't
