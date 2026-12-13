@@ -562,7 +562,9 @@ impl Process {
             s.envp = None;
             s.cwd = Arc::default();
             s.modules = Modules::default();
-            (!mem::take(&mut s.shares_space)).then_some(self.space())
+            // None for a process that never had one (`Program::empty`).
+            (!mem::take(&mut s.shares_space) && self.space() != usize::MAX)
+                .then_some(self.space())
         };
         self.set_space(usize::MAX);
         // Its instances let go under its domain's lock: the domain's other
@@ -1042,16 +1044,59 @@ pub enum NotStopped {
     Yet,
 }
 
-/// A process stopped for good ([`Process::stop`]), and its domain: a
-/// template that each [`clone_running`](Stopped::clone_running) goes on
-/// from. Dropping it ends the process (its subsystems let go of what it
-/// held) and releases it once the kernel is idle.
+/// A process stopped for good, and its domain, frozen: a template. One
+/// stopped as it ran ([`Process::stop`]) is gone on from by each
+/// [`clone_running`](Stopped::clone_running); one that never ran
+/// ([`Program::empty`]) is started by each [`exec`](Stopped::exec), as
+/// is one that ran. Dropping it ends the process (its subsystems let go
+/// of what it held) and releases it once the kernel is idle.
 pub struct Stopped {
     process: &'static Process,
+    /// Its threads, saved; none if it never ran.
     threads: Vec<Saved>,
 }
 
 impl Stopped {
+    /// `p`, which has nothing loaded and no threads, stopped as it is.
+    pub(crate) fn empty(p: &'static Process) -> Stopped {
+        domain::freeze(p.domain());
+        Stopped {
+            process: p,
+            threads: Vec::new(),
+        }
+    }
+
+    /// A new process of the stopped one's program in a fork of its
+    /// domain, started afresh: its binary loaded, its main thread at its
+    /// entry with `argv`. It keeps the stopped one's pid, environment and
+    /// working directory; its image comes as in [`Program::spawn`], and
+    /// `start` gives it, e.g., copies of the stopped process's descriptors.
+    /// Release it once it exited.
+    pub fn exec(
+        &self,
+        argv: &[&str],
+        set_up_image: impl FnOnce(&'static Process),
+        start: impl FnOnce(&'static Process),
+    ) -> &'static Process {
+        let from = self.process;
+        let program = from.program();
+        let (envp, cwd) = {
+            let f = from.state();
+            (f.envp.clone(), f.cwd.clone())
+        };
+        let domain = domain::fork(from.domain());
+        let (p, _, _) = program.new_process(strings(argv), domain, Some(from.pid()));
+        p.take_image(program, set_up_image);
+        {
+            let mut s = p.state();
+            s.envp = envp;
+            s.cwd = cwd;
+        }
+        start(p);
+        p.launch();
+        p
+    }
+
     /// The stopped process, e.g. to read its descriptors.
     pub fn process(&self) -> &'static Process {
         self.process
@@ -1070,6 +1115,11 @@ impl Stopped {
         start: impl FnOnce(&'static Process),
     ) -> &'static Process {
         let from = self.process;
+        assert!(
+            !self.threads.is_empty(),
+            "clone_running: {} never ran (exec it instead)",
+            from.program().name()
+        );
         let program = from.program();
         // Shared, as a child's.
         let (argv, info, envp, cwd, modules) = {
