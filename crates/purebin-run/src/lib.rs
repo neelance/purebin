@@ -555,9 +555,15 @@ impl Run {
         }
     }
 
-    /// Its arguments, as a command line (for messages).
+    /// Its arguments, as a command line (for messages); a startup's says
+    /// it is one.
     pub fn label(&self) -> String {
-        self.key.argv.join(" ")
+        let line = self.key.argv.join(" ");
+        if self.stops {
+            alloc::format!("{line} (startup)")
+        } else {
+            line
+        }
     }
 
     /// Each input's tree version now. A named tree's comes from its name,
@@ -757,6 +763,16 @@ impl Node for Run {
                 || matches!(*self.state.borrow(), State::Fetching)
                     && self.continues().is_some_and(|s| s.domain_failed())
         })
+    }
+
+    /// A startup that can't be continued says why: its runs are behind it.
+    fn why_failed(&self, report: &mut dyn FnMut(fmt::Arguments<'_>)) {
+        if let ExecutionState::Aborted(a) = self.last.borrow().state
+            && self.stops
+            && self.domain_failed()
+        {
+            report(format_args!("`{}` ({}) was aborted: {}", self.label(), self.name(), a.why));
+        }
     }
 
     /// Named inputs, and those a label covers, are listed only once it

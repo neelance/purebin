@@ -237,7 +237,7 @@ impl Dashboard {
                     group.waiting += 1;
                     false
                 }
-                ExecutionState::Exited(0) => false,
+                ExecutionState::Exited(0) | ExecutionState::Stopped => false,
                 ExecutionState::Exited(_) | ExecutionState::Aborted(_) => {
                     group.failed += 1;
                     true
@@ -316,6 +316,9 @@ impl Dashboard {
         let run = r.last_execution();
         let status = match run.state {
             ExecutionState::Running => String::from("running"),
+            ExecutionState::Stopped => {
+                String::from("stopped at descriptor 3: its runs continue it")
+            }
             _ if r.failed() => String::from("input failed"),
             ExecutionState::Waiting => String::from("waiting"),
             ExecutionState::Exited(code) => format!("exited ({code})"),

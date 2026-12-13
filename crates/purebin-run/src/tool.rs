@@ -195,8 +195,8 @@ pub(super) struct Shape {
     /// Executions that never run, to end with their startup's result once
     /// their runs have them: their startup exited.
     ending: RefCell<Vec<(Stopped, Ended)>>,
-    /// Why its last startup couldn't be a snapshot.
-    refused: RefCell<Option<String>>,
+    /// How long its startups' executions took (ms), all together.
+    startup_ms: Cell<u64>,
     /// Snapshots its startups took, and executions that continued one.
     snapshots: Cell<(u32, u32)>,
 }
@@ -312,7 +312,7 @@ impl Shape {
             workers: RefCell::default(),
             startups: RefCell::default(),
             ending: RefCell::default(),
-            refused: RefCell::default(),
+            startup_ms: Cell::new(0),
             snapshots: Cell::new((0, 0)),
         }));
         s
@@ -1184,15 +1184,21 @@ impl Shape {
             self.summary_name(),
             self.most_at_once.get(),
         );
-        if self.snapshot_args.is_some() {
+        let startups = self.startups.borrow();
+        if !startups.is_empty() {
+            let executed: u32 = startups.iter().map(|s| s.executions()).sum();
+            let ms = self.startup_ms.get();
             let (taken, resumed) = self.snapshots.get();
-            match &*self.refused.borrow() {
-                Some(why) => purebin_machine::klog!(
-                    "  snapshots: {taken} taken, {resumed} executions continued one; then none could be: {why}"
-                ),
-                None => purebin_machine::klog!(
-                    "  snapshots: {taken} taken, {resumed} executions continued one"
-                ),
+            purebin_machine::klog!(
+                "  startups: executed {executed} times, {}.{:03} s in all; \
+                 {taken} snapshots taken, {resumed} executions continued one",
+                ms / 1000,
+                ms % 1000
+            );
+            for s in startups.iter() {
+                if let ExecutionState::Aborted(a) = s.last_execution().state {
+                    purebin_machine::klog!("  `{}` was aborted: {}", s.label(), a.why);
+                }
             }
         }
     }
@@ -1261,7 +1267,6 @@ impl Run {
                 // Ended on its exit, as an aborted execution
                 // ([`Worker::finish`]).
                 purebin_machine::klog!("tool {}: no snapshot: {why}", self.tool.shown_name());
-                *self.tool.shape.refused.borrow_mut() = Some(why.clone());
                 process.thaw();
                 let why = alloc::format!("its startup can't be a snapshot: {why}");
                 process.abort(String::leak(why), false);
@@ -1275,7 +1280,12 @@ impl Run {
             .snapshots
             .set((shape.snapshots.get().0 + 1, shape.snapshots.get().1));
         self.read(w.reads.iter().map(|r| Some(r.export())).collect());
-        self.last.borrow_mut().ended_ms = Some(crate::now_ms());
+        {
+            let mut last = self.last.borrow_mut();
+            last.state = ExecutionState::Stopped;
+            last.ended_ms = Some(crate::now_ms());
+        }
+        shape.startup_ms.set(shape.startup_ms.get() + crate::now_ms() - self.started_ms.get());
         *self.state.borrow_mut() = State::Stopped(Taken {
             reads: w.reads.iter().map(|r| r.read_set()).collect(),
             stopped,
@@ -1368,6 +1378,9 @@ impl Worker {
         let terminal = run.last.borrow().terminal.clone();
         let now = crate::now_ms();
         let ms = now - run.started_ms.get();
+        if run.stops {
+            run.tool.shape.startup_ms.set(run.tool.shape.startup_ms.get() + ms);
+        }
         purebin_machine::klog!(
             "{}: `{label}` ended ({ended:?}) after {}.{} s",
             run.name(),
