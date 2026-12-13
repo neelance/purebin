@@ -1,10 +1,12 @@
 //! Kernel for a tool whose executions continue a snapshot
 //! (`Tool::start`). `snap` (`user/snap.rs`) reads `/in/config`, starts a
 //! helper thread waiting in `epoll_wait` on an eventfd, then reads its
-//! run's entry from descriptor 3, where the snapshot is taken. Three runs
-//! go over one input, the others waiting for the first's snapshot; then
-//! the config changes. A third helper reads a file whose bytes come late
-//! (a `clock::Timer`), so the snapshot waits for that read to finish. See NOTES.md.
+//! run's entry from descriptor 3, where the snapshot is taken. Four runs
+//! go over one input (one on a stage that mounts more after `start`),
+//! each a clone of the startup; then the config changes, to one with
+//! which the startup exits before descriptor 3, and back. A third helper
+//! reads a file whose bytes come late (a `clock::Timer`), so the snapshot
+//! waits for that read to finish. See NOTES.md.
 
 #![no_std]
 #![no_main]
@@ -28,9 +30,15 @@ const SNAP: &[u8] = purebin_machine::include_aligned!("../bin/snap");
 fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let v0 = Tree::empty().file("/config", b"1");
     let v1 = v0.file("/config", b"2");
+    let vx = v0.file("/config", b"x");
+    let v3 = v0.file("/config", b"3");
     let input = Source::new();
     input.set(v0);
-    let edits = [("config 2", v1)];
+    let edits = [
+        ("config 2", v1),
+        ("config x: the startup exits", vx),
+        ("config 3", v3),
+    ];
     // `L`, LATE_AFTER it's first asked for.
     let timer = Timer::new();
     let bytes = async move {
@@ -44,14 +52,21 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
         .mount_read_only("/bin", Tree::empty().file("/snap", SNAP))
         .mount_read_only("/late", b.finish())
         .start(&[]);
-    const ENTRIES: [(&str, &str); 3] = [("a", "/out/a"), ("b", "/out/b"), ("c", "/out/c")];
-    let runs = ENTRIES.map(|(e, _)| snap.run(&[e]));
+    const ENTRIES: [(&str, &str); 4] =
+        [("a", "/out/a"), ("b", "/out/b"), ("c", "/out/c"), ("d", "/out/d")];
+    // d's stage mounts more after `start`: a clone in another program.
+    let more = snap.mount_read_only("/more", Tree::empty().file("/m", b"m"));
+    let runs = ENTRIES.map(|(e, _)| if e == "d" { more.run(&[e]) } else { snap.run(&[e]) });
     let all = graph::first_failure(&runs.map(|r| r as &'static dyn ExitCode));
     async move {
         let mut edits = edits.into_iter();
         loop {
             let status = purebin_run::wait(all).await;
-            for (run, (_, path)) in runs.iter().zip(ENTRIES) {
+            for (run, (e, path)) in runs.iter().zip(ENTRIES) {
+                if let Some(status @ 1..) = run.status() {
+                    println!("{e}: exit {status}");
+                    continue;
+                }
                 let out = run.output().tree().read(path);
                 println!(
                     "{}",

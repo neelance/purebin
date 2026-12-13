@@ -1,9 +1,23 @@
 a: config 1, from the helper thread, pipe p, spinner stopped, late file -
 b: config 1, from the helper thread, pipe p, spinner stopped, late file -
 c: config 1, from the helper thread, pipe p, spinner stopped, late file -
-executions 3: 1 snapshots taken, 3 continued one
+d: config 1, from the helper thread, pipe p, spinner stopped, late file -
+executions 4: 1 snapshots taken, 4 continued one
 -- config 2
 a: config 2, from the helper thread, pipe p, spinner stopped, late file L
 b: config 2, from the helper thread, pipe p, spinner stopped, late file L
 c: config 2, from the helper thread, pipe p, spinner stopped, late file L
-executions 6: 2 snapshots taken, 6 continued one
+d: config 2, from the helper thread, pipe p, spinner stopped, late file L
+executions 8: 2 snapshots taken, 8 continued one
+-- config x: the startup exits
+a: exit 3
+b: exit 3
+c: exit 3
+d: exit 3
+executions 12: 2 snapshots taken, 8 continued one
+-- config 3
+a: config 3, from the helper thread, pipe p, spinner stopped, late file L
+b: config 3, from the helper thread, pipe p, spinner stopped, late file L
+c: config 3, from the helper thread, pipe p, spinner stopped, late file L
+d: config 3, from the helper thread, pipe p, spinner stopped, late file L
+executions 16: 3 snapshots taken, 12 continued one

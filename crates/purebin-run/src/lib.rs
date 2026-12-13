@@ -276,15 +276,6 @@ impl Run {
         }
     }
 
-    /// `from`'s execution goes on in `to`'s, a clone of its process
-    /// stopped as a snapshot ([`Tool::start`]).
-    fn continued_in(&self, from: &'static Worker, to: &'static Worker) {
-        let mut state = self.state.borrow_mut();
-        if matches!(*state, State::Running(w) if ptr::eq(w, from)) {
-            *state = State::Running(to);
-        }
-    }
-
     /// `worker`'s execution ended without a result, because an input lost
     /// a file that its producer makes again: decide again.
     fn again(&self, worker: &'static Worker) {
@@ -628,7 +619,8 @@ impl Run {
                 .iter()
                 .filter(|i| !i.named())
                 .all(|i| i.var().tree().is_here())
-            && self.tool.has_room();
+            && self.tool.has_room()
+            && self.tool.startup().is_none_or(|s| s.ready());
         let answer = engine::engine().decide(
             &self.key,
             &observe,
@@ -715,6 +707,9 @@ impl Node for Run {
                     .get_or_init(|| Box::leak(Box::new(Contents(me)))),
             );
             each(self.tool); // room for another execution
+            if let Some(s) = self.tool.startup() {
+                each(s); // what its execution is a clone of
+            }
         }
         // Not the worker it runs on: `advance` looks at input changes while
         // it runs.
@@ -804,35 +799,38 @@ impl Run {
         }
     }
 
-    /// Asks for the tool's binary's bytes if its input (the one mounted
-    /// deepest above the binary's path) doesn't have them yet: a tree from
-    /// the action cache ([`FileSystem::fetch`]). False while they're
-    /// coming.
+    /// Its tool's binary's bytes are here ([`binary_here`]).
     fn binary_here(&self) -> bool {
-        let path = self.tool.shape.path;
-        let under = |at: &str| -> Option<&str> {
-            if at == "/" {
-                return Some(path.trim_start_matches('/'));
-            }
-            path.strip_prefix(at)?.strip_prefix('/')
-        };
-        let Some((rel, input)) = self
-            .tool
-            .shape
-            .points
-            .iter()
-            .zip(&self.inputs)
-            .filter_map(|((at, _), i)| Some((at.len(), under(at)?, i)))
-            .max_by_key(|(len, ..)| *len)
-            .map(|(_, rel, i)| (rel, i))
-        else {
-            return true;
-        };
-        let view = input.var().tree().view();
-        match FileSystem::lookup(&view, rel.as_bytes()) {
-            Ok(node) => FileSystem::fetch(&view, node).is_none_or(|f| f.now_or_never().is_some()),
-            Err(_) => true,
+        binary_here(self.tool.shape, &self.inputs)
+    }
+}
+
+/// Asks for the binary's bytes of a tool of `shape`, on `inputs`, if its
+/// input (the one mounted deepest above the binary's path) doesn't have
+/// them yet: a tree from the action cache ([`FileSystem::fetch`]). False
+/// while they're coming.
+pub(crate) fn binary_here(shape: &tool::Shape, inputs: &[In]) -> bool {
+    let path = shape.path;
+    let under = |at: &str| -> Option<&str> {
+        if at == "/" {
+            return Some(path.trim_start_matches('/'));
         }
+        path.strip_prefix(at)?.strip_prefix('/')
+    };
+    let Some((rel, input)) = shape
+        .points
+        .iter()
+        .zip(inputs)
+        .filter_map(|((at, _), i)| Some((at.len(), under(at)?, i)))
+        .max_by_key(|(len, ..)| *len)
+        .map(|(_, rel, i)| (rel, i))
+    else {
+        return true;
+    };
+    let view = input.var().tree().view();
+    match FileSystem::lookup(&view, rel.as_bytes()) {
+        Ok(node) => FileSystem::fetch(&view, node).is_none_or(|f| f.now_or_never().is_some()),
+        Err(_) => true,
     }
 }
 

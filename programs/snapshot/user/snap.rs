@@ -7,7 +7,8 @@
 //! main thread has its entry: at the snapshot point it runs on another core,
 //! so taking the snapshot waits for it to leave that core. A third reads
 //! /late/f, whose bytes come long after the snapshot point: taking the
-//! snapshot waits for them too.
+//! snapshot waits for them too. With config `x` it exits with 3 before
+//! reading descriptor 3.
 
 #![no_std]
 #![no_main]
@@ -142,6 +143,9 @@ unsafe extern "C" fn main() -> c_int {
         let mut n = read(fd, config.cast(), 16 - 1);
         close(fd);
         *config.add(if n > 0 { n as usize } else { 0 }) = 0;
+        if *config == b'x' as c_char {
+            return 3; // before descriptor 3: every run ends so
+        }
         EFD = eventfd(0, 0);
         EP = epoll_create1(0);
         let mut ev = epoll_event {

@@ -1,6 +1,6 @@
 # snapshot
 
-Kernel for a tool whose executions continue a snapshot (`Tool::start`).
+Kernel for a tool whose executions continue a startup (`Tool::start`).
 `bin/snap` (`user/snap.rs`, musl with pthreads) reads `/in/config`,
 makes an eventfd and an epoll instance watching it, starts a helper
 thread that waits in `epoll_wait`, sleeps 10 ms (so the helper waits
@@ -20,17 +20,21 @@ and each clone's helper runs `openat` again and waits itself. So the
 first version's lines say `late file -` (not read when the main thread
 had its entry); the second's `L` (here by then).
 
-Three runs (`a`, `b`, `c`) over one input, with the plain engine
-(every run executes) and room for as many executions as there are
-cores. The first is a fresh process, which stops there as the
-snapshot; the others wait for it rather than start fresh beside it.
-Each of the three, the first included, continues a clone of it (memory, the
-threads, the eventfd, the epoll instance, the pipe, what it read). Then
-the input's `/config` changes: the snapshot read it, so it doesn't hold;
-the first run of the new version is a fresh process again and takes the
-next snapshot, which the three continue. The
-output is each run's file and the tool's counts. The syscall summary
-shows `clone` and `nanosleep` twice: only the fresh processes started.
+Four runs (`a` to `d`) over one input, with the plain engine (every
+run executes) and room for as many executions as there are cores. `d`'s
+stage mounts `/more` after `start`, so its clones are of another
+program (`Stopped::clone_running` with that program). The runs wait for
+the startup, an execution of its own that stops at descriptor 3 as the
+snapshot; each run continues a clone of it (memory, the threads, the
+eventfd, the epoll instance, the pipe, what it read). Then the input's
+`/config` changes: the startup read it, so it is taken again, and the
+four continue the new one. With config `x`, `snap` exits with 3 before
+descriptor 3: that is the startup's value, and each run ends with it
+(`a: exit 3`) without executing the program, as a fresh execution would
+have ended. With config `3` a third snapshot is taken. The output is
+each run's file or exit code and the tool's counts. The syscall summary
+shows `nanosleep` three times: only the startups that reached the
+snapshot ran it.
 
 ## Where the binary comes from
 

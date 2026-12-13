@@ -1102,15 +1102,34 @@ impl Stopped {
         self.process
     }
 
-    /// A new process of the stopped one's program going on from where it
+    /// Ends a process that never ran with `ended`, as if it had run to that
+    /// end: its subsystems are told it exited. For a result known without
+    /// running (a clone of a process that exited). Release it once it's
+    /// handled.
+    pub fn end(self, ended: Ended) {
+        let p = self.process;
+        assert!(
+            self.threads.is_empty(),
+            "end: {} ran (only a process that never ran ends so)",
+            p.program().name()
+        );
+        p.state().life = Life::Ended(ended);
+        end_process(p);
+        mem::forget(self);
+    }
+
+    /// A new process of `program` going on from where the stopped one
     /// stopped, in a fork of its domain: its memory is shared, each page
     /// copied on its first write; its threads are copies; it keeps the pid
     /// and thread ids, and its domain's ids count on from the stopped
-    /// one's. Its image comes as in [`Program::spawn`]; `start` gives it,
-    /// e.g., copies of the stopped process's descriptors. Release it once
-    /// it exited.
+    /// one's. `program` is the stopped one's, or another of the same
+    /// binary whose images (and syscall table) the clone needs: one with
+    /// more mounts. Its image comes as in [`Program::spawn`]; `start`
+    /// gives it, e.g., copies of the stopped process's descriptors.
+    /// Release it once it exited.
     pub fn clone_running(
         &self,
+        program: &'static Program,
         set_up_image: impl FnOnce(&'static Process),
         start: impl FnOnce(&'static Process),
     ) -> &'static Process {
@@ -1120,7 +1139,6 @@ impl Stopped {
             "clone_running: {} never ran (exec it instead)",
             from.program().name()
         );
-        let program = from.program();
         // Shared, as a child's.
         let (argv, info, envp, cwd, modules) = {
             let f = from.state();
