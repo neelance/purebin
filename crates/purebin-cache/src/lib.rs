@@ -1208,10 +1208,7 @@ impl Cache {
                 parts.len() - 1
             };
             let blob = blob.clone();
-            let bytes = poll_fn(move |cx| {
-                blob.load(cx.waker())
-                    .map(|all| Ok(all.ok_or(Lost)?[index].clone()))
-            });
+            let bytes = poll_fn(move |cx| blob.load(cx.waker()).map_ok(|all| all[index].clone()));
             tree.file_fetched(&path(p), file.size as usize, sha, bytes.boxed_local().shared());
         }
         let hashes: Vec<Vec<u8>> = blobs.keys().cloned().collect();
@@ -1674,15 +1671,15 @@ struct Blob {
 }
 
 impl Blob {
-    /// Its files' bytes once read (`None`: missing or damaged). Else
-    /// they're asked for, `waker` is woken when they're read, and this is
-    /// pending.
-    fn load(&self, waker: &Waker) -> Poll<Option<&[Bytes]>> {
+    /// Its files' bytes once read, [`Lost`] if it's missing or damaged.
+    /// Else they're asked for, `waker` is woken when they're read, and
+    /// this is pending.
+    fn load(&self, waker: &Waker) -> Poll<Result<&[Bytes], Lost>> {
         if let Some(got) = self.got.get() {
-            return Poll::Ready(got.as_deref());
+            return Poll::Ready(got.as_deref().ok_or(Lost));
         }
         if self.cache.evicted.borrow().contains(&self.r.hash) {
-            return Poll::Ready(self.fill(None).as_deref());
+            return Poll::Ready(self.fill(None).as_deref().ok_or(Lost));
         }
         let l = self
             .lookup
@@ -1698,7 +1695,7 @@ impl Blob {
         l.on_demand.set(true);
         let data = ready!(l.take(&self.r));
         *self.lookup.borrow_mut() = None;
-        Poll::Ready(self.fill(data.as_deref()).as_deref())
+        Poll::Ready(self.fill(data.as_deref()).as_deref().ok_or(Lost))
     }
 
     /// Its files' bytes from `data`, the blob read (checked against its
