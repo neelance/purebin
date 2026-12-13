@@ -668,22 +668,33 @@ fn new_thread(
 /// lock (`domain::leave` lets go). Called without locks.
 pub(crate) fn first_runnable() -> TrapFrame {
     let cur = { sched().current() };
-    let next = loop {
+    let next = take_next(cur);
+    switch_in(&mut sched(), next)
+}
+
+/// The thread this core runs next, after `cur`, taken: it waits until one
+/// can run ([`pick`]).
+fn take_next(cur: usize) -> usize {
+    loop {
         let next = pick(cur);
         if take(next) {
-            break next;
+            return next;
         }
-    };
-    let mut sched = sched();
-    let t = &mut *sched;
-    now_runs(t, next);
+    }
+}
+
+/// This core runs thread `next` from now on, a new slice: its process's
+/// space, FP/SIMD registers and thread pointer are loaded, the timer is
+/// armed. Its registers' frame, to return to.
+fn switch_in(t: &mut Threads, next: usize) -> TrapFrame {
     t.core().running_since = clock::uptime_ns();
+    now_runs(t, next);
     process::switch_process(t.slots[next].process);
     let r = t.slots.regs(next);
     simd::load_program(&r.fp);
     crate::arch::set_thread_pointer(r.tpidr);
     let frame = r.frame;
-    arm_timer_in(t);
+    arm_timer_in(t); // a new slice, and maybe a new deadline
     frame
 }
 
@@ -1414,25 +1425,13 @@ fn switch_if_needed(frame: &mut TrapFrame) -> bool {
     }
     // Another core may take the thread once it lets go of its lock.
     domain::leave();
-    let next = loop {
-        let next = pick(cur);
-        if take(next) {
-            break next;
-        }
-    };
+    let next = take_next(cur);
     // What other cores did meanwhile is in the slots now. The thread's
     // registers come from its slot, also when it continues (a wake may
     // have changed them, another core may have run it).
     let mut sched = sched();
     let t = &mut *sched;
-    t.core().running_since = clock::uptime_ns();
-    now_runs(t, next);
-    process::switch_process(t.slots[next].process);
-    let r = t.slots.regs(next);
-    *frame = r.frame;
-    simd::load_program(&r.fp);
-    crate::arch::set_thread_pointer(r.tpidr);
-    arm_timer_in(t); // a new slice, and maybe a new deadline
+    *frame = switch_in(t, next);
     signal_ready(t, next)
 }
 
