@@ -54,7 +54,6 @@
 //! ([`Tree::view`], a [`TreeFs`]). A variable makes one per tree it shows
 //! and frees it once the next is shown and the kernel is idle.
 
-use alloc::borrow::Cow;
 use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
 use alloc::string::String;
@@ -395,12 +394,10 @@ impl Dir {
     }
 
     /// Everything in it. A listed directory is listed now, unless it was.
-    fn entries(&self) -> Cow<'_, BTreeMap<Rc<[u8]>, Entry>> {
+    fn entries(&self) -> &BTreeMap<Rc<[u8]>, Entry> {
         match &self.listed {
-            None => Cow::Borrowed(&self.entries),
-            Some(l) => {
-                Cow::Borrowed(l.entries(self.hash.get().expect("a listed directory has its hash")))
-            }
+            None => &self.entries,
+            Some(l) => l.entries(self.hash.get().expect("a listed directory has its hash")),
         }
     }
 
@@ -450,7 +447,7 @@ fn merge(entries: &[Entry]) -> Entry {
             let mut by_name: BTreeMap<Rc<[u8]>, Vec<Entry>> = BTreeMap::new();
             for d in dirs {
                 let Entry::Dir(d) = d else { unreachable!() };
-                for (name, e) in d.entries().iter() {
+                for (name, e) in d.entries() {
                     by_name.entry(name.clone()).or_default().push(e.clone());
                 }
             }
@@ -654,7 +651,7 @@ fn components(path: &[u8]) -> Vec<Rc<[u8]>> {
 /// are made as needed; those along the path are new, everything else is
 /// shared.
 fn put(dir: &Dir, path: &[Rc<[u8]>], entry: Option<Entry>) -> Dir {
-    let mut entries = dir.entries().into_owned();
+    let mut entries = dir.entries().clone();
     match path {
         [] => unreachable!("tree: the root itself"),
         [name] => match entry {
@@ -720,23 +717,32 @@ impl Tree {
     /// and aren't here yet, asks for them and is pending. Until then it
     /// looks like nothing.
     pub fn here(&self) -> Poll<Result<(), Lost>> {
+        self.come(true)
+    }
+
+    /// [`here`](Self::here), and its contents kept once they are. `ask`:
+    /// asks its store for what isn't here; else only looks (pending then).
+    fn come(&self, ask: bool) -> Poll<Result<(), Lost>> {
         let Some(l) = &self.later else { return Poll::Ready(Ok(())) };
         if l.got.get().is_some() {
             return Poll::Ready(Ok(()));
         }
         let root = match &l.how {
-            How::Stored(_, load) => ready!(load.load())?.root(),
+            How::Stored(_, load) if ask => ready!(load.load())?.root(),
+            How::Stored(..) => return Poll::Pending,
             // Only the part, from its store, unless the whole is here.
             How::At(t, p) => match t.later.as_ref().map(|l| &l.how) {
-                Some(How::Stored(_, load)) if !t.settle() => ready!(load.load_at(p))?.root(),
+                Some(How::Stored(_, load)) if ask && !t.settle() => {
+                    ready!(load.load_at(p))?.root()
+                }
                 _ => {
-                    ready!(t.here())?;
+                    ready!(t.come(ask))?;
                     t.entry(p)
                 }
             },
             How::Overlay => {
                 for l in self.layers() {
-                    ready!(l.here())?;
+                    ready!(l.come(ask))?;
                 }
                 merged_root(self.layers())
             }
@@ -776,27 +782,7 @@ impl Tree {
     /// True if its contents are here, made so if what they come from is.
     /// Asks for nothing; [`here`](Self::here) asks.
     fn settle(&self) -> bool {
-        let Some(l) = &self.later else { return true };
-        if l.got.get().is_some() {
-            return true;
-        }
-        let root = match &l.how {
-            How::Stored(..) => return false,
-            How::At(t, p) => {
-                if !t.settle() {
-                    return false;
-                }
-                t.entry(p)
-            }
-            How::Overlay => {
-                if !self.layers().iter().all(Tree::settle) {
-                    return false;
-                }
-                merged_root(self.layers())
-            }
-        };
-        let _ = l.got.set(root);
-        true
+        self.come(false) == Poll::Ready(Ok(()))
     }
 
     /// True if its contents are here. Asks for nothing;
@@ -1310,7 +1296,7 @@ impl Tree {
     /// in order: what [`walk`](Self::walk) and [`files`](Self::files) list.
     fn each(&self, what: core::fmt::Arguments<'_>, f: &mut dyn FnMut(&[u8], &Entry)) {
         fn go(d: &Dir, at: &[u8], f: &mut dyn FnMut(&[u8], &Entry)) {
-            for (name, e) in d.entries().iter() {
+            for (name, e) in d.entries() {
                 let path = [at, b"/", name].concat();
                 f(&path, e);
                 if let Entry::Dir(sub) = e {
@@ -1520,12 +1506,12 @@ impl TreeBuilder {
     /// contents aren't here yet.
     pub fn merge(&mut self, tree: &Tree) {
         let root = tree.root_dir(format_args!("merge"));
-        for (name, e) in root.entries().iter() {
+        for (name, e) in root.entries() {
             match (e, self.root.entries.get(name)) {
                 (Entry::Dir(_), Some(_)) => {
                     let sub = self.root.sub(name);
                     if let Entry::Dir(d) = e {
-                        for (n, e) in d.entries().iter() {
+                        for (n, e) in d.entries() {
                             sub.entries.insert(n.clone(), Build::Done(e.clone()));
                         }
                     }
