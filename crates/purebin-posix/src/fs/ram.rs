@@ -43,7 +43,7 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::rc::Rc;
 use alloc::vec;
 use alloc::vec::Vec;
-use core::cell::{RefCell, RefMut};
+use core::cell::{Cell, RefCell, RefMut};
 use core::ops::Bound;
 
 use purebin_machine::syscall::{Ctx, Errno};
@@ -52,6 +52,7 @@ use purebin_machine::{Bytes, clock, mmu};
 use super::{Access, FileSystem, Path, name_of, parent};
 use crate::fd::{OpenFile, S_IFDIR, S_IFLNK, S_IFREG, Stat, copy_at};
 
+#[derive(Clone)]
 pub(super) struct File {
     path: Path,
     /// Embedded bytes, or frames it may share (a layer's copy, a
@@ -492,8 +493,9 @@ impl Table {
 /// its inputs.
 pub(crate) struct Ram {
     table: RefCell<Table>,
-    /// `st_dev` of its files, unique per file system instance.
-    dev: u64,
+    /// `st_dev` of its files, unique per file system instance; a copy's
+    /// is its source's ([`Ram::copy_from`]).
+    dev: Cell<u64>,
 }
 
 /// What a layer has at a path ([`Ram::at`]).
@@ -519,7 +521,7 @@ impl Ram {
     pub(crate) fn new() -> &'static Ram {
         Box::leak(Box::new(Ram {
             table: RefCell::new(Table::new()),
-            dev: super::next_dev(),
+            dev: Cell::new(super::next_dev()),
         }))
     }
 
@@ -647,6 +649,26 @@ impl Ram {
         self.table.borrow_mut().max = Some(bytes);
     }
 
+    /// Becomes a copy of `from`: its entries (each file's bytes shared
+    /// until written), its deletions, and its `st_dev`, so each entry has
+    /// the `st_dev` and `st_ino` it had there. Entries that only open
+    /// descriptors keep (unlinked) aren't copied, nor are descriptors. For
+    /// a clone of a stopped process, which goes on with what it wrote.
+    pub(super) fn copy_from(&self, from: &Ram) {
+        let f = from.table.borrow();
+        let mut t = self.table.borrow_mut();
+        t.files = f
+            .files
+            .iter()
+            .map(|e| e.as_ref().filter(|e| e.linked).map(|e| File { open: 0, ..e.clone() }))
+            .collect();
+        t.free = (0..t.files.len()).filter(|&i| t.files[i].is_none()).collect();
+        t.index = f.index.clone();
+        t.children = f.children.clone();
+        t.limit = None;
+        self.dev.set(from.dev.get());
+    }
+
     /// Removes every entry but the root, for the next run's layer. Files
     /// still open stay usable until closed, and bytes a tree or a mapping
     /// holds stay with it.
@@ -679,7 +701,7 @@ impl Ram {
         } else {
             file.linked as u32
         };
-        let mut st = Stat::node(self.dev, index, mode, nlink, size, file.mtime);
+        let mut st = Stat::node(self.dev.get(), index, mode, nlink, size, file.mtime);
         if let Some((dev, ino)) = file.origin {
             (st.dev, st.ino) = (dev, ino);
         }

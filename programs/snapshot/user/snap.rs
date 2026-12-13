@@ -11,7 +11,10 @@
 //! reading descriptor 3; with `o`, it keeps /in/config open, a descriptor a
 //! snapshot can't copy. An entry starting with `+` is a nested startup's
 //! (a `start` below another): kept as the prefix, and descriptor 3 is read
-//! again for the run's entry.
+//! again for the run's entry. Before the snapshot point it writes
+//! /out/log (`startup config ...`, and the prefix's line), and each run
+//! appends its own line: the startup's writes, continued by each clone.
+//! With config `w` it exits with 0 right after writing the log.
 
 #![no_std]
 #![no_main]
@@ -49,6 +52,7 @@ unsafe extern "C" {
     fn fopen(path: *const c_char, mode: *const c_char) -> *mut FILE;
     fn fprintf(f: *mut FILE, format: *const c_char, ...) -> c_int;
     fn fclose(f: *mut FILE) -> c_int;
+    fn fputs(s: *const c_char, f: *mut FILE) -> c_int;
     fn open(path: *const c_char, flags: c_int, ...) -> c_int;
     fn read(fd: c_int, buf: *mut c_void, n: usize) -> isize;
     fn write(fd: c_int, buf: *const c_void, n: usize) -> isize;
@@ -116,6 +120,9 @@ extern "C" fn helper(_arg: *mut c_void) -> *mut c_void {
         let mut path = [0 as c_char; 96];
         let entry = (&raw const ENTRY).cast::<c_char>();
         snprintf(path.as_mut_ptr(), path.len(), c"/out/%s".as_ptr(), entry);
+        let log = fopen(c"/out/log".as_ptr(), c"a".as_ptr());
+        fprintf(log, c"run %s\n".as_ptr(), entry);
+        fclose(log);
         let f = fopen(path.as_ptr(), c"w".as_ptr());
         fprintf(
             f,
@@ -154,6 +161,14 @@ unsafe extern "C" fn main() -> c_int {
         if *config == b'x' as c_char {
             return 3; // before descriptor 3: every run ends so
         }
+        // Written before the snapshot point, closed: each clone has it.
+        mkdir(c"/out".as_ptr(), 0o755);
+        let log = fopen(c"/out/log".as_ptr(), c"w".as_ptr());
+        fprintf(log, c"startup config %s\n".as_ptr(), config);
+        fclose(log);
+        if *config == b'w' as c_char {
+            return 0; // every run ends so, its output this log
+        }
         EFD = eventfd(0, 0);
         EP = epoll_create1(0);
         let mut ev = epoll_event {
@@ -180,6 +195,11 @@ unsafe extern "C" fn main() -> c_int {
             for i in 0..n as usize {
                 *prefix.add(i + 1) = *entry.add(i);
             }
+            let log = fopen(c"/out/log".as_ptr(), c"a".as_ptr());
+            fputs(c"startup".as_ptr(), log);
+            fputs(prefix, log);
+            fputs(c"\n".as_ptr(), log);
+            fclose(log);
             n = read(3, entry.cast(), 64 - 1);
             *entry.add(if n > 0 { n as usize } else { 0 }) = 0;
         }

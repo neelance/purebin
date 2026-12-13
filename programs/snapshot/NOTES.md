@@ -42,6 +42,18 @@ startup is aborted, not retried until what it read changes, and its runs
 are behind that failure (`a: exit 105`), `e` behind the nested startup,
 which is behind it. With config `3` both are taken again.
 
+Before the snapshot point `snap` writes `/out/log` (`startup config
+N`; the nested startup appends `startup +n`), closed by then; each run
+appends `run X`. A clone starts with a copy of its startup's file layer
+(`Files::continue_writes`: entries, deletions, `st_dev` and `st_ino`;
+bytes shared until written), so `a`'s log is the startup's line and
+`run a` only, though `b` to `d` appended to theirs at the same time,
+and `e`'s has both startups' lines. With config `w`, `snap` writes the
+log and exits with 0 before descriptor 3: each run's result is that
+exit with the startup's output (`a: no file`, its log the startup's
+line), at both levels. `fopen(..., "a")` asks `fcntl(F_GETFL)`
+(`fds.fcntl()`).
+
 The harness waits for each run before printing it: the runs' first
 failure is known as soon as `a` has its code, maybe before `e` has
 one.

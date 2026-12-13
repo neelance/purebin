@@ -1,15 +1,19 @@
 a: config 1, from the helper thread, pipe p, spinner stopped, late file -
+  a's log: startup config 1 / run a
 b: config 1, from the helper thread, pipe p, spinner stopped, late file -
 c: config 1, from the helper thread, pipe p, spinner stopped, late file -
 d: config 1, from the helper thread, pipe p, spinner stopped, late file -
 e +n: config 1, from the helper thread, pipe p, spinner stopped, late file -
+  e's log: startup config 1 / startup +n / run e
 executions 5: 2 snapshots taken, 6 continued one
 -- config 2
 a: config 2, from the helper thread, pipe p, spinner stopped, late file L
+  a's log: startup config 2 / run a
 b: config 2, from the helper thread, pipe p, spinner stopped, late file L
 c: config 2, from the helper thread, pipe p, spinner stopped, late file L
 d: config 2, from the helper thread, pipe p, spinner stopped, late file L
 e +n: config 2, from the helper thread, pipe p, spinner stopped, late file L
+  e's log: startup config 2 / startup +n / run e
 executions 10: 4 snapshots taken, 12 continued one
 -- config x: the startup exits
 a: exit 3
@@ -18,20 +22,31 @@ c: exit 3
 d: exit 3
 e: exit 3
 executions 15: 4 snapshots taken, 12 continued one
+-- config w: the startup writes its log and exits with 0
+a: no file
+  a's log: startup config w
+b: no file
+c: no file
+d: no file
+e: no file
+  e's log: startup config w
+executions 20: 4 snapshots taken, 12 continued one
 -- config o: the startup can't be stopped
 a: exit 105
 b: exit 105
 c: exit 105
 d: exit 105
 e: exit 105
-executions 15: 4 snapshots taken, 12 continued one
+executions 20: 4 snapshots taken, 12 continued one
 -- config 3
 a: config 3, from the helper thread, pipe p, spinner stopped, late file L
+  a's log: startup config 3 / run a
 b: config 3, from the helper thread, pipe p, spinner stopped, late file L
 c: config 3, from the helper thread, pipe p, spinner stopped, late file L
 d: config 3, from the helper thread, pipe p, spinner stopped, late file L
 e +n: config 3, from the helper thread, pipe p, spinner stopped, late file L
-executions 20: 6 snapshots taken, 18 continued one
+  e's log: startup config 3 / startup +n / run e
+executions 25: 6 snapshots taken, 18 continued one
 -- map: entries a and b
 a: config m, from the helper thread, pipe p, spinner stopped, late file -
 b: config m, from the helper thread, pipe p, spinner stopped, late file -

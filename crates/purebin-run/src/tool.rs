@@ -553,14 +553,17 @@ impl Tool {
     /// one let go of (a map's item gone), so is its process. Each execution
     /// is then a clone of it going on from there
     /// ([`Stopped::clone_running`]), its descriptor 3 reading its run's
-    /// arguments joined by newlines, then end of file. A startup that ended
-    /// before that read is each run's result: a fresh execution would end
-    /// the same, since the runs differ only in descriptor 3.
+    /// arguments joined by newlines, then end of file. Each clone begins
+    /// with what the startup wrote and deleted (a copy of its file layer,
+    /// bytes shared until written), so its output has the startup's files
+    /// too. A startup that ended before that read is each run's result, its
+    /// exit status and output: a fresh execution would end the same, since
+    /// the runs differ only in descriptor 3.
     ///
     /// The result is the same as starting fresh, only faster: for programs
     /// whose long startup is the same for every run (Node loading a build
-    /// tool). A startup that wrote a file or holds a descriptor that can't
-    /// be copied (only eventfds, epoll instances and pipes can) is aborted,
+    /// tool). A startup that holds a descriptor that can't be copied (only
+    /// eventfds, epoll instances and pipes can; not an open file) is aborted,
     /// and the summary says why; so is one the kernel aborts. Its runs are
     /// then behind that failure, until what it read changes (or, for an
     /// abort to be retried, until its retry). Stages below it may mount
@@ -989,6 +992,7 @@ impl Shape {
             slots,
             reads,
             execution: RefCell::new(None),
+            given: RefCell::new(None),
         }));
         // Terminal output goes to the run being executed.
         fds.echo(move |bytes| {
@@ -1053,6 +1057,7 @@ impl Shape {
                         w.fds.place(n, file, cloexec);
                     }
                     self.import(w, startup.tool.shape, &t.reads);
+                    w.files.continue_writes(t.worker.files); // as if it wrote them
                     give_entry(w, args, run.stops);
                     started = Some(w);
                 })
@@ -1060,7 +1065,7 @@ impl Shape {
             // The startup exited before reading its arguments, so this run
             // ends as it did: a process that never runs, ended with its
             // status once the run has it ([`Shape::idle`]).
-            Some(State::Ended(status, _)) => {
+            Some(State::Ended(status, output)) => {
                 let startup = startup.expect("a startup");
                 terminal = startup.last.borrow().terminal.clone();
                 let reads: Vec<ReadSet> = startup
@@ -1074,6 +1079,7 @@ impl Shape {
                 let p = stopped.process();
                 let w = self.bind(p, inputs);
                 self.import(w, startup.tool.shape, &reads);
+                *w.given.borrow_mut() = Some(output.clone());
                 started = Some(w);
                 self.ending.borrow_mut().push((stopped, Ended::Exited(*status)));
                 p
@@ -1229,6 +1235,8 @@ pub(super) struct Worker {
     reads: Vec<&'static Reads>,
     /// The current execution's process and run (a startup's too).
     execution: RefCell<Option<(&'static Process, &'static Run)>>,
+    /// The output of an execution that never runs: its exited startup's.
+    given: RefCell<Option<Tree>>,
 }
 
 /// A stopped startup ([`State::Stopped`]): its process, the worker whose
@@ -1251,19 +1259,15 @@ impl Run {
         let Some((process, _)) = *w.execution.borrow() else {
             return;
         };
-        let stopped = if w.files.wrote_anything() {
-            Err(String::from("it wrote files before"))
-        } else {
-            w.fds.copies(4).and_then(|_| {
-                process.stop().map_err(|why| match why {
-                    NotStopped::Yet => String::new(),
-                    NotStopped::Never => String::from(
-                        "descriptor 3 was read without blocking (O_NONBLOCK), \
-                         or by a process with children",
-                    ),
-                })
+        let stopped = w.fds.copies(4).and_then(|_| {
+            process.stop().map_err(|why| match why {
+                NotStopped::Yet => String::new(),
+                NotStopped::Never => String::from(
+                    "descriptor 3 was read without blocking (O_NONBLOCK), \
+                     or by a process with children",
+                ),
             })
-        };
+        });
         let stopped = match stopped {
             Err(why) if why.is_empty() => {
                 self.stopping.set(true);
@@ -1373,21 +1377,15 @@ impl Worker {
     /// process is released once the kernel is idle. This happens on the
     /// exit itself, even if nothing needs the run any more.
     ///
-    /// A startup that exits before descriptor 3 has that exit as its value,
-    /// not stored (its runs end with it); if it wrote files, it's aborted:
-    /// its runs' files would start with them.
+    /// A startup that exits before descriptor 3 has that exit and what it
+    /// wrote as its value, not stored: its runs end with them.
     fn finish(&'static self, process: &'static Process) {
         let Some((_, run)) = self.end_execution() else {
             return;
         };
         let label = run.label();
-        let mut ended = process.ended().expect("an exited execution");
-        if run.stops && !matches!(ended, Ended::Aborted(_)) && self.files.wrote_anything() {
-            ended = Ended::Aborted(purebin_machine::Abort {
-                why: "its startup can't be a snapshot: it wrote files, then exited",
-                retry: false,
-            });
-        }
+        let ended = process.ended().expect("an exited execution");
+        let given = self.given.take();
         let terminal = run.last.borrow().terminal.clone();
         let now = crate::now_ms();
         let ms = now - run.started_ms.get();
@@ -1410,7 +1408,9 @@ impl Worker {
         };
         // What it wrote, if it exited: its bytes shared (the tree keeps
         // them when the image's next execution empties its layer).
-        let output = if let Ended::Exited(_) = ended {
+        let output = if let Some(output) = given {
+            output // it never ran: its startup's
+        } else if let Ended::Exited(_) = ended {
             for path in self.files.deleted_inputs() {
                 purebin_machine::klog!(
                     "{}: `{label}` deleted {path}: not in its output",
@@ -1477,6 +1477,7 @@ impl Worker {
         let Some((program, run)) = self.end_execution() else {
             return;
         };
+        self.given.take();
         // An abort is no result: the engine only ends the claim (a
         // startup has none).
         if !run.stops

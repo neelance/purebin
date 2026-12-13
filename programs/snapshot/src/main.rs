@@ -5,7 +5,9 @@
 //! go over one input (one on a stage that mounts more after `start`),
 //! each a clone of the startup; then the config changes, to one with
 //! which the startup exits before descriptor 3, to one with which it
-//! can't be stopped, and back. Last, a map whose runs let go of their
+//! writes its log and exits with 0, to one with which it can't be
+//! stopped, and back. Every startup writes a log before the snapshot
+//! point that each clone goes on writing. Last, a map whose runs let go of their
 //! startup when its entries go. A third helper
 //! reads a file whose bytes come late (a `clock::Timer`), so the snapshot
 //! waits for that read to finish. See NOTES.md.
@@ -37,6 +39,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let v0 = Tree::empty().file("/config", b"1");
     let v1 = v0.file("/config", b"2");
     let vx = v0.file("/config", b"x");
+    let vw = v0.file("/config", b"w");
     let vo = v0.file("/config", b"o");
     let v3 = v0.file("/config", b"3");
     let input = Source::new();
@@ -44,6 +47,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let edits = [
         ("config 2", v1),
         ("config x: the startup exits", vx),
+        ("config w: the startup writes its log and exits with 0", vw),
         ("config o: the startup can't be stopped", vo),
         ("config 3", v3),
     ];
@@ -110,14 +114,20 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
                     println!("{e}: exit {code}");
                     continue;
                 }
-                let out = run.output().tree().read(path);
+                let tree = run.output().tree();
+                let out = tree.read(path);
                 println!(
                     "{}",
                     out.as_deref()
                         .and_then(|b| str::from_utf8(b).ok())
-                        .unwrap_or("?")
+                        .unwrap_or(&alloc::format!("{e}: no file"))
                         .trim_end()
                 );
+                // What the startups wrote, then this run's line.
+                if let Some(log) = tree.read("/out/log").filter(|_| matches!(e, "a" | "e")) {
+                    let log = str::from_utf8(&log).unwrap_or("?").trim_end();
+                    println!("  {e}'s log: {}", log.replace('\n', " / "));
+                }
             }
             let (taken, resumed) = snap.snapshots();
             println!(
@@ -160,6 +170,7 @@ fn syscalls(p: &'static Process, fds: &'static Fds, files: &'static Files) {
     purebin_machine::syscalls!(p, {
         OPENAT         => files.openat(),
         MKDIRAT        => files.mkdirat(),
+        FCNTL          => fds.fcntl(),
         EVENTFD2       => poll.eventfd2(),
         PIPE2          => fds.pipe2(),
         NANOSLEEP      => thread::nanosleep,

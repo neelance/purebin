@@ -314,6 +314,18 @@ impl Files {
         self.view_tree(&|path, written| written && !under(&path[1..], b"tmp"))
     }
 
+    /// Starts the run with what `from`'s wrote and deleted so far: a copy
+    /// of its layer, files shared until written. For a clone of a stopped
+    /// process that `from` served, going on in these files
+    /// (`purebin_run`'s startups); its own mount points stay reachable.
+    pub fn continue_writes(&self, from: &Files) {
+        let layer = self.layer();
+        layer.copy_from(from.layer());
+        for m in self.mounts.borrow().iter().filter(|m| m.point_in_layer) {
+            layer.mount_point(m.at.as_bytes());
+        }
+    }
+
     /// True if the run wrote anything, `/tmp` included.
     pub fn wrote_anything(&self) -> bool {
         self.view_tree(&|_, written| written).hash() != Tree::empty().hash()
