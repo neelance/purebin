@@ -65,14 +65,12 @@ errnos! {
 }
 
 impl Errno {
-    /// Not an error the program sees: the handler needs the kernel lock
-    /// ([`Ctx::kernel_lock`]). What reruns the handler is the request
-    /// recorded on the core, not this value, so a caller that maps errors
-    /// (`map_err(|_| EBADF)`) can't lose it.
-    const NEEDS_KERNEL_LOCK: Errno = Errno(u32::MAX);
-    /// Not an error the program sees: the syscall runs again from the
-    /// start ([`Ctx::run_again_after`]).
-    const RUN_AGAIN: Errno = Errno(u32::MAX - 1);
+    /// Not an error the program sees, and nothing reads it: what comes
+    /// instead is recorded elsewhere, so a caller that maps errors
+    /// (`map_err(|_| EBADF)`) can't change it. The handler needs the
+    /// kernel lock ([`Ctx::kernel_lock`]: a request on the core), or the
+    /// syscall runs again ([`Ctx::run_again_after`]: the thread's wake).
+    const NOT_SEEN: Errno = Errno(u32::MAX);
 }
 
 /// What a handler returns: `Ok(value)` goes to x0 as is, `Err(e)` as `-e`.
@@ -364,14 +362,14 @@ impl Ctx<'_> {
     ) -> Errno {
         let again = async move {
             future.await;
-            Err(Errno::RUN_AGAIN)
+            Err(Errno::NOT_SEEN)
         };
         if let Err(e) = kernel_lock() {
             return e;
         }
         match self.poll(Box::pin(again), host, true) {
             Err(e) => e,
-            Ok(_) => Errno::RUN_AGAIN, // parked: not seen
+            Ok(_) => Errno::NOT_SEEN, // parked
         }
     }
 
@@ -386,7 +384,7 @@ impl Ctx<'_> {
         match polled {
             Poll::Ready(result) => {
                 thread::future_done();
-                if result == Err(Errno::RUN_AGAIN) {
+                if run_again {
                     thread::run_again(self.nr, self.frame.syscall_clobbered());
                 }
                 result
@@ -455,7 +453,7 @@ pub fn kernel_lock() -> Result<(), Errno> {
         Ok(())
     } else {
         cores::mine().wants_kernel_lock.store(true, Relaxed);
-        Err(Errno::NEEDS_KERNEL_LOCK)
+        Err(Errno::NOT_SEEN)
     }
 }
 
@@ -560,11 +558,10 @@ pub(crate) fn dispatch(frame: &mut TrapFrame) {
         Ok(v) => v,
         Err(e) => (-(e.0 as i64)) as u64,
     });
-    let blocked = thread::syscall_done(frame);
+    let done = thread::syscall_done(frame);
     if let Err(e) = result
         && handler.is_some()
-        && !blocked
-        && e != Errno::RUN_AGAIN
+        && done == thread::Done::Returns
     {
         counts.failed[nr].fetch_add(1, Relaxed);
         let e = (e.0 as usize).min(ERRNOS - 1);
@@ -578,8 +575,8 @@ pub(crate) fn dispatch(frame: &mut TrapFrame) {
         let _ = write!(tid, "[{}] ", thread::current_label());
         let tid = tid.as_str();
         match result {
-            _ if blocked => klog!("{tid}{call} blocks"),
-            Err(Errno::RUN_AGAIN) => klog!("{tid}{call} runs again"),
+            _ if done == thread::Done::Blocks => klog!("{tid}{call} blocks"),
+            _ if done == thread::Done::RunsAgain => klog!("{tid}{call} runs again"),
             Ok(v) => klog!("{tid}{call} = {v:#x}"),
             Err(e) => klog!("{tid}{call} = -{} ({})", e.0, errno_name(e)),
         }

@@ -1207,25 +1207,39 @@ fn woken(frame: &mut TrapFrame, restart_deadline: &mut Option<Option<u64>>, w: W
 /// hold of [`SCHED`]: the syscall is done (a restart's deadline is
 /// forgotten), a wake that came meanwhile (`woken`) is applied to `frame`,
 /// and a thread still blocked keeps its registers in its slot from now on,
-/// where a later wake is applied when it's switched in (`now_runs`). True
-/// if it blocked.
-pub(crate) fn syscall_done(frame: &mut TrapFrame) -> bool {
+/// where a later wake is applied when it's switched in (`now_runs`).
+pub(crate) fn syscall_done(frame: &mut TrapFrame) -> Done {
     let mut sched = sched();
     let t = &mut *sched;
     let cur = t.current();
     let (s, r) = t.slots.both(cur);
     s.restart_deadline = None;
+    let mut done = Done::Returns;
     if let Some(w) = s.woken.take() {
+        if w.on_wake == OnWake::Restart {
+            done = Done::RunsAgain;
+        }
         woken(frame, &mut s.restart_deadline, w);
     }
     if s.wait().is_none() {
-        return false;
+        return done;
     }
     r.frame = *frame;
     simd::save_program(&mut r.fp);
     r.tpidr = ThreadPointer::current();
     s.frame_saved = true;
-    true
+    Done::Blocks
+}
+
+/// How a syscall ended ([`syscall_done`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Done {
+    /// The program sees the result in its registers.
+    Returns,
+    /// The thread blocked: the program sees what its wake says.
+    Blocks,
+    /// It runs again from the start: the program sees no result.
+    RunsAgain,
 }
 
 /// Called after every syscall, and by the timer's interrupt ([`preempt`]).
