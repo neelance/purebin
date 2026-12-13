@@ -25,6 +25,11 @@ pub struct RunKey {
     pub tool: u64,
     pub argv: Vec<String>,
     pub env: &'static [&'static str],
+    /// Its mount points, each with whether it's read-only, in the order
+    /// of its read sets (one per point): a record's sets are read by
+    /// position, so a record taken with other points must not match,
+    /// labelled or not.
+    pub points: &'static [(&'static str, bool)],
     /// The tool's label, standing for what the kernel gives its processes
     /// (else the kernel image does).
     pub identity: Option<&'static str>,

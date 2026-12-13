@@ -792,6 +792,7 @@ impl Tool {
             tool: self.shape.key(),
             argv: argv.clone(),
             env: self.shape.env,
+            points: &self.shape.points,
             identity: self.key_identity(),
         };
         let n = self.inputs.len();

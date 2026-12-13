@@ -519,7 +519,8 @@ impl Cache {
     /// The key holds everything that says what the run does but its
     /// inputs, whose reads a record must also match
     /// ([`decide`](Engine::decide)): its tool's shape unless the tool
-    /// is labelled, its arguments and environment, the kernel image (the
+    /// is labelled, its arguments, environment and mount points (which
+    /// its read sets follow), the kernel image (the
     /// cache's identity), and the kernel arguments given at boot
     /// ([`keyed`](purebin_machine::kernel_args::keyed)), and the version of
     /// the read sets' text ([`Reads::FORMAT`]).
@@ -543,8 +544,14 @@ impl Cache {
         let argv: Vec<&[u8]> = run.argv.iter().map(|s| s.as_bytes()).collect();
         let env: Vec<&[u8]> = run.env.iter().map(|s| s.as_bytes()).collect();
         let keyed: Vec<&[u8]> = keyed.iter().map(|s| s.as_bytes()).collect();
-        let counts = [argv.len(), env.len(), keyed.len()].map(|n| (n as u64).to_le_bytes());
-        for (count, list) in counts.iter().zip([argv, env, keyed]) {
+        let points: Vec<&[u8]> = run
+            .points
+            .iter()
+            .flat_map(|(at, ro)| [at.as_bytes(), if *ro { b"ro" } else { b"rw" }])
+            .collect();
+        let counts = [argv.len(), env.len(), keyed.len(), points.len()]
+            .map(|n| (n as u64).to_le_bytes());
+        for (count, list) in counts.iter().zip([argv, env, keyed, points]) {
             parts.push(count);
             parts.extend(list);
         }
