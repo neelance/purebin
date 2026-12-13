@@ -55,17 +55,24 @@ mod source;
 mod tree;
 mod var;
 
+use alloc::boxed::Box;
+use alloc::rc::Rc;
 use alloc::string::String;
+use alloc::vec::Vec;
+use core::cell::{Cell, RefCell};
 use core::sync::atomic::{AtomicU64, Ordering};
 use core::{fmt, mem, str};
 
 pub use dev::Dev;
 pub use generated::Generated;
 use overlay::{Resolved, Under, Written};
+use purebin_graph::Node;
+use purebin_machine::args::{FdNum, UserPtr};
 use purebin_machine::line::Line;
 use purebin_machine::process::Label;
 use purebin_machine::subsystem::Subsystem;
-use purebin_machine::{Process, console, nr, subsystem};
+use purebin_machine::syscall::{Ctx, Errno};
+use purebin_machine::{Bytes, Process, console, handler, nr, subsystem};
 #[doc(hidden)]
 pub use ram::Ram;
 pub use reads::{ReadSet, Reads};
@@ -78,6 +85,9 @@ pub use var::{
     used_in_layers,
 };
 
+use crate::fd::{
+    Fds, O_ACCMODE, O_CLOEXEC, O_DIRECTORY, O_NOFOLLOW, Open, OpenFile, S_IFDIR, S_IFLNK, Stat,
+};
 use crate::{fd, process, thread};
 
 /// What [`Files::mount`] takes. A variable holding trees (a [`Tree`], a
@@ -141,20 +151,6 @@ impl From<&'static Source> for Mounted {
         Mounted::Var(var)
     }
 }
-
-use alloc::boxed::Box;
-use alloc::rc::Rc;
-use alloc::vec::Vec;
-use core::cell::{Cell, RefCell};
-
-use purebin_graph::Node;
-use purebin_machine::args::{FdNum, UserPtr};
-use purebin_machine::syscall::{Ctx, Errno};
-use purebin_machine::{Bytes, handler};
-
-use crate::fd::{
-    Fds, O_ACCMODE, O_CLOEXEC, O_DIRECTORY, O_NOFOLLOW, Open, OpenFile, S_IFDIR, S_IFLNK, Stat,
-};
 
 const AT_EMPTY_PATH: u32 = 0x1000;
 const AT_SYMLINK_NOFOLLOW: u32 = 0x100;
