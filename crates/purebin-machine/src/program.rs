@@ -88,6 +88,18 @@ impl ProgramState {
     /// # Safety
     /// `s` must be valid for writes of a `ProgramState`.
     pub(crate) unsafe fn init(s: *mut ProgramState) {
+        // Names every field: one added to the struct and not written below
+        // doesn't compile.
+        let _ = |s: &ProgramState| {
+            let ProgramState {
+                binary: _,
+                envp: _,
+                handlers: _,
+                stack_size: _,
+                vdso: _,
+                pool: _,
+            } = s;
+        };
         // SAFETY: `s` is valid for writes (the caller's promise); each
         // field is written once through its raw place, without reading the
         // uninitialized rest.
@@ -134,6 +146,12 @@ impl Image {
     /// A new empty image, from the page allocator. It's never freed, only
     /// pooled.
     pub(crate) fn alloc(pooled: bool) -> *mut Image {
+        // Names every field: one added to the struct and not written below
+        // doesn't compile. (Too big to build on the stack, like
+        // `ProgramState`.)
+        let _ = |i: &Image| {
+            let Image { syscalls: _, own: _, pooled: _, cwd: _ } = i;
+        };
         let i = alloc_frames::<Image>("an image");
         // SAFETY: fresh memory of the right size; every field written.
         unsafe {

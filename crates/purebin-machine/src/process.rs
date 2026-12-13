@@ -302,29 +302,28 @@ impl ProcessState {
         unsafe { &mut *self.image }
     }
 
-    /// Writes a fresh state at `s`, field by field, as `ProgramState::init`
-    /// does.
+    /// Writes a fresh state at `s`, without reading or dropping what was
+    /// there. One struct expression: a field left out doesn't compile.
     ///
     /// # Safety
     /// `s` must be valid for writes of a `ProcessState`.
     pub(crate) unsafe fn init(s: *mut ProcessState) {
-        // SAFETY: `s` is valid for writes (the caller's promise); each
-        // field is written once through its raw place, without reading the
-        // uninitialized rest.
-        unsafe {
-            addr_of_mut!((*s).argv).write(&[]);
-            addr_of_mut!((*s).owned).write(Owned::default());
-            addr_of_mut!((*s).image).write(ptr::null_mut());
-            addr_of_mut!((*s).spawned).write(false);
-            addr_of_mut!((*s).released).write(false);
-            addr_of_mut!((*s).envp).write(None);
-            addr_of_mut!((*s).shares_space).write(false);
-            addr_of_mut!((*s).process).write(ProcessInfo::EMPTY);
-            addr_of_mut!((*s).life).write(Life::Running); // a process made at run time runs at once
-            addr_of_mut!((*s).modules).write(Modules::default());
-            addr_of_mut!((*s).cwd).write(&[]);
-            addr_of_mut!((*s).futures).write(Vec::new());
-        }
+        let fresh = ProcessState {
+            argv: &[],
+            owned: Owned::default(),
+            image: ptr::null_mut(),
+            spawned: false,
+            released: false,
+            envp: None,
+            shares_space: false,
+            process: ProcessInfo::EMPTY,
+            life: Life::Running, // a process made at run time runs at once
+            modules: Modules::default(),
+            cwd: &[],
+            futures: Vec::new(),
+        };
+        // SAFETY: `s` is valid for writes (the caller's promise).
+        unsafe { s.write(fresh) };
     }
 }
 

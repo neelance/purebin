@@ -18,7 +18,7 @@ pub(crate) const FRAME_SIZE: usize = size_of::<TrapFrame>();
 /// the guard page below each unmapped, so an overflow faults instead of
 /// silently overwriting what is below. A big struct built on one can
 /// overflow it (a debug build makes several copies): initialize such
-/// values in place, as `ProcessState::init` does.
+/// values in place, as `ProgramState::init` does.
 #[repr(C, align(4096))]
 pub(crate) struct TrapStack {
     guard: [u8; 4096],
