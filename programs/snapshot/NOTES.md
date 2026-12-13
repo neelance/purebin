@@ -20,22 +20,31 @@ and each clone's helper runs `openat` again and waits itself. So the
 first version's lines say `late file -` (not read when the main thread
 had its entry); the second's `L` (here by then).
 
-Four runs (`a` to `d`) over one input, with the plain engine (every
-run executes) and room for as many executions as there are cores. `d`'s
-stage mounts `/more` after `start`, so its clones are of another
-program (`Stopped::clone_running` with that program). The runs wait for
-the startup, an execution of its own that stops at descriptor 3 as the
-snapshot; each run continues a clone of it (memory, the threads, the
-eventfd, the epoll instance, the pipe, what it read). Then the input's
-`/config` changes: the startup read it, so it is taken again, and the
-four continue the new one. With config `x`, `snap` exits with 3 before
-descriptor 3: that is the startup's value, and each run ends with it
-(`a: exit 3`) without executing the program, as a fresh execution would
-have ended. With config `o`, `snap` keeps `/in/config` open at
-descriptor 3: a regular file, which a snapshot can't copy. The startup
-is aborted, not retried until what it read changes, and its runs are
-behind that failure (`a: exit 105`). With config `3` a third snapshot is
-taken.
+Five runs (`a` to `e`) over one input, with the plain engine (every run
+executes) and room for as many executions as there are cores. `d`'s
+stage mounts `/more` after `start`, so its clones are of another program
+(`Stopped::clone_running` with that program). `e`'s stage is a second
+`start` (`+n`): a startup that continues the first one, reads `+n` from
+descriptor 3 (`snap` keeps an entry starting with `+` as a prefix and
+reads again) and stops at that second read; `e` continues it (`e +n:
+...`). So each version takes two snapshots, and six executions continue
+one (four runs, the nested startup, `e`). The runs wait for the startup,
+an execution of its own that stops at descriptor 3 as the snapshot; each
+run continues a clone of it (memory, the threads, the eventfd, the epoll
+instance, the pipe, what it read). Then the input's `/config` changes:
+the startup read it, so it is taken again, and the four continue the new
+one. With config `x`, `snap` exits with 3 before descriptor 3: that is
+the startup's value, and each run ends with it (`a: exit 3`) without
+executing the program, as a fresh execution would have ended; the nested
+startup too, and so `e`. With config `o`, `snap` keeps `/in/config` open
+at descriptor 3: a regular file, which a snapshot can't copy. The
+startup is aborted, not retried until what it read changes, and its runs
+are behind that failure (`a: exit 105`), `e` behind the nested startup,
+which is behind it. With config `3` both are taken again.
+
+The harness waits for each run before printing it: the runs' first
+failure is known as soon as `a` has its code, maybe before `e` has
+one.
 
 Then a map (`purebin_map::Map`) runs a tool of its own startup (config
 `m`, no `/late`) per entry. Its runs hold the startup: with the entries

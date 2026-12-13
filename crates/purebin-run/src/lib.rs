@@ -209,6 +209,10 @@ pub struct Run {
     key: RunKey,
     /// True for a startup.
     stops: bool,
+    /// The startup whose domain its executions continue: its stage's, for
+    /// a run below [`Tool::start`]; for a startup, the one above it, if it
+    /// is below another `start`.
+    continues: Option<&'static Run>,
     /// A startup's process is being stopped while its threads leave other
     /// cores: its shape's idle asks again.
     stopping: Cell<bool>,
@@ -341,10 +345,9 @@ impl Run {
         input < self.key.stage.covered
     }
 
-    /// The startup whose domain its executions continue: its stage's, for
-    /// a run below [`Tool::start`]; none for a startup.
+    /// [`Self::continues`], the field.
     fn continues(&self) -> Option<&'static Run> {
-        self.tool.startup().filter(|_| !self.stops)
+        self.continues
     }
 
     /// For a startup: its value is a domain to continue, stopped or
@@ -761,7 +764,7 @@ impl Node for Run {
         self.failed_in.get(|| {
             self.tool.inputs.iter().any(|In(v)| v.failed())
                 || matches!(*self.state.borrow(), State::Fetching)
-                    && self.continues().is_some_and(|s| s.domain_failed())
+                    && self.continues().is_some_and(|s| s.domain_failed() || s.failed())
         })
     }
 

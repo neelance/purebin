@@ -2,31 +2,36 @@ a: config 1, from the helper thread, pipe p, spinner stopped, late file -
 b: config 1, from the helper thread, pipe p, spinner stopped, late file -
 c: config 1, from the helper thread, pipe p, spinner stopped, late file -
 d: config 1, from the helper thread, pipe p, spinner stopped, late file -
-executions 4: 1 snapshots taken, 4 continued one
+e +n: config 1, from the helper thread, pipe p, spinner stopped, late file -
+executions 5: 2 snapshots taken, 6 continued one
 -- config 2
 a: config 2, from the helper thread, pipe p, spinner stopped, late file L
 b: config 2, from the helper thread, pipe p, spinner stopped, late file L
 c: config 2, from the helper thread, pipe p, spinner stopped, late file L
 d: config 2, from the helper thread, pipe p, spinner stopped, late file L
-executions 8: 2 snapshots taken, 8 continued one
+e +n: config 2, from the helper thread, pipe p, spinner stopped, late file L
+executions 10: 4 snapshots taken, 12 continued one
 -- config x: the startup exits
 a: exit 3
 b: exit 3
 c: exit 3
 d: exit 3
-executions 12: 2 snapshots taken, 8 continued one
+e: exit 3
+executions 15: 4 snapshots taken, 12 continued one
 -- config o: the startup can't be stopped
 a: exit 105
 b: exit 105
 c: exit 105
 d: exit 105
-executions 12: 2 snapshots taken, 8 continued one
+e: exit 105
+executions 15: 4 snapshots taken, 12 continued one
 -- config 3
 a: config 3, from the helper thread, pipe p, spinner stopped, late file L
 b: config 3, from the helper thread, pipe p, spinner stopped, late file L
 c: config 3, from the helper thread, pipe p, spinner stopped, late file L
 d: config 3, from the helper thread, pipe p, spinner stopped, late file L
-executions 16: 3 snapshots taken, 12 continued one
+e +n: config 3, from the helper thread, pipe p, spinner stopped, late file L
+executions 20: 6 snapshots taken, 18 continued one
 -- map: entries a and b
 a: config m, from the helper thread, pipe p, spinner stopped, late file -
 b: config m, from the helper thread, pipe p, spinner stopped, late file -

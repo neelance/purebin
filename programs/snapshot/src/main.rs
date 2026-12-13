@@ -60,11 +60,22 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
         .mount_read_only("/bin", Tree::empty().file("/snap", SNAP))
         .mount_read_only("/late", b.finish())
         .start(&[]);
-    const ENTRIES: [(&str, &str); 4] =
-        [("a", "/out/a"), ("b", "/out/b"), ("c", "/out/c"), ("d", "/out/d")];
+    const ENTRIES: [(&str, &str); 5] = [
+        ("a", "/out/a"),
+        ("b", "/out/b"),
+        ("c", "/out/c"),
+        ("d", "/out/d"),
+        ("e", "/out/e"),
+    ];
     // d's stage mounts more after `start`: a clone in another program.
     let more = snap.mount_read_only("/more", Tree::empty().file("/m", b"m"));
-    let runs = ENTRIES.map(|(e, _)| if e == "d" { more.run(&[e]) } else { snap.run(&[e]) });
+    // e's continues a startup of its own, which continues snap's.
+    let nested = snap.start(&["+n"]);
+    let runs = ENTRIES.map(|(e, _)| match e {
+        "d" => more.run(&[e]),
+        "e" => nested.run(&[e]),
+        _ => snap.run(&[e]),
+    });
     let all = graph::first_failure(&runs.map(|r| r as &'static dyn ExitCode));
     // A map's runs, of a startup of their own: the items go, and with
     // them the runs and their startup; one comes back, and so does it.
@@ -91,9 +102,12 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
         let mut status;
         loop {
             status = purebin_run::wait(all).await;
+            // Each run waited for: `all` is known at the first failure,
+            // maybe before the runs after it are.
             for (run, (e, path)) in runs.iter().zip(ENTRIES) {
-                if let Some(status @ 1..) = purebin_graph::status_of(*run) {
-                    println!("{e}: exit {status}");
+                let code = purebin_run::wait(*run).await;
+                if code != 0 {
+                    println!("{e}: exit {code}");
                     continue;
                 }
                 let out = run.output().tree().read(path);

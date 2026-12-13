@@ -9,7 +9,9 @@
 //! /late/f, whose bytes come long after the snapshot point: taking the
 //! snapshot waits for them too. With config `x` it exits with 3 before
 //! reading descriptor 3; with `o`, it keeps /in/config open, a descriptor a
-//! snapshot can't copy.
+//! snapshot can't copy. An entry starting with `+` is a nested startup's
+//! (a `start` below another): kept as the prefix, and descriptor 3 is read
+//! again for the run's entry.
 
 #![no_std]
 #![no_main]
@@ -76,6 +78,7 @@ static mut EP: c_int = 0;
 static mut PIPEFD: [c_int; 2] = [0; 2];
 static mut CONFIG: [c_char; 16] = [0; 16];
 static mut ENTRY: [c_char; 64] = [0; 64];
+static mut PREFIX: [c_char; 64] = [0; 64];
 static GO: AtomicI32 = AtomicI32::new(0);
 static STOPPED: AtomicI32 = AtomicI32::new(0);
 /// The late file's bytes, once read: 0 before.
@@ -116,8 +119,10 @@ extern "C" fn helper(_arg: *mut c_void) -> *mut c_void {
         let f = fopen(path.as_ptr(), c"w".as_ptr());
         fprintf(
             f,
-            c"%s: config %s, from the helper thread, pipe %c, spinner %s, late file %c\n".as_ptr(),
+            c"%s%s: config %s, from the helper thread, pipe %c, spinner %s, late file %c\n"
+                .as_ptr(),
             entry,
+            (&raw const PREFIX).cast::<c_char>(),
             (&raw const CONFIG).cast::<c_char>(),
             c_int::from(byte),
             if STOPPED.load(Ordering::Acquire) != 0 {
@@ -167,6 +172,17 @@ unsafe extern "C" fn main() -> c_int {
         usleep(10000); // the helper waits in epoll_wait at the snapshot
         n = read(3, entry.cast(), 64 - 1);
         *entry.add(if n > 0 { n as usize } else { 0 }) = 0;
+        if *entry == b'+' as c_char {
+            // A nested startup's: the next read, the run's entry, is the
+            // second snapshot point.
+            let prefix = (&raw mut PREFIX).cast::<c_char>();
+            *prefix = b' ' as c_char;
+            for i in 0..n as usize {
+                *prefix.add(i + 1) = *entry.add(i);
+            }
+            n = read(3, entry.cast(), 64 - 1);
+            *entry.add(if n > 0 { n as usize } else { 0 }) = 0;
+        }
         LATE_AT_ENTRY.store(LATE.load(Ordering::Acquire), Ordering::Release);
         GO.store(1, Ordering::Release);
         pthread_join(s, null_mut());

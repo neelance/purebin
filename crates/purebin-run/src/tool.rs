@@ -261,10 +261,7 @@ impl Shape {
                 env = envp
             }
             Grows::StdoutTo(path) => stdout_to = Some(path),
-            Grows::Start(args) => {
-                after_start("start");
-                snapshot_args = Some(args)
-            }
+            Grows::Start(args) => snapshot_args = Some(args),
         }
         let s = Shape::leak(
             self.name,
@@ -566,10 +563,18 @@ impl Tool {
     /// be copied (only eventfds, epoll instances and pipes can) is aborted,
     /// and the summary says why; so is one the kernel aborts. Its runs are
     /// then behind that failure, until what it read changes (or, for an
-    /// abort to be retried, until its retry). Stages below it may mount more (mounted in each
-    /// clone), but not add syscall lines, an environment or a root: the
-    /// startup has its own. `args` belong to the tool, not to its runs'
-    /// keys, like its setup ([`identity`](Self::identity)).
+    /// abort to be retried, until its retry). Stages below it may mount
+    /// more (mounted in each clone), but not add syscall lines, an
+    /// environment or a root: the startup has its own. `args` belong to
+    /// the tool, not to its runs' keys, like its setup
+    /// ([`identity`](Self::identity)).
+    ///
+    /// A `start` below another makes a startup that continues the one
+    /// above, as a run would: its descriptor 3 reads `args` (joined by
+    /// newlines), and its next read stops it. Its runs read theirs from
+    /// there, then end of file: a chain of reads, one per level, each
+    /// snapshot shared by every level below it (a build tool loaded once,
+    /// a configuration per project).
     #[must_use]
     pub fn start(&'static self, args: &[&str]) -> &'static Tool {
         let args: Vec<String> = args.iter().map(|a| String::from(*a)).collect();
@@ -889,6 +894,9 @@ impl Tool {
                 argv,
             },
             stops,
+            // A startup is made before its stage's startup is set to it:
+            // this is the one above it.
+            continues: self.startup(),
             stopping: Cell::new(false),
             state: RefCell::new(State::Asking),
             seen: RefCell::new(None),
@@ -1049,7 +1057,7 @@ impl Shape {
                         w.fds.place(n, file, cloexec);
                     }
                     self.import(w, startup.tool.shape, &t.reads);
-                    give_entry(w, args, false);
+                    give_entry(w, args, run.stops);
                     started = Some(w);
                 })
             }
@@ -1173,18 +1181,20 @@ impl Shape {
 
     fn summary(&self) {
         let runs = self.runs.borrow();
-        if runs.is_empty() {
-            return;
-        }
+        let startups = self.startups.borrow();
         let executions: u32 = runs.iter().map(|r| r.executions()).sum();
         let hits: u32 = runs.iter().map(|r| r.hits()).sum();
+        let empty = runs.is_empty();
         drop(runs);
-        purebin_machine::klog!(
-            "tool {}: ran {executions} times (at most {} at once), {hits} cache hits",
-            self.summary_name(),
-            self.most_at_once.get(),
-        );
-        let startups = self.startups.borrow();
+        if !empty {
+            purebin_machine::klog!(
+                "tool {}: ran {executions} times (at most {} at once), {hits} cache hits",
+                self.summary_name(),
+                self.most_at_once.get(),
+            );
+        } else if !startups.is_empty() {
+            purebin_machine::klog!("tool {}: no runs of its own", self.summary_name());
+        }
         if !startups.is_empty() {
             let executed: u32 = startups.iter().map(|s| s.executions()).sum();
             let ms = self.startup_ms.get();
@@ -1296,9 +1306,12 @@ impl Run {
     }
 }
 
-/// Places descriptor 3 in `w`'s image: `bytes`, a run's arguments joined
-/// by newlines, then end of file; or for a startup (`held`), a read that
-/// stops its process there ([`Run::take`]).
+/// Places descriptor 3 in `w`'s image: `bytes`, arguments joined by
+/// newlines, then end of file; or for a startup (`held`), then a read
+/// that stops its process there ([`Run::take`]).
+///
+/// A first startup's `bytes` are empty (its arguments are its process's);
+/// one below another `start` reads its own, then stops.
 fn give_entry(w: &'static Worker, bytes: Vec<u8>, held: bool) {
     let entry = Entry {
         bytes,
@@ -1311,7 +1324,8 @@ fn give_entry(w: &'static Worker, bytes: Vec<u8>, held: bool) {
 }
 
 /// Descriptor 3 of an execution below [`Tool::start`]: a run's arguments,
-/// or for a startup a read that stops it ([`Run::take`]).
+/// or for a startup its own (if any), then a read that stops it
+/// ([`Run::take`]).
 struct Entry {
     bytes: Vec<u8>,
     pos: Cell<usize>,
@@ -1322,11 +1336,11 @@ struct Entry {
 
 impl OpenFile for Entry {
     fn read(&self, buf: &mut [u8], _off: usize) -> Result<usize, Errno> {
-        if self.held {
+        let rest = &self.bytes[self.pos.get()..];
+        if rest.is_empty() && self.held {
             syscall::after_this_syscall(take_snapshot, self.worker as *const Worker as usize);
             return Err(Errno::EAGAIN);
         }
-        let rest = &self.bytes[self.pos.get()..];
         let n = rest.len().min(buf.len());
         buf[..n].copy_from_slice(&rest[..n]);
         self.pos.set(self.pos.get() + n);
@@ -1338,7 +1352,8 @@ impl OpenFile for Entry {
     }
 
     fn readiness(&self) -> Option<u32> {
-        Some(if self.held { 0 } else { fd::EPOLLIN })
+        let blocks = self.held && self.pos.get() == self.bytes.len();
+        Some(if blocks { 0 } else { fd::EPOLLIN })
     }
 }
 
