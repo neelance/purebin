@@ -183,6 +183,7 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, OnceCell, RefCell};
+use core::future::poll_fn;
 use core::ops::Range;
 use core::task::{Poll, Waker};
 use core::{mem, str};
@@ -197,7 +198,7 @@ use purebin_posix::fs::Load;
 mod cycle;
 use purebin_machine::hash::{hex, sha256};
 use purebin_posix::fd::{S_IFDIR, S_IFLNK};
-use purebin_posix::fs::{Fetch, FileSystem, Lost, NotHere, Reads, Tree, TreeBuilder};
+use purebin_posix::fs::{FileSystem, Lost, fetched, NotHere, Reads, Tree, TreeBuilder};
 use purebin_run::execution::TERMINAL_KEPT;
 use purebin_run::{Answer, Engine, RunKey, Set};
 
@@ -1220,15 +1221,13 @@ impl Cache {
                 parts.push((at, sha));
                 parts.len() - 1
             };
-            tree.file_fetched(
-                &path(p),
-                file.size as usize,
-                sha,
-                Rc::new(Part {
-                    blob: blob.clone(),
-                    index,
-                }),
-            );
+            let blob = blob.clone();
+            let bytes = poll_fn(move |cx| match blob.load(cx.waker()) {
+                None => Poll::Pending,
+                Some(None) => Poll::Ready(Err(Lost)),
+                Some(Some(all)) => Poll::Ready(Ok(all[index].clone())),
+            });
+            tree.file_fetched(&path(p), file.size as usize, sha, fetched(bytes));
         }
         let hashes: Vec<Vec<u8>> = blobs.keys().cloned().collect();
         if self.lost_any(&hashes) {
@@ -1743,22 +1742,6 @@ impl Blob {
             }
             got
         })
-    }
-}
-
-/// A file of a stored tree: its part of a [`Blob`].
-struct Part {
-    blob: Rc<Blob>,
-    index: usize,
-}
-
-impl Fetch for Part {
-    fn get(&self, waker: &Waker) -> Poll<Result<Bytes, Lost>> {
-        match self.blob.load(waker) {
-            None => Poll::Pending,
-            Some(None) => Poll::Ready(Err(Lost)),
-            Some(Some(all)) => Poll::Ready(Ok(all[self.index].clone())),
-        }
     }
 }
 

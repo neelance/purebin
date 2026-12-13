@@ -5,14 +5,15 @@ use alloc::boxed::Box;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::cell::{Cell, OnceCell, RefCell};
+use core::cell::{Cell, RefCell};
+use core::future::poll_fn;
 use core::str;
-use core::task::{Poll, Waker};
+use core::task::Poll;
 
 use purebin_graph::Node;
 use purebin_machine::subsystem::Subsystem;
 use purebin_machine::{Bytes, Process, process, record, subsystem};
-use purebin_posix::fs::{Fetch, Listed, Lost, Listing, Mounted, Tree, Var};
+use purebin_posix::fs::{Listed, Listing, Lost, Mounted, Tree, Var, fetched};
 
 use crate::link::{GET, LIST, link};
 
@@ -313,13 +314,7 @@ impl Listing for Lister {
                     Listed::File {
                         size,
                         sha,
-                        fetch: Rc::new(HostFile {
-                            tag: self.tag,
-                            path: file,
-                            sha,
-                            asked: Cell::new(None),
-                            got: OnceCell::new(),
-                        }),
+                        fetch: fetched(read(self.tag, file, sha)),
                     }
                 }
                 (b"d", 3) => {
@@ -335,64 +330,39 @@ impl Listing for Lister {
     }
 }
 
-/// A file of a host directory, read when a program opens it.
-struct HostFile {
-    tag: &'static [u8],
-    path: Vec<u8>,
-    sha: [u8; 32],
-    /// The request for its bytes, while one is out.
-    asked: Cell<Option<u32>>,
-    /// Its bytes, once they came.
-    got: OnceCell<Bytes>,
-}
-
-impl Fetch for HostFile {
-    /// Asks xtask for the bytes, by their hash, and is pending until they
-    /// come: the thread opening the file waits without holding up the
-    /// kernel.
-    fn get(&self, waker: &Waker) -> Poll<Result<Bytes, Lost>> {
-        if let Some(b) = self.got.get() {
-            return Poll::Ready(Ok(b.clone()));
+/// A file of a host directory, read when a program opens it: asks xtask
+/// for the bytes, by their hash, and is pending until they come. The
+/// thread opening the file waits without holding up the kernel.
+async fn read(tag: &'static [u8], path: Vec<u8>, sha: [u8; 32]) -> Result<Bytes, Lost> {
+    let id = {
+        let tag = [&[tag.len() as u8][..], tag].concat();
+        link().borrow_mut().ask(GET, &[&sha, &tag, &path])
+    };
+    let answer = poll_fn(|cx| {
+        let mut l = link().borrow_mut();
+        l.wake_on(id, cx.waker());
+        l.poll();
+        match l.answer(id) {
+            Some(answer) => Poll::Ready(answer),
+            None => Poll::Pending,
         }
-        let answer = {
-            let mut l = link().borrow_mut();
-            let id = match self.asked.get() {
-                Some(id) => id,
-                None => {
-                    let tag = [&[self.tag.len() as u8][..], self.tag].concat();
-                    let id = l.ask(GET, &[&self.sha, &tag, &self.path]);
-                    self.asked.set(Some(id));
-                    id
-                }
-            };
-            l.wake_on(id, waker);
-            l.poll();
-            l.answer(id)
-        };
-        let Some(answer) = answer else {
-            return Poll::Pending;
-        };
-        self.asked.set(None);
-        if let Some(d) = answer {
-            let got = Bytes::copy_of(&d);
-            if let Some(b) = &got {
-                let _ = self.got.set(b.clone());
-            }
-            return Poll::Ready(got.ok_or(Lost));
-        }
-        // Changed since its root was hashed: what reads it would mix two
-        // states of the directory.
-        purebin_machine::klog!(
-            "host directory: /{} changed since it was listed",
-            str::from_utf8(&self.path).unwrap_or("?")
-        );
-        if let Some(p) = process::try_current_process()
-            && p.is_running()
-        {
-            p.abort("a host file changed while it was read", true);
-        }
-        Poll::Ready(Err(Lost))
+    })
+    .await;
+    if let Some(d) = answer {
+        return Bytes::copy_of(&d).ok_or(Lost);
     }
+    // Changed since its root was hashed: what reads it would mix two
+    // states of the directory.
+    purebin_machine::klog!(
+        "host directory: /{} changed since it was listed",
+        str::from_utf8(&path).unwrap_or("?")
+    );
+    if let Some(p) = process::try_current_process()
+        && p.is_running()
+    {
+        p.abort("a host file changed while it was read", true);
+    }
+    Err(Lost)
 }
 
 fn hex(b: &[u8]) -> String {

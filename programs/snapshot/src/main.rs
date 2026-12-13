@@ -12,16 +12,16 @@
 extern crate alloc;
 
 use alloc::boxed::Box;
-use alloc::rc::Rc;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
+use core::future::poll_fn;
 use core::str;
 use core::task::{self, Waker};
 
 use purebin_graph::ExitCode;
 use purebin_machine::{Bytes, Kernel, Process, Subsystem, clock, hash, println};
 use purebin_posix::fd::Fds;
-use purebin_posix::fs::{Fetch, Files, Lost, Source, Tree, TreeBuilder, Var};
+use purebin_posix::fs::{Files, Lost, Source, Tree, TreeBuilder, Var, fetched};
 use purebin_posix::poll::Poll;
 use purebin_posix::{fd, mem, process, signal, thread};
 use purebin_run::{Tool, graph};
@@ -42,7 +42,8 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     }));
     purebin_machine::register_subsystem(late);
     let mut b = TreeBuilder::new();
-    b.file_fetched("/f", 1, hash::sha256(b"L"), Rc::new(LateFetch(late)));
+    let bytes = poll_fn(move |cx| LateFetch(late).get(cx.waker()));
+    b.file_fetched("/f", 1, hash::sha256(b"L"), fetched(bytes));
     let snap = Tool::new(k, "/bin/snap", &["/in"], syscalls)
         .files("/bin", Tree::empty().file("/snap", SNAP))
         .files("/late", b.finish())
@@ -90,7 +91,7 @@ struct Late {
 
 struct LateFetch(&'static Late);
 
-impl Fetch for LateFetch {
+impl LateFetch {
     fn get(&self, waker: &Waker) -> task::Poll<Result<Bytes, Lost>> {
         let l = self.0;
         let now = clock::uptime_ns();

@@ -8,6 +8,7 @@ description = "Linux syscalls on files, descriptors, memory, processes and threa
 [dependencies]
 purebin-graph = { path = "../purebin-graph" }
 purebin-machine = { path = "../purebin-machine" }
+futures-util = { version = "0.3.34", default-features = false, features = ["alloc", "spin"] }
 virtio-drivers = { version = "0.13.0", default-features = false, features = ["alloc"] }
 
 [lints]

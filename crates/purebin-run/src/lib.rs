@@ -64,8 +64,9 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, OnceCell, RefCell};
-use core::task::Waker;
 use core::{fmt, mem, ptr, str};
+
+use futures_util::FutureExt;
 
 pub use engine::{Answer, Engine, RunKey, Set, use_engine};
 use execution::{Execution, State as ExecutionState, TERMINAL_KEPT};
@@ -843,8 +844,7 @@ impl Run {
         };
         let view = input.var().tree().view();
         match FileSystem::lookup(&view, rel.as_bytes()) {
-            Ok(node) => FileSystem::fetch(&view, node)
-                .is_none_or(|f| f.get(Waker::noop()).is_ready()),
+            Ok(node) => FileSystem::fetch(&view, node).is_none_or(|f| f.now_or_never().is_some()),
             Err(_) => true,
         }
     }

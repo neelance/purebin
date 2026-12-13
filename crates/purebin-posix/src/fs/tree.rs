@@ -61,9 +61,9 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{OnceCell, RefCell};
 use core::future::Future;
-use core::pin::Pin;
-use core::task::{Context, Poll, Waker};
 use core::{ptr, str};
+
+use futures_util::future::{FutureExt, LocalBoxFuture, Shared};
 
 use purebin_machine::hash::{Sha256, sha256};
 use purebin_machine::syscall::Errno;
@@ -203,18 +203,20 @@ enum Contents {
     Here(Bytes),
     /// A fetched file: where its bytes come from, which keeps them once
     /// they came, and their SHA-256.
-    Fetched(Rc<dyn Fetch>, [u8; 32]),
+    Fetched(Fetch, [u8; 32]),
 }
 
 /// Where a file's bytes come from when a tree has it only by hash and
-/// size ([`TreeBuilder::file_fetched`]), as the action cache's trees do.
-/// Asked when a program opens the file.
-pub trait Fetch {
-    /// The bytes, once here (or [`Lost`]); else asks for them, and `waker`
-    /// is woken when they come. Once ready, it stays so: asked again, it
-    /// answers the same. The tree doesn't keep them: this does. A caller
-    /// that waits awaits [`Fetching`] instead.
-    fn get(&self, waker: &Waker) -> Poll<Result<Bytes, Lost>>;
+/// size ([`TreeBuilder::file_fetched`]), as the action cache's trees do:
+/// a future of them, made once per file ([`fetched`]) and shared. Every
+/// program that opens the file awaits a clone, the bytes are asked for
+/// once (on the first poll), and once they came every clone has them.
+pub type Fetch = Shared<LocalBoxFuture<'static, Result<Bytes, Lost>>>;
+
+/// A [`Fetch`] of the future of a file's bytes: an `async` block, or a
+/// `poll_fn` over a source that many files share (a blob of several).
+pub fn fetched(bytes: impl Future<Output = Result<Bytes, Lost>> + 'static) -> Fetch {
+    bytes.boxed_local().shared()
 }
 
 /// A fetched file's bytes can't be had, for whatever reason (gone from
@@ -223,16 +225,6 @@ pub trait Fetch {
 /// ([`Files::lost`](super::Files::lost)).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Lost;
-
-/// [`Fetch::get`] as a future: the bytes, once they came.
-pub struct Fetching(pub Rc<dyn Fetch>);
-
-impl Future for Fetching {
-    type Output = Result<Bytes, Lost>;
-    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        self.0.get(cx.waker())
-    }
-}
 
 /// Where a directory's entries come from when a tree has it only by its
 /// hash ([`Tree::listed`]): asked on the first look inside it.
@@ -248,7 +240,7 @@ pub enum Listed {
     File {
         size: usize,
         sha: [u8; 32],
-        fetch: Rc<dyn Fetch>,
+        fetch: Fetch,
     },
     /// A directory by its hash, listed in turn.
     Dir([u8; 32]),
@@ -321,10 +313,7 @@ impl File {
     fn here(&self) -> Option<Bytes> {
         match &self.contents {
             Contents::Here(b) => Some(b.clone()),
-            Contents::Fetched(f, _) => match f.get(Waker::noop()) {
-                Poll::Ready(b) => b.ok(),
-                Poll::Pending => None,
-            },
+            Contents::Fetched(f, _) => f.clone().now_or_never()?.ok(),
         }
     }
 
@@ -1498,7 +1487,7 @@ impl TreeBuilder {
     /// A file at `path` of `size` bytes whose SHA-256 is `sha`, its bytes
     /// from `fetch` when a program opens it. The tree and its hash are the
     /// same as with the bytes here.
-    pub fn file_fetched(&mut self, path: &str, size: usize, sha: [u8; 32], fetch: Rc<dyn Fetch>) {
+    pub fn file_fetched(&mut self, path: &str, size: usize, sha: [u8; 32], fetch: Fetch) {
         let f = File {
             contents: Contents::Fetched(fetch, sha),
             size,
@@ -1657,7 +1646,7 @@ impl FileSystem for TreeFs {
             _ => None,
         }
     }
-    fn fetch(&self, node: usize) -> Option<Rc<dyn Fetch>> {
+    fn fetch(&self, node: usize) -> Option<Fetch> {
         match self.0.entry(node) {
             Entry::File(f) => match &f.contents {
                 Contents::Fetched(from, _) => Some(from.clone()),

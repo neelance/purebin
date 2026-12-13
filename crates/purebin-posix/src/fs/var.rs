@@ -251,7 +251,7 @@ impl FileSystem for Shows {
     fn read_only(&self) -> bool {
         true
     }
-    fn fetch(&self, node: usize) -> Option<Rc<dyn Fetch>> {
+    fn fetch(&self, node: usize) -> Option<Fetch> {
         self.get().fetch(node)
     }
     fn content_hash(&self, node: usize) -> Option<[u8; 32]> {
