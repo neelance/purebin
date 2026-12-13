@@ -12,9 +12,11 @@
 //! taken: no signal raised today ends a process by default.
 //!
 //! The signal goes to the process's main thread, or any other if that one
-//! ended. A wait it's in ends as a wake. A syscall that would restart on a
-//! wake (`epoll_pwait`) runs again after the handler; one that returns a
-//! value returns `EINTR`. While the handler runs, its signal and its
+//! ended. A wait it's in ends as a wake, except a wait for a future
+//! ([`Ctx::wait`](crate::Ctx::wait)), which goes on: the signal comes once
+//! it finished. A syscall that would restart on a wake (`epoll_pwait`)
+//! runs again after the handler; one that returns a value returns
+//! `EINTR`. While the handler runs, its signal and its
 //! action's mask are blocked for that thread; `rt_sigprocmask` changes
 //! nothing here.
 //!

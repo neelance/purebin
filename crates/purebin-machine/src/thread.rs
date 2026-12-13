@@ -15,8 +15,9 @@
 //! deadline. A process being stopped ([`take_out`]) is frozen: its threads
 //! aren't picked, and a core running one is interrupted to leave it.
 //!
-//! A thread runs until it blocks ([`Ctx::block`](crate::Ctx::block)),
-//! yields ([`Ctx::yield_now`](crate::Ctx::yield_now)) or exits, or until it
+//! A thread runs until it blocks ([`Ctx::block`](crate::Ctx::block), or
+//! waits for a future: [`Ctx::wait`](crate::Ctx::wait)), yields
+//! ([`Ctx::yield_now`](crate::Ctx::yield_now)) or exits, or until it
 //! has run for [`SLICE_NS`] while another thread is runnable. Then it gives
 //! way at its next syscall, or when the timer interrupts it (`preempt`).
 //! The timer is always armed while a program runs, for the end of the
@@ -29,8 +30,8 @@
 //! When every thread is blocked, the cores wait for the earliest deadline,
 //! one of them polling the devices. Without one, the kernel goes on only
 //! while a thread runs on another core, a thread waits for the host
-//! ([`Ctx::block_for_host`](crate::Ctx::block_for_host); a helper's
-//! doesn't count: [`Process::helper`]) or a subsystem
+//! ([`Ctx::block_for_host`](crate::Ctx::block_for_host), or a future that
+//! says so; a helper's doesn't count: [`Process::helper`]) or a subsystem
 //! expects work from outside
 //! ([`Subsystem::keeps_alive`](crate::Subsystem::keeps_alive)). Otherwise
 //! it exits if no thread is left, else reports a deadlock and exits with
@@ -73,8 +74,9 @@
 //!   does depend on the program (on the thread a snapshot stopped) is then
 //!   reported as a deadlock ([`EXIT_DEADLOCK`]), naming it.
 //!
-//! **For another program** (a pipe, a socket, a futex, a child): the
-//! handler blocks on a `u64` key ([`Ctx::block`](crate::Ctx::block)), and
+//! **For another program, or a descriptor** (a pipe, a socket, also one to
+//! the Mac, a futex, a child): the handler blocks on a `u64` key
+//! ([`Ctx::block`](crate::Ctx::block)), and
 //! is woken by whoever changes what the key names. These waits stay
 //! interruptible, as Linux's: a signal ends them, and the syscall runs
 //! again (`SA_RESTART`) or returns `EINTR`. With [`OnWake::Restart`] the
@@ -1258,9 +1260,10 @@ pub(crate) fn schedule_if_needed(frame: &mut TrapFrame) {
 
 /// Raises signals `bits` for process `process` (index) with pid `pid`
 /// ([`Process::raise`](crate::Process::raise)), for its main thread, else
-/// another. If the thread waits and doesn't block them, the wait ends. A
-/// syscall restarting on a wake runs again after the handler; any other
-/// returns `EINTR`.
+/// another. If the thread waits and doesn't block them, the wait ends,
+/// unless it waits for a future: they come once that finished. A syscall
+/// restarting on a wake runs again after the handler; any other returns
+/// `EINTR`.
 pub(crate) fn interrupt(process: usize, pid: u64, bits: u64) {
     let mut sched = sched();
     let t = &mut *sched;

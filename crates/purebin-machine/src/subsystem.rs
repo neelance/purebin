@@ -86,7 +86,8 @@ pub trait Subsystem {
     /// watched host directory, an answer the subsystem waits for. The
     /// kernel then keeps polling devices and asking [`idle`](Self::idle)
     /// instead of exiting or reporting a deadlock. A thread waiting for the
-    /// host says so itself ([`Ctx::block_for_host`](crate::Ctx::block_for_host)).
+    /// host says so itself ([`Ctx::block_for_host`](crate::Ctx::block_for_host),
+    /// or [`Ctx::wait`](crate::Ctx::wait)'s `host`).
     fn keeps_alive(&self) -> bool {
         false
     }

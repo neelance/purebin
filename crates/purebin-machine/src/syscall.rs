@@ -293,7 +293,9 @@ impl Ctx<'_> {
     /// [`thread::wake`]`(key, n)` or the `deadline` (ns since boot,
     /// [`uptime_ns`](crate::clock::uptime_ns)). Other threads run
     /// meanwhile. On timeout the program sees what the handler returned;
-    /// when woken, what `on_wake` says.
+    /// when woken, what `on_wake` says. For a wait on another program or a
+    /// descriptor, which a signal ends; one for something that ends
+    /// without the program is [`wait`](Self::wait).
     ///
     /// ```ignore
     /// ctx.block(addr, deadline, OnWake::Return(0));

@@ -254,7 +254,10 @@ purebin_machine::handler! {
   for one-liners. It returns what the *raw* syscall returns, not the libc
   wrapper (raw `getcwd` returns the length), or `Err(Errno::...)`. It
   reads and writes program memory through `Ctx` and `UserPtr`, and never
-  waits: it blocks with `ctx.block` (`purebin_machine::thread`).
+  waits itself: it blocks on a key for another program (`ctx.block`), or
+  waits for a future for something that ends without the program, a
+  file's bytes (`ctx.wait`, `ctx.run_again_after`;
+  `purebin_machine::thread`'s docs: waiting).
 
 ## Subsystems
 
