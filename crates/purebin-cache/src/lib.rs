@@ -197,7 +197,7 @@ use purebin_posix::fs::Load;
 mod cycle;
 use purebin_machine::hash::{hex, sha256};
 use purebin_posix::fd::{S_IFDIR, S_IFLNK};
-use purebin_posix::fs::{Fetch, FileSystem, NotHere, Reads, Tree, TreeBuilder};
+use purebin_posix::fs::{Fetch, FileSystem, Lost, NotHere, Reads, Tree, TreeBuilder};
 use purebin_run::execution::TERMINAL_KEPT;
 use purebin_run::{Answer, Engine, RunKey, Set};
 
@@ -1753,11 +1753,11 @@ struct Part {
 }
 
 impl Fetch for Part {
-    fn get(&self, waker: &Waker) -> Poll<Option<Bytes>> {
+    fn get(&self, waker: &Waker) -> Poll<Result<Bytes, Lost>> {
         match self.blob.load(waker) {
             None => Poll::Pending,
-            Some(None) => Poll::Ready(None),
-            Some(Some(all)) => Poll::Ready(Some(all[self.index].clone())),
+            Some(None) => Poll::Ready(Err(Lost)),
+            Some(Some(all)) => Poll::Ready(Ok(all[self.index].clone())),
         }
     }
 }

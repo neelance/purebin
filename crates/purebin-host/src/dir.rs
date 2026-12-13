@@ -12,7 +12,7 @@ use core::task::{Poll, Waker};
 use purebin_graph::Node;
 use purebin_machine::subsystem::Subsystem;
 use purebin_machine::{Bytes, Process, process, record, subsystem};
-use purebin_posix::fs::{Fetch, Listed, Listing, Mounted, Tree, Var};
+use purebin_posix::fs::{Fetch, Listed, Lost, Listing, Mounted, Tree, Var};
 
 use crate::link::{GET, LIST, link};
 
@@ -350,9 +350,9 @@ impl Fetch for HostFile {
     /// Asks xtask for the bytes, by their hash, and is pending until they
     /// come: the thread opening the file waits without holding up the
     /// kernel.
-    fn get(&self, waker: &Waker) -> Poll<Option<Bytes>> {
+    fn get(&self, waker: &Waker) -> Poll<Result<Bytes, Lost>> {
         if let Some(b) = self.got.get() {
-            return Poll::Ready(Some(b.clone()));
+            return Poll::Ready(Ok(b.clone()));
         }
         let answer = {
             let mut l = link().borrow_mut();
@@ -378,7 +378,7 @@ impl Fetch for HostFile {
             if let Some(b) = &got {
                 let _ = self.got.set(b.clone());
             }
-            return Poll::Ready(got);
+            return Poll::Ready(got.ok_or(Lost));
         }
         // Changed since its root was hashed: what reads it would mix two
         // states of the directory.
@@ -391,7 +391,7 @@ impl Fetch for HostFile {
         {
             p.abort("a host file changed while it was read", true);
         }
-        Poll::Ready(None)
+        Poll::Ready(Err(Lost))
     }
 }
 

@@ -60,7 +60,9 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{OnceCell, RefCell};
-use core::task::{Poll, Waker};
+use core::future::Future;
+use core::pin::Pin;
+use core::task::{Context, Poll, Waker};
 use core::{ptr, str};
 
 use purebin_machine::hash::{Sha256, sha256};
@@ -208,11 +210,28 @@ enum Contents {
 /// size ([`TreeBuilder::file_fetched`]), as the action cache's trees do.
 /// Asked when a program opens the file.
 pub trait Fetch {
-    /// The bytes, once here (`None`: they can't be had); else asks for
-    /// them, and `waker` is woken when they come. Once ready, it stays so:
-    /// asked again, it answers the same. The tree doesn't keep them: this
-    /// does.
-    fn get(&self, waker: &Waker) -> Poll<Option<Bytes>>;
+    /// The bytes, once here (or [`Lost`]); else asks for them, and `waker`
+    /// is woken when they come. Once ready, it stays so: asked again, it
+    /// answers the same. The tree doesn't keep them: this does. A caller
+    /// that waits awaits [`Fetching`] instead.
+    fn get(&self, waker: &Waker) -> Poll<Result<Bytes, Lost>>;
+}
+
+/// A fetched file's bytes can't be had, for whatever reason (gone from
+/// the store, or a read that failed). The run that needed them stops
+/// without a result, and the run that made the tree is made again
+/// ([`Files::lost`](super::Files::lost)).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Lost;
+
+/// [`Fetch::get`] as a future: the bytes, once they came.
+pub struct Fetching(pub Rc<dyn Fetch>);
+
+impl Future for Fetching {
+    type Output = Result<Bytes, Lost>;
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        self.0.get(cx.waker())
+    }
 }
 
 /// Where a directory's entries come from when a tree has it only by its
@@ -303,7 +322,7 @@ impl File {
         match &self.contents {
             Contents::Here(b) => Some(b.clone()),
             Contents::Fetched(f, _) => match f.get(Waker::noop()) {
-                Poll::Ready(b) => b,
+                Poll::Ready(b) => b.ok(),
                 Poll::Pending => None,
             },
         }

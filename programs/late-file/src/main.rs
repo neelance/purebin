@@ -16,7 +16,7 @@ use core::task::{Poll, Waker};
 
 use purebin_machine::{Bytes, Kernel, Process, Subsystem, clock, hash};
 use purebin_posix::fd::Fds;
-use purebin_posix::fs::{Fetch, Files, TreeBuilder};
+use purebin_posix::fs::{Fetch, Files, Lost, TreeBuilder};
 use purebin_posix::{fd, mem, process, signal};
 
 purebin_machine::entry!(setup);
@@ -71,14 +71,14 @@ impl Late {
 struct LateFetch(&'static Late);
 
 impl Fetch for LateFetch {
-    fn get(&self, waker: &Waker) -> Poll<Option<Bytes>> {
+    fn get(&self, waker: &Waker) -> Poll<Result<Bytes, Lost>> {
         let l = self.0;
         let now = clock::uptime_ns();
         if l.asked_at.get().is_none() {
             l.asked_at.set(Some(now));
         }
         if l.due().is_some_and(|d| now >= d) {
-            return Poll::Ready(Some(Bytes::from_static(b"abc")));
+            return Poll::Ready(Ok(Bytes::from_static(b"abc")));
         }
         let mut wakers = l.wakers.borrow_mut();
         if !wakers.iter().any(|w| w.will_wake(waker)) {

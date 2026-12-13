@@ -71,7 +71,7 @@ pub use ram::Ram;
 pub use reads::{ReadSet, Reads};
 pub use source::Source;
 pub use tree::{
-    Fetch, Item, Listed, Listing, Load, NotHere, Tree, TreeBuilder, TreeFs,
+    Fetch, Fetching, Item, Listed, Listing, Load, Lost, NotHere, Tree, TreeBuilder, TreeFs,
 };
 pub use var::{
     AsOne, Held, Hold, LastReady, Overlaid, Subtree, Var, at, cache_as_one, last_ready, overlay,
@@ -951,11 +951,9 @@ impl Files {
         let Some(f) = fs.fetch(node) else {
             return Ok(());
         };
-        let came = core::future::poll_fn(move |cx| f.get(cx.waker()).map(|b| b.is_some()));
-        if ctx.run_again_after(came, true)? {
-            Ok(())
-        } else {
-            Err(self.lost(ctx, p))
+        match ctx.run_again_after(Fetching(f), true)? {
+            Ok(_) => Ok(()),
+            Err(Lost) => Err(self.lost(ctx, p)),
         }
     }
 

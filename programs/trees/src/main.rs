@@ -20,7 +20,7 @@ use purebin_machine::syscall::{Ctx, Errno, SysResult};
 use purebin_machine::{Bytes, Kernel, Process, hash, println};
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{
-    Access, Fetch, FileSystem, Files, Item, Listed, Listing, Load, NotHere, Source, Tree,
+    Access, Fetch, FileSystem, Files, Item, Listed, Listing, Load, Lost, NotHere, Source, Tree,
     TreeBuilder, TreeFs, Var,
 };
 use purebin_posix::{fd, mem, process};
@@ -299,9 +299,9 @@ impl Load for Late {
 struct Coming(Cell<bool>);
 
 impl Fetch for Coming {
-    fn get(&self, _waker: &Waker) -> Poll<Option<Bytes>> {
+    fn get(&self, _waker: &Waker) -> Poll<Result<Bytes, Lost>> {
         if self.0.get() {
-            Poll::Ready(Some(Bytes::from_static(b"abc")))
+            Poll::Ready(Ok(Bytes::from_static(b"abc")))
         } else {
             Poll::Pending
         }
