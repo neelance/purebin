@@ -8,7 +8,8 @@
 //! so taking the snapshot waits for it to leave that core. A third reads
 //! /late/f, whose bytes come long after the snapshot point: taking the
 //! snapshot waits for them too. With config `x` it exits with 3 before
-//! reading descriptor 3.
+//! reading descriptor 3; with `o`, it keeps /in/config open, a descriptor a
+//! snapshot can't copy.
 
 #![no_std]
 #![no_main]
@@ -141,7 +142,9 @@ unsafe extern "C" fn main() -> c_int {
         let entry = (&raw mut ENTRY).cast::<c_char>();
         let fd = open(c"/in/config".as_ptr(), O_RDONLY);
         let mut n = read(fd, config.cast(), 16 - 1);
-        close(fd);
+        if n != 1 || *config != b'o' as c_char {
+            close(fd); // with config `o`, still open at descriptor 3
+        }
         *config.add(if n > 0 { n as usize } else { 0 }) = 0;
         if *config == b'x' as c_char {
             return 3; // before descriptor 3: every run ends so

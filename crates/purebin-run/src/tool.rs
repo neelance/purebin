@@ -9,8 +9,8 @@
 //! lines, its environment, where its stdout goes, the arguments of a
 //! snapshot) is its stage's [`Shape`]: stages that differ only in a
 //! mount's input share one, with its program and its pooled images. A
-//! stage made by [`Tool::start`] has a [`Startup`], a node its runs
-//! wait for and are clones of.
+//! stage made by [`Tool::start`] has a startup, a [`Run`] of its own
+//! that its runs wait for and are clones of.
 
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
@@ -32,9 +32,9 @@ use purebin_posix::fd::{Fds, Open, OpenFile, Stat};
 use purebin_posix::fs::{Files, Mounted, ReadSet, Reads, Tree, Var};
 use purebin_posix::{fd, fs};
 
-use super::engine::{RunKey, engine};
+use super::engine::{RunKey, StageKey, engine};
 use super::execution::{Execution, State as ExecutionState};
-use super::{In, Run, State, binary_here};
+use super::{In, Run, State};
 
 /// How many tools the kernel has made ([`Tool::new`]), and how many
 /// [`setup`](Tool::setup) stages: what tells shapes apart in the keys of
@@ -145,11 +145,11 @@ pub struct Tool {
     children: RefCell<BTreeMap<(String, usize), &'static Tool>>,
     /// Its runs by arguments, each made when first asked for.
     runs: RefCell<BTreeMap<Vec<String>, &'static Run>>,
-    /// Its key's label ([`RunKey::identity`]), made once.
-    identity: OnceCell<Option<&'static str>>,
+    /// Its runs' keys' part, made once.
+    key: OnceCell<&'static StageKey>,
     /// The startup of the [`start`](Self::start) stage on its chain, if
     /// any: its runs are clones of it.
-    startup: Cell<Option<&'static Startup>>,
+    startup: Cell<Option<&'static Run>>,
 }
 
 /// How a tool's runs are named ([`Tool::named`], [`Tool::names_runs`]).
@@ -191,9 +191,9 @@ pub(super) struct Shape {
     most_at_once: Cell<u32>,
     workers: RefCell<Vec<&'static Worker>>,
     /// The startups of its stages ([`Tool::start`]).
-    startups: RefCell<Vec<&'static Startup>>,
+    startups: RefCell<Vec<&'static Run>>,
     /// Executions that never run, to end with their startup's result once
-    /// their runs have them ([`Value::Exited`]).
+    /// their runs have them: their startup exited.
     ending: RefCell<Vec<(Stopped, Ended)>>,
     /// Why its last startup couldn't be a snapshot.
     refused: RefCell<Option<String>>,
@@ -413,7 +413,7 @@ impl Tool {
             executing: Cell::new(0),
             children: RefCell::default(),
             runs: RefCell::default(),
-            identity: OnceCell::new(),
+            key: OnceCell::new(),
             startup: Cell::new(None),
         })
     }
@@ -464,7 +464,7 @@ impl Tool {
             executing: Cell::new(0),
             children: RefCell::default(),
             runs: RefCell::default(),
-            identity: OnceCell::new(),
+            key: OnceCell::new(),
             startup: Cell::new(self.startup.get()),
         }
     }
@@ -547,12 +547,13 @@ impl Tool {
     }
 
     /// Its runs continue a startup instead of starting the program each
-    /// time. The startup is an execution of this stage on its mounts, with
-    /// `args` as its processes' arguments, run to its first read of
-    /// descriptor 3 and stopped there for good ([`Process::stop`]), with
-    /// its memory, threads, descriptors and what it read so far. It is a
-    /// node of the graph, made once a run below needs to execute and made
-    /// again when what it read changes; a run waits for it. Each execution
+    /// time. The startup is a run of this stage of its own, with `args` as
+    /// its process's arguments, executed to its first read of descriptor 3
+    /// and stopped there for good ([`Process::stop`]), with its memory,
+    /// threads, descriptors and what it read so far. It executes once a
+    /// run below needs to, and again when what it read changes; a run
+    /// waits for it. Its runs hold it while they're held: with the last
+    /// one let go of (a map's item gone), so is its process. Each execution
     /// is then a clone of it going on from there
     /// ([`Stopped::clone_running`]), its descriptor 3 reading its run's
     /// arguments joined by newlines, then end of file. A startup that ended
@@ -561,10 +562,11 @@ impl Tool {
     ///
     /// The result is the same as starting fresh, only faster: for programs
     /// whose long startup is the same for every run (Node loading a build
-    /// tool). A startup that wrote a file, holds a descriptor that can't be
-    /// copied (only eventfds, epoll instances and pipes can), or was
-    /// aborted can't be a snapshot: its runs then start fresh, and the
-    /// summary says why. Stages below it may mount more (mounted in each
+    /// tool). A startup that wrote a file or holds a descriptor that can't
+    /// be copied (only eventfds, epoll instances and pipes can) is aborted,
+    /// and the summary says why; so is one the kernel aborts. Its runs are
+    /// then behind that failure, until what it read changes (or, for an
+    /// abort to be retried, until its retry). Stages below it may mount more (mounted in each
     /// clone), but not add syscall lines, an environment or a root: the
     /// startup has its own. `args` belong to the tool, not to its runs'
     /// keys, like its setup ([`identity`](Self::identity)).
@@ -574,8 +576,10 @@ impl Tool {
         let t = self.child(alloc::format!("start {}", args.join("\0")), 0, |me| {
             me.with_shape(me.shape.grow(Grows::Start(args)), None)
         });
-        if t.startup.get().is_none_or(|s| !ptr::eq(s.stage, t)) {
-            t.startup.set(Some(Startup::leak(t)));
+        if t.startup.get().is_none_or(|s| !ptr::eq(s.tool, t)) {
+            let args = t.shape.snapshot_args.iter().flatten().map(String::as_str);
+            let argv = iter::once(t.shape.name).chain(args).map(String::from);
+            t.startup.set(Some(t.leak_run(argv.collect(), true)));
         }
         t
     }
@@ -720,7 +724,7 @@ impl Tool {
 
     /// The startup its runs wait for and are clones of
     /// ([`start`](Self::start)), if any.
-    pub(super) fn startup(&self) -> Option<&'static Startup> {
+    pub(super) fn startup(&self) -> Option<&'static Run> {
         self.startup.get()
     }
 
@@ -815,24 +819,37 @@ impl Tool {
             .fold((0, 0), |(a, b), (c, d)| (a + c, b + d))
     }
 
-    /// Its runs' key's label: every label on its chain, if they cover its
-    /// syscall lines ([`identity`](Self::identity)).
-    fn key_identity(&self) -> Option<&'static str> {
-        *self.identity.get_or_init(|| {
-            if self.labels.is_empty() {
-                return None;
-            }
-            if !self.covered {
-                purebin_machine::klog!(
-                    "tool {}: a setup no identity covers (its last label: {}): \
-                     its runs are keyed by the kernel image and every read",
-                    self.shown_name(),
-                    self.labels.last().expect("a label")
-                );
-                return None;
-            }
-            Some(String::leak(self.labels.join("\0")))
+    /// Its runs' keys' part: its shape, environment and mount points, and
+    /// its labels if they cover its syscall lines
+    /// ([`identity`](Self::identity)).
+    fn stage_key(&self) -> &'static StageKey {
+        self.key.get_or_init(|| {
+            let identity = self.key_identity();
+            Box::leak(Box::new(StageKey {
+                tool: self.shape.key(),
+                env: self.shape.env,
+                points: &self.shape.points,
+                identity,
+                covered: if identity.is_some() { self.mounts_covered } else { 0 },
+            }))
         })
+    }
+
+    /// Every label on its chain, if they cover its syscall lines.
+    fn key_identity(&self) -> Option<&'static str> {
+        if self.labels.is_empty() {
+            return None;
+        }
+        if !self.covered {
+            purebin_machine::klog!(
+                "tool {}: a setup no identity covers (its last label: {}): \
+                 its runs are keyed by the kernel image and every read",
+                self.shown_name(),
+                self.labels.last().expect("a label")
+            );
+            return None;
+        }
+        Some(String::leak(self.labels.join("\0")))
     }
 
     /// Its run with arguments `args`, made on the first ask and the same
@@ -854,23 +871,25 @@ impl Tool {
             }
             return run;
         }
-        let key = RunKey {
-            tool: self.shape.key(),
-            argv: argv.clone(),
-            env: self.shape.env,
-            points: &self.shape.points,
-            identity: self.key_identity(),
-            covered: if self.key_identity().is_some() {
-                self.mounts_covered
-            } else {
-                0
-            },
-        };
+        let run = self.leak_run(argv.clone(), false);
+        self.runs.borrow_mut().insert(argv, run);
+        if !in_mapping() {
+            run.pin();
+        }
+        run
+    }
+
+    /// A new run of it with `argv`; for a startup (`stops`), its own.
+    fn leak_run(&'static self, argv: Vec<String>, stops: bool) -> &'static Run {
         let n = self.inputs.len();
         let run: &'static Run = Box::leak(Box::new(Run {
             tool: self,
-            inputs: self.inputs.clone(),
-            key,
+            key: RunKey {
+                stage: self.stage_key(),
+                argv,
+            },
+            stops,
+            stopping: Cell::new(false),
             state: RefCell::new(State::Asking),
             seen: RefCell::new(None),
             ready_in: purebin_graph::InPass::new(),
@@ -896,18 +915,18 @@ impl Tool {
             started_ms: Cell::new(0),
         }));
         let _ = run.me.set(run);
-        self.runs.borrow_mut().insert(argv, run);
-        self.shape.runs.borrow_mut().push(run);
-        if !in_mapping() {
-            run.pin();
+        if stops {
+            self.shape.startups.borrow_mut().push(run);
+        } else {
+            self.shape.runs.borrow_mut().push(run);
         }
         run
     }
 
-    /// Starts an execution of `run` (one of its own): a fresh process, or
-    /// a clone of its startup.
+    /// Starts an execution of `run` (one of its own, or its startup): a
+    /// fresh process, or a clone of its startup.
     pub(super) fn spawn(&'static self, run: &'static Run) -> &'static Worker {
-        let w = self.shape.spawn(run, &self.inputs, self.startup.get());
+        let w = self.shape.spawn(run, &self.inputs, run.continues());
         for l in self.limit_chain() {
             l.executing.set(l.executing.get() + 1);
         }
@@ -962,14 +981,11 @@ impl Shape {
             slots,
             reads,
             execution: RefCell::new(None),
-            startup: Cell::new(None),
         }));
-        // Terminal output goes to the run being executed, or the startup.
+        // Terminal output goes to the run being executed.
         fds.echo(move |bytes| {
             if let Some((_, run)) = *worker.execution.borrow() {
                 run.wrote(bytes);
-            } else if let Some(s) = worker.startup.get() {
-                s.terminal.borrow_mut().extend_from_slice(bytes);
             }
         });
         self.workers.borrow_mut().push(worker);
@@ -990,60 +1006,36 @@ impl Shape {
         w
     }
 
-    /// Its processes' arguments when it has a startup: its binary's name,
-    /// then `start`'s.
-    fn start_argv(&self) -> Vec<&str> {
-        let args = self.snapshot_args.as_ref().expect("a startup");
-        iter::once(self.name)
-            .chain(args.iter().map(String::as_str))
-            .collect()
-    }
-
-    /// Starts `s`'s execution: a fresh process, which stops at its first
-    /// read of descriptor 3 ([`Startup::take`]).
-    fn spawn_startup(&'static self, s: &'static Startup) -> (&'static Process, &'static Worker) {
-        let inputs = &s.stage.inputs;
-        let mut started = None;
-        let process = self.program().spawn(
-            &self.start_argv(),
-            |p| self.set_up(p, inputs),
-            |p| {
-                let w = self.bind(p, inputs);
-                w.startup.set(Some(s));
-                give_entry(w, Vec::new(), true);
-                started = Some(w);
-            },
-        );
-        let w = started.expect("tool: the startup started");
-        set_executing(process, Some(w));
-        (process, w)
-    }
-
     /// Starts an execution of `run` on `inputs` (one per mount point): a
     /// fresh process, or for a stage after [`Tool::start`] a clone of its
-    /// startup, which is ready ([`Startup::value`]).
+    /// startup, which has its domain ([`Run::has_domain`]). A startup's
+    /// own execution is a fresh process, which stops at its first read of
+    /// descriptor 3 ([`Run::take`]).
     fn spawn(
         &'static self,
         run: &'static Run,
         inputs: &[In],
-        startup: Option<&'static Startup>,
+        startup: Option<&'static Run>,
     ) -> &'static Worker {
         let program = self.program();
         let mut started = None;
         let mut terminal = Vec::new();
+        let argv: Vec<&str> = run.key.argv.iter().map(String::as_str).collect();
         let args = run.key.argv[1..].join("\n").into_bytes();
-        let value = startup.map(|s| s.value.borrow());
-        let process = match value.as_deref() {
-            None => {
-                let argv: Vec<&str> = run.key.argv.iter().map(String::as_str).collect();
-                program.spawn(&argv, |p| self.set_up(p, inputs), |p| {
-                    started = Some(self.bind(p, inputs));
-                })
-            }
+        let state = startup.map(|s| s.state.borrow());
+        let process = match state.as_deref() {
+            None => program.spawn(&argv, |p| self.set_up(p, inputs), |p| {
+                let w = self.bind(p, inputs);
+                if run.stops {
+                    give_entry(w, Vec::new(), true);
+                }
+                started = Some(w);
+            }),
             // A clone of the stopped startup, going on with its read of
             // descriptor 3: this run's arguments.
-            Some(Value::Stopped(t)) => {
-                terminal = startup.expect("a startup").terminal.borrow().clone();
+            Some(State::Stopped(t)) => {
+                let startup = startup.expect("a startup");
+                terminal = startup.last.borrow().terminal.clone();
                 self.snapshots
                     .set((self.snapshots.get().0, self.snapshots.get().1 + 1));
                 t.stopped.clone_running(program, |p| self.set_up(p, inputs), |p| {
@@ -1056,39 +1048,35 @@ impl Shape {
                     for (n, file, cloexec) in fds {
                         w.fds.place(n, file, cloexec);
                     }
-                    self.import(w, t.worker.shape, &t.reads);
+                    self.import(w, startup.tool.shape, &t.reads);
                     give_entry(w, args, false);
                     started = Some(w);
                 })
             }
             // The startup exited before reading its arguments, so this run
             // ends as it did: a process that never runs, ended with its
-            // result once the run has it ([`Shape::idle`]).
-            Some(Value::Exited(ended, out, reads)) => {
-                terminal = out.clone();
-                let stopped = program.empty(&self.start_argv(), |p| self.set_up(p, inputs));
+            // status once the run has it ([`Shape::idle`]).
+            Some(State::Ended(status, _)) => {
+                let startup = startup.expect("a startup");
+                terminal = startup.last.borrow().terminal.clone();
+                let reads: Vec<ReadSet> = startup
+                    .read
+                    .borrow()
+                    .iter()
+                    .map(|r| r.as_deref().and_then(ReadSet::parse).expect("a startup's reads"))
+                    .collect();
+                let start: Vec<&str> = startup.key.argv.iter().map(String::as_str).collect();
+                let stopped = program.empty(&start, |p| self.set_up(p, inputs));
                 let p = stopped.process();
                 let w = self.bind(p, inputs);
-                self.import(w, startup.expect("a startup").stage.shape, reads);
+                self.import(w, startup.tool.shape, &reads);
                 started = Some(w);
-                self.ending.borrow_mut().push((stopped, *ended));
+                self.ending.borrow_mut().push((stopped, Ended::Exited(*status)));
                 p
             }
-            // No snapshot: a fresh process reading its arguments.
-            Some(Value::Fresh) => program.spawn(
-                &self.start_argv(),
-                |p| self.set_up(p, inputs),
-                |p| {
-                    let w = self.bind(p, inputs);
-                    give_entry(w, args, false);
-                    started = Some(w);
-                },
-            ),
-            Some(Value::None | Value::Taking(..)) => {
-                unreachable!("tool {}: a run started before its startup", self.name)
-            }
+            Some(_) => unreachable!("tool {}: a run started before its startup", self.name),
         };
-        drop(value);
+        drop(state);
         let w = started.expect("tool: the execution started");
         *w.execution.borrow_mut() = Some((process, run));
         set_executing(process, Some(w));
@@ -1171,8 +1159,8 @@ impl Shape {
             stopped.end(ended);
         }
         for s in self.startups.borrow().clone() {
-            let taking = match *s.value.borrow() {
-                Value::Taking(_, w) if s.stopping.get() => Some(w),
+            let taking = match *s.state.borrow() {
+                State::Running(w) if s.stopping.get() => Some(w),
                 _ => None,
             };
             if let Some(w) = taking {
@@ -1227,115 +1215,28 @@ pub(super) struct Worker {
     slots: Vec<&'static Slot>,
     /// One read set per mount point.
     reads: Vec<&'static Reads>,
-    /// The current execution's process and run.
+    /// The current execution's process and run (a startup's too).
     execution: RefCell<Option<(&'static Process, &'static Run)>>,
-    /// The startup its process is, while it is one.
-    startup: Cell<Option<&'static Startup>>,
 }
 
-/// The startup of a stage made by [`Tool::start`], as a node: an execution
-/// of the stage on its inputs (the mounts before `start`), run to its first
-/// read of descriptor 3 and stopped there. The graph computes it again
-/// when what it read changes. A run below the stage waits for it to be
-/// ready, then is a clone of it, continued ([`Shape::spawn`]).
-pub(super) struct Startup {
-    /// The stage `start` made.
-    stage: &'static Tool,
-    value: RefCell<Value>,
-    /// The inputs' versions its value is for.
-    seen: RefCell<Option<Vec<[u8; 32]>>>,
-    /// What its execution wrote to the terminal: each run's begins so.
-    terminal: RefCell<Vec<u8>>,
-    /// Its process is being stopped while its threads leave other cores:
-    /// its shape's idle asks again.
-    stopping: Cell<bool>,
-    me: OnceCell<&'static Startup>,
+/// A stopped startup ([`State::Stopped`]): its process, the worker whose
+/// image it keeps (its descriptors from 4 up are each clone's), and what it
+/// had read (one set per mount point of its shape, as a worker's reads).
+pub(super) struct Taken {
+    stopped: Stopped,
+    worker: &'static Worker,
+    reads: Vec<ReadSet>,
 }
 
-/// A startup's value ([`Startup`]).
-enum Value {
-    /// None yet, or out of date: an execution is to start.
-    None,
-    /// Its execution, on its way to descriptor 3.
-    Taking(&'static Process, &'static Worker),
-    /// Stopped there: each run is a clone of it.
-    Stopped(Taken),
-    /// It ended before reading descriptor 3 (status, terminal output,
-    /// reads). Its runs differ only in what descriptor 3 gives, so each
-    /// ends the same.
-    Exited(Ended, Vec<u8>, Vec<ReadSet>),
-    /// It can't be a snapshot (its shape's summary says why): each run
-    /// starts afresh.
-    Fresh,
-}
-
-impl Startup {
-    fn leak(stage: &'static Tool) -> &'static Startup {
-        let s: &'static Startup = Box::leak(Box::new(Startup {
-            stage,
-            value: RefCell::new(Value::None),
-            seen: RefCell::new(None),
-            terminal: RefCell::default(),
-            stopping: Cell::new(false),
-            me: OnceCell::new(),
-        }));
-        s.me.set(s).ok().expect("set once");
-        stage.shape.startups.borrow_mut().push(s);
-        s
-    }
-
-    fn versions(&self) -> Vec<[u8; 32]> {
-        self.stage
-            .inputs
-            .iter()
-            .map(|i| i.var().tree().version())
-            .collect()
-    }
-
-    /// True if what it read of each input still holds there.
-    fn still_holds(&self) -> bool {
-        let reads = match &*self.value.borrow() {
-            Value::Stopped(t) => t.reads.clone(),
-            Value::Exited(_, _, reads) => reads.clone(),
-            Value::Taking(_, w) => return w.changed().is_none(),
-            Value::None | Value::Fresh => return false,
-        };
-        self.stage
-            .inputs
-            .iter()
-            .zip(&reads)
-            .all(|(i, r)| r.holds_in(i.var()))
-    }
-
-    /// Its contents and binary are here, to execute; asked for if not.
-    fn here(&self) -> bool {
-        let inputs = &self.stage.inputs;
-        inputs
-            .iter()
-            .filter(|i| !i.named())
-            .all(|i| i.var().tree().here().is_ready())
-            && binary_here(self.stage.shape, inputs)
-    }
-
-    /// Ends its execution without a value: its inputs changed under it.
-    fn cancel(&self) {
-        if let Value::Taking(process, w) = self.value.replace(Value::None) {
-            w.startup.set(None);
-            set_executing(process, None);
-            self.stopping.set(false);
-            process.abort(CANCELLED, true);
-            process.release_when_idle();
-        }
-    }
-
-    /// `w`'s execution reached its first read of descriptor 3 (blocked;
-    /// every thread's registers saved): stops its process there, the
-    /// value. If it can't be stopped, its runs start afresh. While its
-    /// threads leave the other cores they run on, the read waits and the
-    /// shape's idle asks again.
+impl Run {
+    /// For a startup: `w`'s execution reached its first read of descriptor
+    /// 3 (blocked; every thread's registers saved). Stops its process
+    /// there, its value. If it can't be stopped, it's aborted, and its
+    /// runs are behind that failure. While its threads leave the other
+    /// cores they run on, the read waits and the shape's idle asks again.
     fn take(&'static self, w: &'static Worker) {
         self.stopping.set(false);
-        let Value::Taking(process, _) = *self.value.borrow() else {
+        let Some((process, _)) = *w.execution.borrow() else {
             return;
         };
         let stopped = if w.files.wrote_anything() {
@@ -1351,113 +1252,43 @@ impl Startup {
                 })
             })
         };
-        if matches!(&stopped, Err(why) if why.is_empty()) {
-            self.stopping.set(true);
-            return;
-        }
-        w.startup.set(None);
-        set_executing(process, None);
-        let shape = self.stage.shape;
-        *self.value.borrow_mut() = match stopped {
-            Ok(stopped) => {
-                shape
-                    .snapshots
-                    .set((shape.snapshots.get().0 + 1, shape.snapshots.get().1));
-                Value::Stopped(Taken {
-                    reads: w.reads.iter().map(|r| r.read_set()).collect(),
-                    stopped,
-                    worker: w,
-                })
+        let stopped = match stopped {
+            Err(why) if why.is_empty() => {
+                self.stopping.set(true);
+                return;
             }
             Err(why) => {
-                purebin_machine::klog!("tool {}: no snapshot: {why}", self.stage.shown_name());
-                *shape.refused.borrow_mut() = Some(why.clone());
+                // Ended on its exit, as an aborted execution
+                // ([`Worker::finish`]).
+                purebin_machine::klog!("tool {}: no snapshot: {why}", self.tool.shown_name());
+                *self.tool.shape.refused.borrow_mut() = Some(why.clone());
                 process.thaw();
-                process.abort(NO_SNAPSHOT, false);
-                process.release_when_idle();
-                Value::Fresh
+                let why = alloc::format!("its startup can't be a snapshot: {why}");
+                process.abort(String::leak(why), false);
+                return;
             }
+            Ok(stopped) => stopped,
         };
+        w.end_execution();
+        let shape = self.tool.shape;
+        shape
+            .snapshots
+            .set((shape.snapshots.get().0 + 1, shape.snapshots.get().1));
+        self.read(w.reads.iter().map(|r| Some(r.export())).collect());
+        self.last.borrow_mut().ended_ms = Some(crate::now_ms());
+        *self.state.borrow_mut() = State::Stopped(Taken {
+            reads: w.reads.iter().map(|r| r.read_set()).collect(),
+            stopped,
+            worker: w,
+        });
+        self.forget_pass();
         subsystem::changed(); // its runs may start
     }
-
-    /// Its execution's process ended before reading descriptor 3.
-    fn ended(&self, process: &'static Process, w: &'static Worker) {
-        self.stopping.set(false);
-        let ended = process.ended().expect("an ended startup");
-        let fresh = match ended {
-            Ended::Aborted(a) => Some(alloc::format!("it was aborted: {}", a.why)),
-            _ if w.files.wrote_anything() => Some(String::from("it wrote files, then ended")),
-            _ => None,
-        };
-        *self.value.borrow_mut() = match fresh {
-            Some(why) => {
-                purebin_machine::klog!("tool {}: no snapshot: {why}", self.stage.shown_name());
-                *self.stage.shape.refused.borrow_mut() = Some(why);
-                Value::Fresh
-            }
-            None => Value::Exited(
-                ended,
-                self.terminal.borrow().clone(),
-                w.reads.iter().map(|r| r.read_set()).collect(),
-            ),
-        };
-        process.release_when_idle();
-        subsystem::changed();
-    }
-}
-
-impl Node for Startup {
-    fn ready(&self) -> bool {
-        !matches!(*self.value.borrow(), Value::None | Value::Taking(..))
-            && self.seen.borrow().as_ref() == Some(&self.versions())
-            && purebin_graph::inputs_ready(self)
-    }
-
-    /// Its inputs, named ones included: it's needed only by runs that
-    /// execute.
-    fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
-        for i in &self.stage.inputs {
-            each(i.var());
-        }
-    }
-
-    /// When its inputs changed and what it read still holds, it stands
-    /// (an execution under way goes on); otherwise it executes again.
-    fn advance(&self) -> Step {
-        let now = Some(self.versions());
-        if *self.seen.borrow() != now {
-            let stands = self.still_holds();
-            *self.seen.borrow_mut() = now;
-            if stands {
-                return Step::MovedOn;
-            }
-            self.cancel();
-            *self.value.borrow_mut() = Value::None;
-        }
-        if !matches!(*self.value.borrow(), Value::None) || !self.here() {
-            return Step::Waits;
-        }
-        self.terminal.borrow_mut().clear();
-        let me = *self.me.get().expect("a startup knows itself");
-        let (process, w) = self.stage.shape.spawn_startup(me);
-        *self.value.borrow_mut() = Value::Taking(process, w);
-        Step::MovedOn
-    }
-}
-
-/// A stopped startup ([`Value::Stopped`]): its process, the worker whose
-/// image it keeps (its descriptors from 4 up are each clone's), and what it
-/// had read (one set per mount point of its shape, as a worker's reads).
-struct Taken {
-    stopped: Stopped,
-    worker: &'static Worker,
-    reads: Vec<ReadSet>,
 }
 
 /// Places descriptor 3 in `w`'s image: `bytes`, a run's arguments joined
 /// by newlines, then end of file; or for a startup (`held`), a read that
-/// stops its process there.
+/// stops its process there ([`Run::take`]).
 fn give_entry(w: &'static Worker, bytes: Vec<u8>, held: bool) {
     let entry = Entry {
         bytes,
@@ -1470,7 +1301,7 @@ fn give_entry(w: &'static Worker, bytes: Vec<u8>, held: bool) {
 }
 
 /// Descriptor 3 of an execution below [`Tool::start`]: a run's arguments,
-/// or for a startup a read that stops it ([`Startup::take`]).
+/// or for a startup a read that stops it ([`Run::take`]).
 struct Entry {
     bytes: Vec<u8>,
     pos: Cell<usize>,
@@ -1501,16 +1332,15 @@ impl OpenFile for Entry {
     }
 }
 
-/// [`Startup::take`], after the syscall that reached descriptor 3.
+/// [`Run::take`], after the syscall that reached descriptor 3.
 fn take_snapshot(worker: usize) {
     // SAFETY: a worker lives for the rest of the boot (leaked).
     let w: &'static Worker = unsafe { &*(worker as *const Worker) };
-    if let Some(s) = w.startup.get() {
-        s.take(w);
+    let run = w.execution.borrow().map(|(_, run)| run);
+    if let Some(run) = run.filter(|r| r.stops) {
+        run.take(w);
     }
 }
-
-const NO_SNAPSHOT: &str = "its startup can't be a snapshot: its runs start afresh";
 
 impl Worker {
     /// Its execution's process exited. The execution is stored (any exit
@@ -1519,17 +1349,22 @@ impl Worker {
     /// image's next execution may start before the run advances. The
     /// process is released once the kernel is idle. This happens on the
     /// exit itself, even if nothing needs the run any more.
+    ///
+    /// A startup that exits before descriptor 3 has that exit as its value,
+    /// not stored (its runs end with it); if it wrote files, it's aborted:
+    /// its runs' files would start with them.
     fn finish(&'static self, process: &'static Process) {
-        if let Some(s) = self.startup.take() {
-            set_executing(process, None);
-            s.ended(process, self);
-            return;
-        }
         let Some((_, run)) = self.end_execution() else {
             return;
         };
         let label = run.label();
-        let ended = process.ended().expect("an exited execution");
+        let mut ended = process.ended().expect("an exited execution");
+        if run.stops && !matches!(ended, Ended::Aborted(_)) && self.files.wrote_anything() {
+            ended = Ended::Aborted(purebin_machine::Abort {
+                why: "its startup can't be a snapshot: it wrote files, then exited",
+                retry: false,
+            });
+        }
         let terminal = run.last.borrow().terminal.clone();
         let now = crate::now_ms();
         let ms = now - run.started_ms.get();
@@ -1560,8 +1395,10 @@ impl Worker {
         } else {
             Tree::empty()
         };
-        let stored = &self.reads[run.key.covered..];
-        if let Err(e) = engine().store(&run.key, ended, &output, stored, &terminal) {
+        let stored = &self.reads[run.key.stage.covered..];
+        if !run.stops
+            && let Err(e) = engine().store(&run.key, ended, &output, stored, &terminal)
+        {
             purebin_machine::klog!("{}: storing `{label}` failed: errno {}", run.name(), e.0);
         }
         process.release_when_idle();
@@ -1611,11 +1448,13 @@ impl Worker {
     /// isn't given the end. The process is released once the kernel is
     /// idle.
     pub(super) fn cancel(&'static self, key: &RunKey) {
-        let Some((program, _)) = self.end_execution() else {
+        let Some((program, run)) = self.end_execution() else {
             return;
         };
-        // An abort is no result: the engine only ends the claim.
-        if let Err(e) = engine().store(
+        // An abort is no result: the engine only ends the claim (a
+        // startup has none).
+        if !run.stops
+            && let Err(e) = engine().store(
             key,
             Ended::Aborted(purebin_machine::Abort {
                 why: CANCELLED,

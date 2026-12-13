@@ -11,19 +11,24 @@ use purebin_machine::syscall::Errno;
 use purebin_machine::{Ended, KernelLocked, hash};
 use purebin_posix::fs::{Reads, Tree};
 
-/// What a run is looked up and stored under: its tool, arguments and
-/// environment (the engine adds what else says what the run does, such
-/// as the kernel's identity, or the tool's label instead:
+/// What a run is looked up and stored under: its stage's part and its
+/// arguments (the engine adds what else says what the run does, such as
+/// the kernel's identity, or the tool's label instead:
 /// [`Tool::identity`](super::Tool::identity)). Its inputs are checked
 /// separately.
 pub struct RunKey {
+    pub stage: &'static StageKey,
+    pub argv: Vec<String>,
+}
+
+/// A run key's part that its stage gives every run of it, made once.
+pub struct StageKey {
     /// Its tool's shape (a hash of the tool's position among the kernel's
     /// tools and of its stages' mount points, syscall lines, environment,
     /// stdout and snapshot arguments): with the kernel's identity, what
     /// the reads can't see. A labelled tool's key leaves it out: the
     /// labels stand for that, in any kernel.
     pub tool: u64,
-    pub argv: Vec<String>,
     pub env: &'static [&'static str],
     /// Its mount points, each with whether it's read-only, in the order
     /// of its read sets (one per point): a record's sets are read by

@@ -31,10 +31,20 @@ eventfd, the epoll instance, the pipe, what it read). Then the input's
 four continue the new one. With config `x`, `snap` exits with 3 before
 descriptor 3: that is the startup's value, and each run ends with it
 (`a: exit 3`) without executing the program, as a fresh execution would
-have ended. With config `3` a third snapshot is taken. The output is
-each run's file or exit code and the tool's counts. The syscall summary
-shows `nanosleep` three times: only the startups that reached the
-snapshot ran it.
+have ended. With config `o`, `snap` keeps `/in/config` open at
+descriptor 3: a regular file, which a snapshot can't copy. The startup
+is aborted, not retried until what it read changes, and its runs are
+behind that failure (`a: exit 105`). With config `3` a third snapshot is
+taken.
+
+Then a map (`purebin_map::Map`) runs a tool of its own startup (config
+`m`, no `/late`) per entry. Its runs hold the startup: with the entries
+gone, the runs let go of their results and the startup of its stopped
+process; entry `a` back, the startup is taken again (2 snapshots). The
+output is each run's file or exit code and the tool's counts. The
+syscall summaries show `nanosleep` four times for the first tool and
+twice for the map's: only the startups that reached the snapshot point
+ran it (with config `o` too, which was then aborted).
 
 ## Where the binary comes from
 

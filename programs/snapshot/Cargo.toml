@@ -9,6 +9,7 @@ purebin-machine = { path = "../../crates/purebin-machine" }
 purebin-posix = { path = "../../crates/purebin-posix" }
 purebin-run = { path = "../../crates/purebin-run" }
 purebin-graph = { path = "../../crates/purebin-graph" }
+purebin-map = { path = "../../crates/purebin-map" }
 
 [lints]
 workspace = true

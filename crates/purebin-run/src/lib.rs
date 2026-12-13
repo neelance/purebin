@@ -69,7 +69,7 @@ use core::{fmt, iter, mem, ptr, str};
 
 use futures_util::FutureExt;
 
-pub use engine::{Answer, Engine, RunKey, Set, use_engine};
+pub use engine::{Answer, Engine, RunKey, Set, StageKey, use_engine};
 use execution::{Execution, State as ExecutionState, TERMINAL_KEPT};
 use purebin_graph::{ExitCode, Node, Step};
 use purebin_machine::{KernelLocked, clock, hash};
@@ -175,6 +175,9 @@ enum State {
     /// for another execution.
     Fetching,
     Running(&'static Worker),
+    /// A startup's execution, stopped at its read of descriptor 3: what
+    /// its stage's executions continue.
+    Stopped(tool::Taken),
     /// Exit status (an aborted execution's is
     /// [`EXIT_ABORTED`](purebin_machine::process::EXIT_ABORTED)) and output.
     Ended(u32, Tree),
@@ -192,10 +195,23 @@ enum State {
 /// an input lost a file that its producer makes again
 /// ([`Var::lost`]): that run decides again
 /// at once.
+///
+/// A stage made by [`Tool::start`] has a run of its own, its *startup*:
+/// it executes the stage with `start`'s arguments up to its first read of
+/// descriptor 3, where its process stops, a frozen domain its stage's
+/// executions are clones of. Its value is that domain, or its exit if it
+/// exits first, which can't be stored: it never asks the engine. Its
+/// stage's runs hold it while they're held, and wait for it to execute.
+/// A startup that can't be stopped is aborted, and its runs are behind
+/// that failure.
 pub struct Run {
     tool: &'static Tool,
-    inputs: Vec<In>,
     key: RunKey,
+    /// True for a startup.
+    stops: bool,
+    /// A startup's process is being stopped while its threads leave other
+    /// cores: its shape's idle asks again.
+    stopping: Cell<bool>,
     state: RefCell<State>,
     /// The inputs' hashes its state is for.
     seen: RefCell<Option<Vec<[u8; 32]>>>,
@@ -322,13 +338,39 @@ impl Run {
     /// True for an input a label covers ([`Tool::mounts_identity`]): what
     /// its result read of it doesn't decide whether the result holds.
     fn covers(&self, input: usize) -> bool {
-        input < self.key.covered
+        input < self.key.stage.covered
+    }
+
+    /// The startup whose domain its executions continue: its stage's, for
+    /// a run below [`Tool::start`]; none for a startup.
+    fn continues(&self) -> Option<&'static Run> {
+        self.tool.startup().filter(|_| !self.stops)
+    }
+
+    /// For a startup: its value is a domain to continue, stopped or
+    /// exited.
+    fn has_domain(&self) -> bool {
+        let aborted = matches!(self.last.borrow().state, ExecutionState::Aborted(_));
+        match *self.state.borrow() {
+            State::Stopped(_) => true,
+            State::Ended(..) => !aborted,
+            _ => false,
+        }
+    }
+
+    /// For a startup: it was aborted and won't be retried until what it
+    /// read changes (it couldn't be stopped, say), so its runs are behind
+    /// that failure. One to be retried is waited for.
+    fn domain_failed(&self) -> bool {
+        self.ready()
+            && matches!(self.last.borrow().state, ExecutionState::Aborted(a) if !a.retry)
+            && matches!(*self.state.borrow(), State::Ended(..))
     }
 
     /// True if what its result read of every input still holds: the result
     /// stands for the inputs as they are.
     fn still_holds(&self) -> bool {
-        self.inputs
+        self.tool.inputs
             .iter()
             .zip(self.read.borrow().iter())
             .enumerate()
@@ -417,10 +459,10 @@ impl Run {
         let k = &self.key;
         let mut text = alloc::format!(
             "{}\0{}\0{}\0{:?}\0",
-            k.tool,
+            k.stage.tool,
             k.argv.join("\0"),
-            k.env.join("\0"),
-            k.identity
+            k.stage.env.join("\0"),
+            k.stage.identity
         );
         for h in hashes {
             text.push('\0');
@@ -505,7 +547,7 @@ impl Run {
     /// Lets go of its result, if it has one: asked for again, it asks the
     /// engine again.
     fn drop_result(&self) {
-        if matches!(*self.state.borrow(), State::Ended(..)) {
+        if matches!(*self.state.borrow(), State::Ended(..) | State::Stopped(_)) {
             *self.state.borrow_mut() = State::Asking;
             *self.seen.borrow_mut() = None;
             self.forget_pass();
@@ -524,16 +566,16 @@ impl Run {
     /// at each step, so it allocates nothing.
     fn saw_inputs_as_they_are(&self) -> bool {
         self.seen.borrow().as_ref().is_some_and(|seen| {
-            seen.len() == self.inputs.len()
+            seen.len() == self.tool.inputs.len()
                 && seen
                     .iter()
-                    .zip(&self.inputs)
+                    .zip(&self.tool.inputs)
                     .all(|(h, i)| *h == i.var().tree().version())
         })
     }
 
     fn hashes(&self) -> Vec<[u8; 32]> {
-        self.inputs
+        self.tool.inputs
             .iter()
             .map(|i| i.var().tree().version())
             .collect()
@@ -549,7 +591,7 @@ impl Run {
     fn contents_here(&self, execute: bool) -> Poll<Result<(), Lost>> {
         // Deciding needs nothing of a mount a label covers.
         let needed = |(n, i): &(usize, &In)| !i.named() && (execute || !self.covers(*n));
-        for (_, i) in self.inputs.iter().enumerate().filter(needed) {
+        for (_, i) in self.tool.inputs.iter().enumerate().filter(needed) {
             let tree = i.var().tree();
             let got = if execute || !i.var().as_one() {
                 tree.here()
@@ -595,8 +637,8 @@ impl Run {
             Poll::Ready(Ok(())) => {}
         }
         let label = self.label();
-        let inputs = &self.inputs;
-        let decided_by = &inputs[self.key.covered..];
+        let inputs = &self.tool.inputs;
+        let decided_by = &inputs[self.key.stage.covered..];
         // A stored record holds if every mount shows now what the record
         // read of it: the tool's own trees count too, because a labelled
         // tool's records outlive the kernel that made them. Not the mounts
@@ -633,7 +675,20 @@ impl Run {
                 .filter(|i| !i.named())
                 .all(|i| i.var().tree().is_here())
             && self.tool.has_room()
-            && self.tool.startup().is_none_or(|s| s.ready());
+            && self.continues().is_none_or(|s| s.ready() && s.has_domain());
+        // A startup's domain can't be stored: it executes.
+        if self.stops {
+            let state = if here {
+                start();
+                self.executions.set(self.executions.get() + 1);
+                State::Running(started.expect("tool: the startup started"))
+            } else {
+                State::Fetching
+            };
+            *self.state.borrow_mut() = state;
+            self.forget_pass();
+            return;
+        }
         let answer = engine::engine().decide(
             &self.key,
             &observe,
@@ -644,7 +699,7 @@ impl Run {
                 if self.again.replace(false) {
                     purebin_machine::klog!("{}: `{label}` answered from the cache", self.name());
                 }
-                let covered = iter::repeat_n(None, self.key.covered);
+                let covered = iter::repeat_n(None, self.key.stage.covered);
                 self.read(covered.chain(reads.into_iter().map(Some)).collect());
                 self.hits.set(self.hits.get() + 1);
                 let mut last = Execution::new(ExecutionState::Exited(status), None);
@@ -682,7 +737,7 @@ impl Node for Run {
     /// asking recurses into inputs that other runs share.
     fn ready(&self) -> bool {
         self.ready_in.get(|| {
-            matches!(*self.state.borrow(), State::Ended(..))
+            matches!(*self.state.borrow(), State::Ended(..) | State::Stopped(_))
                 && self.saw_inputs_as_they_are()
                 && !self.retry_due()
                 && purebin_graph::inputs_ready(self)
@@ -697,8 +752,11 @@ impl Node for Run {
         if self.ready() {
             return false;
         }
-        self.failed_in
-            .get(|| self.inputs.iter().any(|In(v)| v.failed()))
+        self.failed_in.get(|| {
+            self.tool.inputs.iter().any(|In(v)| v.failed())
+                || matches!(*self.state.borrow(), State::Fetching)
+                    && self.continues().is_some_and(|s| s.domain_failed())
+        })
     }
 
     /// Named inputs, and those a label covers, are listed only once it
@@ -707,7 +765,7 @@ impl Node for Run {
     /// a run the engine answers.
     fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
         let contents = matches!(*self.state.borrow(), State::Fetching | State::Running(_));
-        for (n, i) in self.inputs.iter().enumerate() {
+        for (n, i) in self.tool.inputs.iter().enumerate() {
             if contents || !(i.named() || self.covers(n)) {
                 each(i.var());
             }
@@ -721,7 +779,7 @@ impl Node for Run {
                     .get_or_init(|| Box::leak(Box::new(Contents(me)))),
             );
             each(self.tool); // room for another execution
-            if let Some(s) = self.tool.startup() {
+            if let Some(s) = self.continues() {
                 each(s); // what its execution is a clone of
             }
         }
@@ -766,7 +824,7 @@ impl Node for Run {
         }
         if *self.seen.borrow() != now {
             // Only once the inputs' contents are here; else `ask` waits.
-            let stands = matches!(*self.state.borrow(), State::Ended(..))
+            let stands = matches!(*self.state.borrow(), State::Ended(..) | State::Stopped(_))
                 && self.contents_here(false) == Poll::Ready(Ok(()))
                 && self.still_holds();
             let again = self.seen.borrow().is_some();
@@ -806,45 +864,43 @@ impl Run {
     /// map, never reaching the goals after it.
     fn moved(&self) -> Step {
         match *self.state.borrow() {
-            State::Waiting(_) | State::Fetching | State::Running(_) | State::Ended(..) => {
-                Step::MovedOn
-            }
+            State::Waiting(_)
+            | State::Fetching
+            | State::Running(_)
+            | State::Stopped(_)
+            | State::Ended(..) => Step::MovedOn,
             State::Asking => Step::Moved,
         }
     }
 
-    /// Its tool's binary's bytes are here ([`binary_here`]).
+    /// Asks for its tool's binary's bytes if its input (the one mounted
+    /// deepest above the binary's path) doesn't have them yet: a tree from
+    /// the action cache ([`FileSystem::fetch`]). False while they're
+    /// coming.
     fn binary_here(&self) -> bool {
-        binary_here(self.tool.shape, &self.inputs)
-    }
-}
-
-/// Asks for the binary's bytes of a tool of `shape`, on `inputs`, if its
-/// input (the one mounted deepest above the binary's path) doesn't have
-/// them yet: a tree from the action cache ([`FileSystem::fetch`]). False
-/// while they're coming.
-pub(crate) fn binary_here(shape: &tool::Shape, inputs: &[In]) -> bool {
-    let path = shape.path;
-    let under = |at: &str| -> Option<&str> {
-        if at == "/" {
-            return Some(path.trim_start_matches('/'));
+        let (shape, inputs) = (self.tool.shape, &self.tool.inputs);
+        let path = shape.path;
+        let under = |at: &str| -> Option<&str> {
+            if at == "/" {
+                return Some(path.trim_start_matches('/'));
+            }
+            path.strip_prefix(at)?.strip_prefix('/')
+        };
+        let Some((rel, input)) = shape
+            .points
+            .iter()
+            .zip(inputs)
+            .filter_map(|((at, _), i)| Some((at.len(), under(at)?, i)))
+            .max_by_key(|(len, ..)| *len)
+            .map(|(_, rel, i)| (rel, i))
+        else {
+            return true;
+        };
+        let view = input.var().tree().view();
+        match FileSystem::lookup(&view, rel.as_bytes()) {
+            Ok(node) => FileSystem::fetch(&view, node).is_none_or(|f| f.now_or_never().is_some()),
+            Err(_) => true,
         }
-        path.strip_prefix(at)?.strip_prefix('/')
-    };
-    let Some((rel, input)) = shape
-        .points
-        .iter()
-        .zip(inputs)
-        .filter_map(|((at, _), i)| Some((at.len(), under(at)?, i)))
-        .max_by_key(|(len, ..)| *len)
-        .map(|(_, rel, i)| (rel, i))
-    else {
-        return true;
-    };
-    let view = input.var().tree().view();
-    match FileSystem::lookup(&view, rel.as_bytes()) {
-        Ok(node) => FileSystem::fetch(&view, node).is_none_or(|f| f.now_or_never().is_some()),
-        Err(_) => true,
     }
 }
 
@@ -937,8 +993,11 @@ impl Held for Run {
         self.holds.set(self.holds.get() + 1);
         if self.holds.get() == 1 {
             let mut held = Vec::new();
-            for i in &self.inputs {
+            for i in &self.tool.inputs {
                 i.var().hold(&mut held);
+            }
+            if let Some(s) = self.continues() {
+                held.push(Hold::new(s)); // its domain, kept while its runs are
             }
             *self.inputs_held.borrow_mut() = held;
         }

@@ -1216,6 +1216,7 @@ dependencies = [
  "futures-util",
  "purebin-graph",
  "purebin-machine",
+ "purebin-map",
  "purebin-posix",
  "purebin-run",
 ]

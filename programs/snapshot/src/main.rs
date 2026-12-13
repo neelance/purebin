@@ -4,13 +4,18 @@
 //! run's entry from descriptor 3, where the snapshot is taken. Four runs
 //! go over one input (one on a stage that mounts more after `start`),
 //! each a clone of the startup; then the config changes, to one with
-//! which the startup exits before descriptor 3, and back. A third helper
+//! which the startup exits before descriptor 3, to one with which it
+//! can't be stopped, and back. Last, a map whose runs let go of their
+//! startup when its entries go. A third helper
 //! reads a file whose bytes come late (a `clock::Timer`), so the snapshot
 //! waits for that read to finish. See NOTES.md.
 
 #![no_std]
 #![no_main]
 
+extern crate alloc;
+
+use alloc::string::String;
 use core::str;
 
 use futures_util::FutureExt;
@@ -21,6 +26,7 @@ use purebin_posix::fd::Fds;
 use purebin_posix::fs::{Files, Source, Tree, TreeBuilder, Var};
 use purebin_posix::poll::Poll;
 use purebin_posix::{fd, mem, process, signal, thread};
+use purebin_map::Map;
 use purebin_run::{Tool, graph};
 
 purebin_machine::entry!(setup);
@@ -31,12 +37,14 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let v0 = Tree::empty().file("/config", b"1");
     let v1 = v0.file("/config", b"2");
     let vx = v0.file("/config", b"x");
+    let vo = v0.file("/config", b"o");
     let v3 = v0.file("/config", b"3");
     let input = Source::new();
     input.set(v0);
     let edits = [
         ("config 2", v1),
         ("config x: the startup exits", vx),
+        ("config o: the startup can't be stopped", vo),
         ("config 3", v3),
     ];
     // `L`, LATE_AFTER it's first asked for.
@@ -58,12 +66,33 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let more = snap.mount_read_only("/more", Tree::empty().file("/m", b"m"));
     let runs = ENTRIES.map(|(e, _)| if e == "d" { more.run(&[e]) } else { snap.run(&[e]) });
     let all = graph::first_failure(&runs.map(|r| r as &'static dyn ExitCode));
+    // A map's runs, of a startup of their own: the items go, and with
+    // them the runs and their startup; one comes back, and so does it.
+    let entries = Source::new();
+    let mapped = Tool::new(k, "/bin/snap", syscalls)
+        .mount("/in", Tree::empty().file("/config", b"m"))
+        .mount_read_only("/bin", Tree::empty().file("/snap", SNAP))
+        .start(&[]);
+    let map = Map::new("entries", entries, move |tree| {
+        tree.files()
+            .into_iter()
+            .filter_map(|p| String::from_utf8(p).ok())
+            .map(|p| mapped.run(&[p.trim_start_matches('/')]).into())
+            .collect()
+    });
+    let two = Tree::empty().file("/a", b"").file("/b", b"");
+    let rounds = [
+        ("entries a and b", two.clone()),
+        ("no entries", Tree::empty()),
+        ("entry a again", two.remove("/b")),
+    ];
     async move {
         let mut edits = edits.into_iter();
+        let mut status;
         loop {
-            let status = purebin_run::wait(all).await;
+            status = purebin_run::wait(all).await;
             for (run, (e, path)) in runs.iter().zip(ENTRIES) {
-                if let Some(status @ 1..) = run.status() {
+                if let Some(status @ 1..) = purebin_graph::status_of(*run) {
                     println!("{e}: exit {status}");
                     continue;
                 }
@@ -82,11 +111,24 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
                 snap.runs()
             );
             let Some((label, tree)) = edits.next() else {
-                return status;
+                break;
             };
             input.set(tree);
             println!("-- {label}");
         }
+        for (label, tree) in rounds {
+            entries.set(tree);
+            println!("-- map: {label}");
+            status = status.max(purebin_run::wait(map).await);
+            for entry in ["a", "b"] {
+                if let Some(out) = map.reader().tree().read(&alloc::format!("/out/{entry}")) {
+                    println!("{}", str::from_utf8(&out).unwrap_or("?").trim_end());
+                }
+            }
+            let (taken, resumed) = mapped.snapshots();
+            println!("{taken} snapshots taken, {resumed} continued one");
+        }
+        status
     }
 }
 

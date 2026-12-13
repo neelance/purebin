@@ -524,8 +524,9 @@ impl Cache {
     /// cache's identity), and the kernel arguments given at boot
     /// ([`keyed`](purebin_machine::kernel_args::keyed)), and the version of
     /// the read sets' text ([`Reads::FORMAT`]).
-    fn key(&'static self, run: &RunKey) -> (Vec<u8>, &'static PerKey) {
-        let tool = run.tool.to_le_bytes();
+    fn key(&'static self, key: &RunKey) -> (Vec<u8>, &'static PerKey) {
+        let stage = key.stage;
+        let tool = stage.tool.to_le_bytes();
         let keyed = kernel_args::keyed();
         // A labelled tool's records stand for any kernel of the same
         // architecture: they're keyed by its label and the architecture
@@ -534,9 +535,9 @@ impl Cache {
         // A label for its first mounts promises the same output on every
         // architecture: its records are shared by all of them. How many it
         // covers tells which read sets the records hold.
-        let covered = (run.covered as u64).to_le_bytes();
-        let mut parts: Vec<&[u8]> = match run.identity {
-            Some(label) if run.covered > 0 => alloc::vec![b"labels", label.as_bytes(), &covered],
+        let covered = (stage.covered as u64).to_le_bytes();
+        let mut parts: Vec<&[u8]> = match stage.identity {
+            Some(label) if stage.covered > 0 => alloc::vec![b"labels", label.as_bytes(), &covered],
             Some(label) => {
                 let platform = purebin_machine::arch::PLATFORM;
                 alloc::vec![b"label", platform.as_bytes(), label.as_bytes()]
@@ -546,10 +547,10 @@ impl Cache {
         // The read sets' format too: a record in another is a miss.
         parts.push(Reads::FORMAT.as_bytes());
         // Each list with its count, so a part can't move between them.
-        let argv: Vec<&[u8]> = run.argv.iter().map(|s| s.as_bytes()).collect();
-        let env: Vec<&[u8]> = run.env.iter().map(|s| s.as_bytes()).collect();
+        let argv: Vec<&[u8]> = key.argv.iter().map(|s| s.as_bytes()).collect();
+        let env: Vec<&[u8]> = stage.env.iter().map(|s| s.as_bytes()).collect();
         let keyed: Vec<&[u8]> = keyed.iter().map(|s| s.as_bytes()).collect();
-        let points: Vec<&[u8]> = run
+        let points: Vec<&[u8]> = stage
             .points
             .iter()
             .flat_map(|(at, ro)| [at.as_bytes(), if *ro { b"ro" } else { b"rw" }])
