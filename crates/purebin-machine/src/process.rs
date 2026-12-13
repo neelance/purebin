@@ -4,7 +4,6 @@
 //! here.
 
 use alloc::boxed::Box;
-use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 use core::marker::PhantomData;
@@ -1129,22 +1128,19 @@ impl Stopped {
     ) -> &'static Process {
         let from = self.process;
         let program = from.program();
-        let argv: Vec<String> = from.state().argv.iter().map(|a| String::from(*a)).collect();
-        let argv: Vec<&str> = argv.iter().map(|a| a.as_str()).collect();
+        // Its own copies, as a child's: `from` is stopped meanwhile.
+        let (argv, info, envp, cwd, modules) = {
+            let f = from.state();
+            (f.argv, f.process, f.envp, Box::<[u8]>::from(f.cwd), f.modules.clone())
+        };
         let domain = domain::clone(from.domain());
-        let (p, index, _pid) = program.new_process(&argv, domain, Some(from.pid()));
+        let (p, index, _pid) = program.new_process(argv, domain, Some(from.pid()));
         p.set_space(mmu::share_space(from.space())); // copied on write
         {
-            let f = from.state();
-            let envp: Option<Vec<String>> =
-                f.envp.map(|e| e.iter().map(|a| String::from(*a)).collect());
-            let (info, cwd, modules) = (f.process, Box::<[u8]>::from(f.cwd), f.modules.clone());
-            drop(f);
             let mut s = p.state();
             s.process = info;
-            if let Some(envp) = &envp {
-                let envp: Vec<&str> = envp.iter().map(|a| a.as_str()).collect();
-                let (strings, list) = Strings::of(&envp);
+            if let Some(envp) = envp {
+                let (strings, list) = Strings::of(envp);
                 s.envp = Some(list);
                 s.owned.envp = strings;
             }
