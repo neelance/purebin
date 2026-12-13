@@ -14,10 +14,6 @@
 //! Shortcuts: chunks of small blocks are never given back, freed
 //! neighbors are not merged, and alignments above 4 KiB fail. Running out
 //! of RAM panics ("memory allocation of N bytes failed").
-//!
-//! Like everything else, the heap is only linked into a kernel that uses
-//! it: nothing the machine always runs allocates (`programs/hello-asm`
-//! checks).
 
 use core::alloc::{GlobalAlloc, Layout};
 use core::ptr;

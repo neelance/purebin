@@ -40,8 +40,7 @@ pub(crate) trait Goal {
     fn code(&self) -> Option<u32>;
 }
 
-/// `future` as a goal, in memory from the page allocator: the machine
-/// allocates nothing on the heap (a kernel without one doesn't link it).
+/// `future` as a goal, in memory from the page allocator.
 pub(crate) fn goal(future: impl Future<Output = u32> + 'static) -> &'static dyn Goal {
     kernel::leak_in_frames(Polled {
         future: RefCell::new(future),

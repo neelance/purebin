@@ -263,9 +263,8 @@ impl Strings {
 pub(crate) struct ProcessState {
     /// The harness's, or its own copy ([`Owned`]).
     pub(crate) argv: &'static [&'static str],
-    /// Dropped by hand ([`Process::release`]). `ProcessState` has no drop
-    /// glue, so a kernel that never copies a string doesn't link the heap,
-    /// which a program's vtables would reach.
+    /// Dropped by hand ([`Process::release`]): a process's memory is never
+    /// freed, only reused.
     pub(crate) owned: ManuallyDrop<Owned>,
     /// Null while released. The process's own (`Send` below).
     pub(crate) image: *mut Image,
@@ -558,8 +557,7 @@ impl Process {
     /// # Safety
     /// Only while no other code uses the kernel (the kernel lock).
     pub(crate) unsafe fn alloc(program: &'static Program) -> &'static Process {
-        // From the page allocator, so the heap stays out of kernels that
-        // don't use it. Never freed: released ones are reused.
+        // From the page allocator. Never freed: released ones are reused.
         // SAFETY: the caller's promise (no other code uses the kernel);
         // `alloc_frames` gives memory sized and aligned for a `Process`,
         // and every field is written below before anything reads it.

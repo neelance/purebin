@@ -252,8 +252,7 @@ impl Program {
 
     /// A process of this program in `domain`, with its ids and no address
     /// space, nothing else set: what every process is made with, a
-    /// harness's in setup too (`Kernel::process`). Allocates nothing from
-    /// the heap.
+    /// harness's in setup too (`Kernel::process`).
     pub(crate) fn made(
         &'static self,
         domain: Domain,

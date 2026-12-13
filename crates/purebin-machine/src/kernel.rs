@@ -40,8 +40,7 @@ pub(crate) struct Config {
 
 /// A list that grows while `setup` adds to it and is frozen after
 /// ([`freeze`]). It holds as many entries as the harness made, in memory
-/// from the page allocator, so the kernel core needs no heap and has no
-/// fixed limit.
+/// from the page allocator, with no fixed limit.
 pub(crate) struct Table<T: Copy> {
     /// Its entries: read on any core without a lock (the processes, by the
     /// scheduler), added to under the kernel lock. A table that grows
@@ -260,8 +259,7 @@ impl Kernel {
     }
 
     fn new_program(&mut self, name: &'static str) -> &'static Program {
-        // From the page allocator, so the heap stays out of kernels that
-        // don't use it.
+        // From the page allocator, never freed.
         // SAFETY: fresh memory of the right size, never freed; every field
         // is written before use.
         let t: &'static Program = unsafe {
@@ -277,8 +275,7 @@ impl Kernel {
     }
 }
 
-/// `value` moved for good into memory of its own from the page allocator,
-/// so the machine needs no heap.
+/// `value` moved for good into memory of its own from the page allocator.
 pub(crate) fn leak_in_frames<T: 'static>(value: T) -> &'static T {
     let p = alloc_frames::<T>("a value");
     // SAFETY: fresh memory, big enough and page-aligned, never freed.
