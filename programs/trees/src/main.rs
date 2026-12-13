@@ -13,10 +13,10 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::Cell;
-use core::future::poll_fn;
 use core::str;
 use core::task::Poll;
 
+use futures_channel::oneshot;
 use futures_util::FutureExt;
 use purebin_machine::syscall::{Ctx, Errno, SysResult};
 use purebin_machine::{Bytes, Kernel, Process, hash, println};
@@ -214,10 +214,9 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     // A file whose bytes are fetched, as a large result from the action
     // cache has them: until they come, a look at the tree has none, not
     // an empty file's.
-    let coming = Rc::new(Coming(Cell::new(false)));
+    let (coming, came) = oneshot::channel();
+    let bytes = async move { came.await.map_err(|_| Lost) };
     let mut b = TreeBuilder::new();
-    let source = coming.clone();
-    let bytes = poll_fn(move |_| source.get());
     b.file_fetched("/f", 3, hash::sha256(b"abc"), bytes.boxed_local().shared());
     let fetched = b.finish();
     let walked = |t: &Tree| match &t.walk()[..] {
@@ -236,7 +235,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
         opened.read(&mut [0; 8], 0) == Err(Errno::EIO),
         opened.contents().is_none()
     );
-    coming.0.set(true);
+    let _ = coming.send(Bytes::from_static(b"abc"));
     println!(
         "fetched, here: walk {:?}, read {:?}, the opened file {:?}",
         walked(&fetched).as_deref().map(|b| str::from_utf8(b).unwrap_or("?")),
@@ -292,20 +291,6 @@ impl Load for Late {
     fn load(&self) -> Poll<Result<Tree, Lost>> {
         if self.0.get() {
             Poll::Ready(Ok(self.1.clone()))
-        } else {
-            Poll::Pending
-        }
-    }
-}
-
-/// Bytes that come once the harness says so. No program waits for them,
-/// so nothing keeps the waker.
-struct Coming(Cell<bool>);
-
-impl Coming {
-    fn get(&self) -> Poll<Result<Bytes, Lost>> {
-        if self.0.get() {
-            Poll::Ready(Ok(Bytes::from_static(b"abc")))
         } else {
             Poll::Pending
         }
