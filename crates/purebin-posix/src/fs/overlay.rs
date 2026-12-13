@@ -33,7 +33,6 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::ptr;
 
-use purebin_machine::Bytes;
 use purebin_machine::syscall::{Ctx, Errno};
 
 use super::ram::{CopyUp, Layered};
@@ -406,14 +405,9 @@ impl Files {
                         continue;
                     }
                 }
-                let bytes = fs
-                    .contents(node)
-                    .or_else(|| {
-                        super::read_all(fs, node)
-                            .ok()
-                            .and_then(|d| Bytes::copy_of(&d))
-                    })
-                    .unwrap_or(Bytes::EMPTY);
+                // A file the run wrote: the layer has its bytes. (An
+                // input's is its tree's entry, above.)
+                let bytes = fs.contents(node).expect("a file the run wrote has its bytes");
                 b.file_bytes(&at, bytes);
                 any = true;
             }
