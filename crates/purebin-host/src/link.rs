@@ -25,11 +25,11 @@
 //! QEMU does at once.
 
 use alloc::boxed::Box;
-use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
-use core::task::Waker;
 
+use futures_channel::oneshot::{self, Canceled, Receiver, Sender};
 use purebin_machine::virtio::Hal;
 use purebin_machine::{clock, virtio};
 use virtio_drivers::queue::VirtQueue;
@@ -148,12 +148,9 @@ pub(crate) struct Link {
     /// Received bytes not yet a whole frame.
     stream: Vec<u8>,
     next: u32,
-    /// Requests out.
-    out: BTreeSet<u32>,
-    /// Wakers of requests' answers ([`wake_on`](Self::wake_on)).
-    wakers: BTreeMap<u32, Waker>,
-    /// Answers not yet taken: the body, or `None` for [`NONE`].
-    answers: BTreeMap<u32, Option<Vec<u8>>>,
+    /// Requests out, each with where its answer goes: the body, or `None`
+    /// for [`NONE`].
+    out: BTreeMap<u32, Sender<Option<Vec<u8>>>>,
     /// Each directory's last root, by tag.
     roots: BTreeMap<Vec<u8>, [u8; 32]>,
 }
@@ -177,9 +174,7 @@ pub(crate) fn link() -> &'static RefCell<Link> {
         port,
         stream: Vec::new(),
         next: 1,
-        out: BTreeSet::new(),
-        wakers: BTreeMap::new(),
-        answers: BTreeMap::new(),
+        out: BTreeMap::new(),
         roots: BTreeMap::new(),
     })));
     LINK.0.set(Some(l));
@@ -187,8 +182,9 @@ pub(crate) fn link() -> &'static RefCell<Link> {
 }
 
 impl Link {
-    /// Sends request `kind` with `body`. Returns its id.
-    pub(crate) fn ask(&mut self, kind: u8, body: &[&[u8]]) -> u32 {
+    /// Sends request `kind` with `body`. Returns its answer, to come: the
+    /// body, or `None` if xtask had none.
+    pub(crate) fn ask(&mut self, kind: u8, body: &[&[u8]]) -> Receiver<Option<Vec<u8>>> {
         let id = self.next;
         self.next = self.next.wrapping_add(1).max(1);
         let len: usize = body.iter().map(|b| b.len()).sum();
@@ -199,14 +195,15 @@ impl Link {
         for b in body {
             frame.extend_from_slice(b);
         }
-        self.out.insert(id);
+        let (answer, answered) = oneshot::channel();
+        self.out.insert(id, answer);
         self.port.send(&frame);
-        id
+        answered
     }
 
-    /// Takes in what the device received: answers are kept for their
-    /// requests (whose futures wake), roots replace the last ones. True if
-    /// anything came.
+    /// Takes in what the device received: answers go to their requests
+    /// (whose futures wake), roots replace the last ones. True if anything
+    /// came.
     pub(crate) fn poll(&mut self) -> bool {
         let mut came = false;
         while self.port.take(&mut self.stream) {
@@ -237,13 +234,9 @@ impl Link {
                     }
                 }
                 LISTING | BYTES | NONE => {
-                    if !self.out.remove(&id) {
-                        continue;
-                    }
-                    self.answers
-                        .insert(id, (kind != NONE).then(|| body.to_vec()));
-                    if let Some(w) = self.wakers.remove(&id) {
-                        w.wake();
+                    if let Some(answer) = self.out.remove(&id) {
+                        // Nobody waits any more if it was dropped.
+                        let _ = answer.send((kind != NONE).then(|| body.to_vec()));
                     }
                 }
                 _ => {}
@@ -253,26 +246,16 @@ impl Link {
         came
     }
 
-    /// Request `id`'s answer wakes `waker` (the last one given).
-    pub(crate) fn wake_on(&mut self, id: u32, waker: &Waker) {
-        if self.out.contains(&id) {
-            self.wakers.insert(id, waker.clone());
-        }
-    }
-
-    /// Request `id`'s answer, if it came: `Some(None)` if xtask had none.
-    pub(crate) fn answer(&mut self, id: u32) -> Option<Option<Vec<u8>>> {
-        self.answers.remove(&id)
-    }
-
-    /// Waits for request `id`'s answer, polling. `None` if xtask had none,
+    /// Waits for a request's answer, polling. `None` if xtask had none,
     /// or none came.
-    pub(crate) fn wait(&mut self, id: u32) -> Option<Vec<u8>> {
+    pub(crate) fn wait(&mut self, mut answered: Receiver<Option<Vec<u8>>>) -> Option<Vec<u8>> {
         let since = clock::uptime_ns();
         loop {
             self.poll();
-            if let Some(a) = self.answer(id) {
-                return a;
+            match answered.try_recv() {
+                Ok(Some(answer)) => return answer,
+                Ok(None) => {}
+                Err(Canceled) => return None,
             }
             if clock::uptime_ns() > since + WAIT_NS {
                 purebin_machine::klog!("host directories: no answer from xtask");

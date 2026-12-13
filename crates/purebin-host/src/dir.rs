@@ -6,10 +6,9 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
-use core::future::poll_fn;
 use core::str;
-use core::task::Poll;
 
+use futures_channel::oneshot::Canceled;
 use purebin_graph::Node;
 use purebin_machine::subsystem::Subsystem;
 use purebin_machine::{Bytes, Process, process, record, subsystem};
@@ -284,8 +283,8 @@ impl Listing for Lister {
     fn list(&self, path: &[u8], hash: &[u8; 32]) -> Vec<(Rc<[u8]>, Listed)> {
         let text = {
             let mut l = link().borrow_mut();
-            let id = l.ask(LIST, &[hash]);
-            l.wait(id)
+            let answered = l.ask(LIST, &[hash]);
+            l.wait(answered)
         };
         let Some(text) = text else {
             purebin_machine::klog!(
@@ -334,22 +333,15 @@ impl Listing for Lister {
 /// for the bytes, by their hash, and is pending until they come. The
 /// thread opening the file waits without holding up the kernel.
 async fn read(tag: &'static [u8], path: Vec<u8>, sha: [u8; 32]) -> Result<Bytes, Lost> {
-    let id = {
+    let answered = {
         let tag = [&[tag.len() as u8][..], tag].concat();
         link().borrow_mut().ask(GET, &[&sha, &tag, &path])
     };
-    let answer = poll_fn(|cx| {
-        let mut l = link().borrow_mut();
-        l.wake_on(id, cx.waker());
-        l.poll();
-        match l.answer(id) {
-            Some(answer) => Poll::Ready(answer),
-            None => Poll::Pending,
-        }
-    })
-    .await;
-    if let Some(d) = answer {
-        return Bytes::copy_of(&d).ok_or(Lost);
+    // The host subsystem takes in answers as they come (`Host::check`).
+    match answered.await {
+        Ok(Some(d)) => return Bytes::copy_of(&d).ok_or(Lost),
+        Ok(None) => {}
+        Err(Canceled) => return Err(Lost),
     }
     // Changed since its root was hashed: what reads it would mix two
     // states of the directory.
