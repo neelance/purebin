@@ -391,7 +391,8 @@ pub(crate) struct Remote {
     /// Bytes from the proxy not parsed yet.
     input: RefCell<Vec<u8>>,
     /// Batches sent, their bytes, and the bytes of the answers.
-    pub(crate) sent: Cell<(u64, u64)>,
+    pub(crate) batches: Cell<u64>,
+    pub(crate) sent: Cell<u64>,
     pub(crate) received: Cell<u64>,
     /// When the proxy connected (`uptime_ns`); 0 if it never did.
     pub(crate) connected: Cell<u64>,
@@ -472,7 +473,8 @@ impl Remote {
             answers,
             out: RefCell::default(),
             input: RefCell::default(),
-            sent: Cell::new((0, 0)),
+            batches: Cell::new(0),
+            sent: Cell::new(0),
             received: Cell::new(0),
             connected: Cell::new(0),
             flight: RefCell::new(None),
@@ -515,8 +517,8 @@ impl Remote {
             .borrow_mut()
             .extend_from_slice(&(len as u64).to_be_bytes());
         *self.flight.borrow_mut() = Some((alloc::vec![false; calls.len()], 0));
-        let (n, b) = self.sent.get();
-        self.sent.set((n + 1, b + len as u64));
+        self.batches.set(self.batches.get() + 1);
+        self.sent.set(self.sent.get() + len as u64);
         true
     }
 

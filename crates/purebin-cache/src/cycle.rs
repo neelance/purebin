@@ -109,9 +109,8 @@ pub(super) struct Stats {
     cycles: u64,
     /// Time with a cycle under way.
     cycling_ns: u64,
-    /// Per stage (check, write, read, follow): rounds, their calls, the
-    /// time from sending to the last answer.
-    rounds: [(u64, u64, u64); 4],
+    /// Per stage (check, write, read, follow, by `Stage`).
+    rounds: [Rounds; 4],
     /// Time spent preparing rounds (encoding, the batch file) and taking
     /// answers (decoding, hashing blobs).
     preparing_ns: u64,
@@ -121,21 +120,56 @@ pub(super) struct Stats {
     lookups: u64,
     waited_ns: u64,
     longest_ns: u64,
-    /// Action results (records and lists): read (found, not found,
-    /// bytes), written (count, bytes).
-    results_read: (u64, u64, u64),
-    results_written: (u64, u64),
-    /// Contents (blobs): read (found, not found, bytes); checked for
-    /// writes (count, lacked by the server); written (count, bytes).
-    blobs_read: (u64, u64, u64),
-    /// Of those, files' bytes read when a program opened one (found, not
-    /// found, bytes): none when every run hits and no program reads an
-    /// output larger than what's read with its manifest.
-    files_read: (u64, u64, u64),
-    blobs_checked: (u64, u64),
-    blobs_written: (u64, u64),
+    /// Action results (records and lists).
+    results_read: Reads,
+    results_written: Writes,
+    /// Contents (blobs).
+    blobs_read: Reads,
+    /// Of those, files' bytes read when a program opened one: none when
+    /// every run hits and no program reads an output larger than what's
+    /// read with its manifest.
+    files_read: Reads,
+    /// Blobs checked before writing, and how many of them the server
+    /// lacked.
+    blobs_checked: u64,
+    blobs_lacked: u64,
+    blobs_written: Writes,
     /// Reads that failed, counted as not found above too.
     reads_failed: u64,
+}
+
+/// A stage's rounds: how many, their calls, the time from sending to the
+/// last answer.
+#[derive(Default, Clone, Copy)]
+struct Rounds {
+    rounds: u64,
+    calls: u64,
+    ns: u64,
+}
+
+/// Entries read: found, not found, and the bytes of those found.
+#[derive(Default, Clone, Copy)]
+struct Reads {
+    found: u64,
+    absent: u64,
+    bytes: u64,
+}
+
+impl Reads {
+    /// One read: its bytes, or `None` if not found.
+    fn count(&mut self, found: Option<usize>) {
+        match found {
+            Some(n) => (self.found, self.bytes) = (self.found + 1, self.bytes + n as u64),
+            None => self.absent += 1,
+        }
+    }
+}
+
+/// Entries written, and their bytes.
+#[derive(Default, Clone, Copy)]
+struct Writes {
+    count: u64,
+    bytes: u64,
 }
 
 /// A klog line per round, with times. The proxy prints its side.
@@ -171,31 +205,30 @@ fn time(ns: u64) -> String {
 
 impl Stats {
     pub(super) fn report(&self, r: &Remote) {
-        let (batches, out) = r.sent.get();
         let line = |l: String| purebin_machine::klog!("{l}");
         let connected = match r.connected.get() {
             0 => "never connected".into(),
             at => format!("connected at {} ms", ms(at)),
         };
         line(format!(
-            "remote cache: {} sent, {} received in {batches} batches, {} under way (proxy {connected})",
-            size(out),
+            "remote cache: {} sent, {} received in {} batches, {} under way (proxy {connected})",
+            size(r.sent.get()),
             size(r.received.get()),
+            r.batches.get(),
             time(self.cycling_ns),
         ));
-        let (found, absent, bytes) = self.results_read;
-        let (written, written_bytes) = self.results_written;
+        let Reads { found, absent, bytes } = self.results_read;
+        let Writes { count: written, bytes: written_bytes } = self.results_written;
         line(format!(
             "  action results: {} read, {found} found ({}), {absent} not found; {written} written ({})",
             found + absent,
             size(bytes),
             size(written_bytes),
         ));
-        let (found, absent, bytes) = self.blobs_read;
-        let (f_found, f_absent, f_bytes) = self.files_read;
-        let (found, absent, bytes) = (found - f_found, absent - f_absent, bytes - f_bytes);
-        let (checked, lacked) = self.blobs_checked;
-        let (written, written_bytes) = self.blobs_written;
+        let (b, f) = (self.blobs_read, self.files_read);
+        let (found, absent, bytes) = (b.found - f.found, b.absent - f.absent, b.bytes - f.bytes);
+        let (checked, lacked) = (self.blobs_checked, self.blobs_lacked);
+        let Writes { count: written, bytes: written_bytes } = self.blobs_written;
         line(format!(
             "  contents: {} read, {found} found ({}), {absent} not found; {checked} to write, {lacked} not there yet, {written} written ({})",
             found + absent,
@@ -203,9 +236,11 @@ impl Stats {
             size(written_bytes),
         ));
         line(format!(
-            "  file contents on demand: {} read, {f_found} found ({}), {f_absent} not found",
-            f_found + f_absent,
-            size(f_bytes),
+            "  file contents on demand: {} read, {} found ({}), {} not found",
+            f.found + f.absent,
+            f.found,
+            size(f.bytes),
+            f.absent,
         ));
         let waited = self.waited_ns.checked_div(self.lookups).unwrap_or(0);
         let failed = match self.reads_failed {
@@ -220,9 +255,9 @@ impl Stats {
         ));
         let names = ["check", "write", "read", "follow"];
         let mut rounds = String::new();
-        for (name, (n, calls, ns)) in names.iter().zip(self.rounds) {
-            if n > 0 {
-                rounds += &format!("{name} {n} ({calls} calls, {}), ", time(ns));
+        for (name, r) in names.iter().zip(self.rounds) {
+            if r.rounds > 0 {
+                rounds += &format!("{name} {} ({} calls, {}), ", r.rounds, r.calls, time(r.ns));
             }
         }
         line(format!(
@@ -264,7 +299,9 @@ impl Cache {
             let t = now();
             let mut st = self.stats.borrow_mut();
             let r = &mut st.rounds[stage as usize];
-            *r = (r.0 + 1, r.1 + calls as u64, r.2 + (t - sent));
+            r.rounds += 1;
+            r.calls += calls as u64;
+            r.ns += t - sent;
             if TIMELINE {
                 purebin_machine::klog!(
                     "cache: {stage:?} round at {} ms: {calls} calls answered in {} ms",
@@ -420,7 +457,7 @@ impl Cache {
                 }
             }
         }
-        self.stats.borrow_mut().blobs_checked.0 += digests.len() as u64;
+        self.stats.borrow_mut().blobs_checked += digests.len() as u64;
         for chunk in digests.chunks(FIND) {
             calls.push(call(
                 remote::FIND_MISSING,
@@ -515,8 +552,8 @@ impl Cache {
             };
         {
             let mut st = self.stats.borrow_mut();
-            st.blobs_written.0 += blobs.len() as u64;
-            st.blobs_written.1 += blobs.iter().map(|(_, d)| d.len() as u64).sum::<u64>();
+            st.blobs_written.count += blobs.len() as u64;
+            st.blobs_written.bytes += blobs.iter().map(|(_, d)| d.len() as u64).sum::<u64>();
         }
         for (hash, data) in blobs {
             if data.len() > CHUNK {
@@ -563,8 +600,8 @@ impl Cache {
         // Records, and lists with their new lines.
         let mut put = |path: &[u8], data: Vec<u8>, calls: &mut Vec<Call>| {
             let mut st = self.stats.borrow_mut();
-            st.results_written.0 += 1;
-            st.results_written.1 += data.len() as u64;
+            st.results_written.count += 1;
+            st.results_written.bytes += data.len() as u64;
             drop(st);
             debug_assert!(data.len() <= RESULT_MAX, "cache: an action result over RESULT_MAX");
             let key = path.strip_prefix(b"ac/").unwrap_or(path);
@@ -617,24 +654,16 @@ impl Cache {
 
     /// An action result read: its bytes, or `None` if not found.
     fn count_result(&self, found: Option<usize>) {
-        let r = &mut self.stats.borrow_mut().results_read;
-        match found {
-            Some(n) => (r.0, r.2) = (r.0 + 1, r.2 + n as u64),
-            None => r.1 += 1,
-        }
+        self.stats.borrow_mut().results_read.count(found);
     }
 
     /// A blob read: its bytes, or `None` if not found. `on_demand` if a
     /// program opened its file ([`Lookup::on_demand`]).
     fn count_blob(&self, found: Option<usize>, on_demand: bool) {
         let mut stats = self.stats.borrow_mut();
-        let count = |r: &mut (u64, u64, u64)| match found {
-            Some(n) => (r.0, r.2) = (r.0 + 1, r.2 + n as u64),
-            None => r.1 += 1,
-        };
-        count(&mut stats.blobs_read);
+        stats.blobs_read.count(found);
         if on_demand {
-            count(&mut stats.files_read);
+            stats.files_read.count(found);
         }
     }
 
@@ -646,7 +675,7 @@ impl Cache {
         match then {
             Then::Missing => match reply.decode::<msg::FindMissingBlobsResponse>() {
                 Some(r) => {
-                    self.stats.borrow_mut().blobs_checked.1 += r.missing_blob_digests.len() as u64;
+                    self.stats.borrow_mut().blobs_lacked += r.missing_blob_digests.len() as u64;
                     if let Some(m) = c.missing.as_mut() {
                         m.extend(
                             r.missing_blob_digests
