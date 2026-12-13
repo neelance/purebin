@@ -33,6 +33,11 @@ pub struct RunKey {
     /// The tool's label, standing for what the kernel gives its processes
     /// (else the kernel image does).
     pub identity: Option<&'static str>,
+    /// How many of its mounts, the first ones, a label covers
+    /// ([`Tool::mounts_identity`](crate::Tool::mounts_identity)): their
+    /// reads aren't in its records (its read sets are the other points'),
+    /// and its key holds no architecture. 0 without an `identity`.
+    pub covered: usize,
 }
 
 /// One input's read set ([`Reads::export`](purebin_posix::fs::Reads::export)'s

@@ -20,6 +20,11 @@
 //!    tests, so whether a run executed or hit depends on earlier ones. The
 //!    output is each run's result, which a record of another's would get
 //!    wrong.
+//! 4. A label for a tool's mounts (`Tool::mounts_identity`): `e` and `f`
+//!    have the same label for their `/bin` but other binaries (`conf2`,
+//!    then `conf`), so `f`, decided after `e`, gets `e`'s record: the
+//!    label, not the binary, is in the key. Their records are shared
+//!    across architectures.
 
 #![no_std]
 #![no_main]
@@ -48,6 +53,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let hits = hits(k);
     let (argv, argv_report) = argv(k);
     let (labelled, labelled_report) = labelled(k);
+    let k_mounts = mounts_tools(k);
     // Each part's report once it's done, before the next starts.
     async move {
         hits.await;
@@ -57,6 +63,13 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
         println!("== a labelled tool's key");
         let status = wait(labelled).await;
         labelled_report();
+        println!("== a label for a tool's mounts");
+        let (e, f) = mounts_labelled(k_mounts);
+        wait(e).await;
+        let status = status.max(wait(f).await);
+        for (name, run, what) in [("e", e, "conf2"), ("f", f, "conf, the same label")] {
+            println!("{name} ({what}): status {:?}, out: {}", run.status(), conf_out(run));
+        }
         status
     }
 }
@@ -155,15 +168,40 @@ fn labelled(k: &mut Kernel) -> (&'static dyn ExitCode, impl Fn() + use<>) {
             ("c", c, "another /etc/conf.txt"),
             ("d", d, "another binary"),
         ] {
-            let out = run
-                .output()
-                .tree()
-                .read("/conf.txt")
-                .map(|b| String::from_utf8_lossy(&b[..]).trim_end().into())
-                .unwrap_or(String::from("-"));
-            println!("{name} ({what}): status {:?}, out: {out}", run.status());
+            println!("{name} ({what}): status {:?}, out: {}", run.status(), conf_out(run));
         }
     })
+}
+
+/// What `run` of "conf" wrote, else `-`.
+fn conf_out(run: &'static Run) -> String {
+    run.output()
+        .tree()
+        .read("/conf.txt")
+        .map(|b| String::from_utf8_lossy(&b[..]).trim_end().into())
+        .unwrap_or(String::from("-"))
+}
+
+/// Part 4's two tools: "conf" with `conf2`, then with `conf`, each with
+/// the binary under the mounts label "conf binary 1".
+fn mounts_tools(k: &mut Kernel) -> [&'static Tool; 2] {
+    [
+        mounts_tool(k, purebin_machine::include_aligned!("../bin/conf2")),
+        mounts_tool(k, purebin_machine::include_aligned!("../bin/conf")),
+    ]
+}
+
+fn mounts_tool(k: &mut Kernel, elf: &'static [u8]) -> &'static Tool {
+    Tool::new(k, "/bin/conf", c_syscalls)
+        .mount_read_only("/bin", Tree::empty().file("/conf", elf))
+        .mounts_identity("conf binary 1")
+        .mount("/", Tree::empty().file("/etc/conf.txt", b"one\n"))
+        .identity("conf 3")
+}
+
+/// Part 4's runs, `e` and `f`: `f` is decided once `e` has its result.
+fn mounts_labelled([e, f]: [&'static Tool; 2]) -> (&'static Run, &'static Run) {
+    (e.run(&[]), f.run(&[]))
 }
 
 /// A run of the tool "conf", labelled "conf 3": `elf` copies

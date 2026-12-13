@@ -531,7 +531,12 @@ impl Cache {
         // architecture: they're keyed by its label and the architecture
         // (its programs' binaries) instead of the kernel image and the
         // tool's shape, and kept across tests.
+        // A label for its first mounts promises the same output on every
+        // architecture: its records are shared by all of them. How many it
+        // covers tells which read sets the records hold.
+        let covered = (run.covered as u64).to_le_bytes();
         let mut parts: Vec<&[u8]> = match run.identity {
+            Some(label) if run.covered > 0 => alloc::vec![b"labels", label.as_bytes(), &covered],
             Some(label) => {
                 let platform = purebin_machine::arch::PLATFORM;
                 alloc::vec![b"label", platform.as_bytes(), label.as_bytes()]

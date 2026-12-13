@@ -38,6 +38,15 @@ of one label stand for four kernels: `a` executes, `b` (the
 same) waits for it and hits, `c` (another `/etc/conf.txt` in its root)
 and `d` (another binary, `user/conf2.rs`, which writes "v2 " first) miss.
 
+A label for a tool's mounts (`Tool::mounts_identity`) stands for what
+they hold: `e` and `f` mount other binaries at `/bin` (`conf2`, `conf`)
+under one label, "conf binary 1", so `f`, decided once `e` has its
+result, gets `e`'s record and says `v2 one` too. That's the promise the
+label makes, broken here on purpose to show the key holds the label, not
+the binary. Their key holds no architecture: a kernel of the other
+architecture hits their records (measured: `cargo xtask run
+--arch=x86_64 cache-hits` after an aarch64 run hit both).
+
 Labelled records are kept across tests (the action cache), so
 which run executed depends on earlier runs: the output is each run's
 result, which a record of another run would get wrong. The programs

@@ -125,6 +125,9 @@ pub struct Tool {
     /// Every `setup` stage before it, the empty tool's included, has a
     /// label after it ([`identity`](Self::identity)).
     covered: bool,
+    /// How many of its mounts, the first ones, a label covers
+    /// ([`mounts_identity`](Self::mounts_identity)).
+    mounts_covered: usize,
     /// What reports and the dashboard call its runs.
     naming: Naming,
     /// The dashboard lists its runs after the others ([`Self::shown_last`]).
@@ -401,6 +404,7 @@ impl Tool {
             inputs: shape.empty_root.map(In).into_iter().collect(),
             labels: Vec::new(),
             covered: false,
+            mounts_covered: 0,
             naming: Naming::Binary,
             last: false,
             retry: (super::RETRY_FIRST_MS, super::RETRY_MAX_MS),
@@ -451,6 +455,7 @@ impl Tool {
             inputs,
             labels: self.labels.clone(),
             covered: self.covered,
+            mounts_covered: self.mounts_covered,
             naming: self.naming,
             last: self.last,
             retry: self.retry,
@@ -582,8 +587,9 @@ impl Tool {
     /// stages before it: their syscall lines and how the library's
     /// handlers behave for them. (The architecture is in the key too: a
     /// kernel of another one has other binaries and other syscall
-    /// numbers.) Change it when those change in a way that matters. Mounts
-    /// are in the read sets. The key holds every label on the chain; a
+    /// numbers; unless a [`mounts_identity`](Self::mounts_identity)
+    /// promises the same output on all.) Change it when those change in a
+    /// way that matters. Mounts are in the read sets. The key holds every label on the chain; a
     /// [`setup`](Self::setup) after the last one leaves its lines
     /// uncovered, and its runs are keyed by the kernel image.
     #[must_use]
@@ -592,6 +598,36 @@ impl Tool {
             let mut t = me.with_shape(me.shape, None);
             t.labels.push(label);
             t.covered = true;
+            t
+        })
+    }
+
+    /// Keys its runs' records by `label` instead of by what they read of
+    /// the mounts before it, and by no architecture: `label` stands for
+    /// those mounts, the tool's implementation (its binary, its libraries,
+    /// a bundler's package), and their records are shared by the kernels
+    /// of every architecture. Only under an [`identity`](Self::identity)
+    /// that covers the syscall lines (else the kernel image keys them, and
+    /// every read is in the key).
+    ///
+    /// It promises that the tool's output depends on nothing of those
+    /// mounts but what `label` names, and is the same on every
+    /// architecture: true of a bundler, not of a native compiler or of
+    /// anything that prints `uname -m`. Mount what a run works on (the
+    /// project's files, its config, a lockfile) after it: an edit of a
+    /// file mounted before it never reaches the key, and a run answered
+    /// from the cache keeps the result its label was recorded with. Change
+    /// `label` when those mounts change in a way that matters. Deciding a
+    /// run needs nothing of them: an answer from the cache fetches,
+    /// starts and sets up nothing of the tool. Within a boot, a run whose
+    /// covered mounts change keeps its result too; one that executes uses
+    /// them as they are.
+    #[must_use]
+    pub fn mounts_identity(&'static self, label: &'static str) -> &'static Tool {
+        self.child(alloc::format!("mounts identity {label}"), 0, |me| {
+            let mut t = me.with_shape(me.shape, None);
+            t.labels.push(String::leak(alloc::format!("mounts {label}")));
+            t.mounts_covered = me.shape.mounted().len();
             t
         })
     }
@@ -787,8 +823,8 @@ impl Tool {
             }
             if !self.covered {
                 purebin_machine::klog!(
-                    "tool {}: a setup after its last identity ({}): \
-                     its runs are keyed by the kernel image",
+                    "tool {}: a setup no identity covers (its last label: {}): \
+                     its runs are keyed by the kernel image and every read",
                     self.shown_name(),
                     self.labels.last().expect("a label")
                 );
@@ -823,6 +859,11 @@ impl Tool {
             env: self.shape.env,
             points: &self.shape.points,
             identity: self.key_identity(),
+            covered: if self.key_identity().is_some() {
+                self.mounts_covered
+            } else {
+                0
+            },
         };
         let n = self.inputs.len();
         let run: &'static Run = Box::leak(Box::new(Run {
@@ -1518,7 +1559,8 @@ impl Worker {
         } else {
             Tree::empty()
         };
-        if let Err(e) = engine().store(&run.key, ended, &output, &self.reads, &terminal) {
+        let stored = &self.reads[run.key.covered..];
+        if let Err(e) = engine().store(&run.key, ended, &output, stored, &terminal) {
             purebin_machine::klog!("{}: storing `{label}` failed: errno {}", run.name(), e.0);
         }
         process.release_when_idle();
@@ -1533,7 +1575,7 @@ impl Worker {
             run.again(self); // no result: it decides again once its input is made again
             return;
         }
-        run.read(self.reads.iter().map(|r| r.export()).collect());
+        run.read(self.reads.iter().map(|r| Some(r.export())).collect());
         run.ran(self, (status, output));
     }
 

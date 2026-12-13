@@ -65,7 +65,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, OnceCell, RefCell};
 use core::task::Poll;
-use core::{fmt, mem, ptr, str};
+use core::{fmt, iter, mem, ptr, str};
 
 use futures_util::FutureExt;
 
@@ -313,9 +313,16 @@ impl Run {
         self.failed_in.forget();
     }
 
-    /// What its result read: one exported set per input.
-    fn read(&self, sets: Vec<Vec<u8>>) {
-        *self.read.borrow_mut() = sets.into_iter().map(Some).collect();
+    /// What its result read: one exported set per input, `None` for a
+    /// mount a label covers (a cache hit has no set for it).
+    fn read(&self, sets: Vec<Option<Vec<u8>>>) {
+        *self.read.borrow_mut() = sets;
+    }
+
+    /// True for an input a label covers ([`Tool::mounts_identity`]): what
+    /// its result read of it doesn't decide whether the result holds.
+    fn covers(&self, input: usize) -> bool {
+        input < self.key.covered
     }
 
     /// True if what its result read of every input still holds: the result
@@ -324,9 +331,11 @@ impl Run {
         self.inputs
             .iter()
             .zip(self.read.borrow().iter())
-            .all(|(input, seen)| match (input, seen) {
-                (_, Some(set)) => input.holds(set),
-                (_, None) => false,
+            .enumerate()
+            .all(|(n, (input, seen))| match seen {
+                _ if self.covers(n) => true,
+                Some(set) => input.holds(set),
+                None => false,
             })
     }
 
@@ -538,7 +547,9 @@ impl Run {
     /// An input that can't be had otherwise is used as it is: it looks
     /// empty.
     fn contents_here(&self, execute: bool) -> Poll<Result<(), Lost>> {
-        for i in self.inputs.iter().filter(|i| !i.named()) {
+        // Deciding needs nothing of a mount a label covers.
+        let needed = |(n, i): &(usize, &In)| !i.named() && (execute || !self.covers(*n));
+        for (_, i) in self.inputs.iter().enumerate().filter(needed) {
             let tree = i.var().tree();
             let got = if execute || !i.var().as_one() {
                 tree.here()
@@ -585,14 +596,16 @@ impl Run {
         }
         let label = self.label();
         let inputs = &self.inputs;
+        let decided_by = &inputs[self.key.covered..];
         // A stored record holds if every mount shows now what the record
         // read of it: the tool's own trees count too, because a labelled
-        // tool's records outlive the kernel that made them.
+        // tool's records outlive the kernel that made them. Not the mounts
+        // a label covers: the record has no sets for them.
         let observe = |shapes: &[Set]| -> Option<Vec<Set>> {
-            if shapes.len() != inputs.len() {
+            if shapes.len() != decided_by.len() {
                 return None;
             }
-            inputs
+            decided_by
                 .iter()
                 .map(|i| i.var())
                 .zip(shapes)
@@ -631,7 +644,8 @@ impl Run {
                 if self.again.replace(false) {
                     purebin_machine::klog!("{}: `{label}` answered from the cache", self.name());
                 }
-                self.read(reads);
+                let covered = iter::repeat_n(None, self.key.covered);
+                self.read(covered.chain(reads.into_iter().map(Some)).collect());
                 self.hits.set(self.hits.get() + 1);
                 let mut last = Execution::new(ExecutionState::Exited(status), None);
                 last.terminal = terminal;
@@ -687,15 +701,15 @@ impl Node for Run {
             .get(|| self.inputs.iter().any(|In(v)| v.failed()))
     }
 
-    /// Named inputs are listed only once it must execute (`Fetching`,
-    /// `Running`): deciding needs only their identity, so nothing fetches
-    /// them for a run the engine answers.
+    /// Named inputs, and those a label covers, are listed only once it
+    /// must execute (`Fetching`, `Running`): deciding needs only their
+    /// identity, or nothing of them, so nothing makes or fetches them for
+    /// a run the engine answers.
     fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
         let contents = matches!(*self.state.borrow(), State::Fetching | State::Running(_));
-        for i in &self.inputs {
-            match *i {
-                In(v) if contents || !i.named() => each(v),
-                _ => {}
+        for (n, i) in self.inputs.iter().enumerate() {
+            if contents || !(i.named() || self.covers(n)) {
+                each(i.var());
             }
         }
         if matches!(*self.state.borrow(), State::Fetching) {

@@ -15,3 +15,6 @@ a (the first): status Some(0), out: one
 b (the same): status Some(0), out: one
 c (another /etc/conf.txt): status Some(0), out: two
 d (another binary): status Some(0), out: v2 one
+== a label for a tool's mounts
+e (conf2): status Some(0), out: v2 one
+f (conf, the same label): status Some(0), out: v2 one
