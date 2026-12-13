@@ -99,7 +99,7 @@ const YIELD_NS: u64 = 500_000;
 
 struct Slot(Cell<Option<&'static Graph>>);
 
-// SAFETY: the kernel lock: the kernel never runs concurrently with itself.
+// SAFETY: used only with the kernel lock held, which no other core has then.
 unsafe impl Sync for Slot {}
 
 static GRAPH: Slot = Slot(Cell::new(None));

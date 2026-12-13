@@ -264,7 +264,7 @@ pub(crate) fn all_subsystems() -> impl Iterator<Item = &'static dyn Subsystem> {
 /// ([`Process::release`]).
 pub fn register_subsystem(s: &'static dyn Subsystem) {
     let k = get();
-    // SAFETY: the kernel lock: the kernel never runs concurrently with itself.
+    // SAFETY: used only with the kernel lock held, which no other core has then.
     match unsafe { SETTING_UP } {
         Some(p) if k.subsystems.frozen.load(Relaxed) => {
             p.state().image().own.grow(s);

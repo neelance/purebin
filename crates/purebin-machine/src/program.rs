@@ -268,7 +268,7 @@ impl Program {
                 (p, index)
             }
             None => {
-                // SAFETY: the kernel lock: the kernel never runs concurrently with itself.
+                // SAFETY: used only with the kernel lock held, which no other core has then.
                 let p = unsafe { Process::alloc(self) };
                 (p, k.processes.grow(p))
             }

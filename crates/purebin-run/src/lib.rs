@@ -1014,7 +1014,7 @@ const OBSERVED_KEPT: usize = 4096;
 
 struct Observed(RefCell<BTreeMap<([u8; 32], [u8; 32]), Option<Set>>>);
 
-// SAFETY: the kernel lock: the kernel never runs concurrently with itself.
+// SAFETY: used only with the kernel lock held, which no other core has then.
 unsafe impl Sync for Observed {}
 
 static OBSERVED: Observed = Observed(RefCell::new(BTreeMap::new()));

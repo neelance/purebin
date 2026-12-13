@@ -645,7 +645,6 @@ static SPACES: [Space; MAX_SPACES] = [const {
         }),
     }
 }; MAX_SPACES];
-/// Each core's current address space.
 /// How many spaces are doomed.
 static DOOMED: AtomicUsize = AtomicUsize::new(0);
 

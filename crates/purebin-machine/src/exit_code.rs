@@ -119,7 +119,7 @@ pub(crate) fn known() -> Option<u32> {
 
 struct Slot(Cell<Option<&'static dyn Goal>>);
 
-// SAFETY: the kernel lock: the kernel never runs concurrently with itself.
+// SAFETY: used only with the kernel lock held, which no other core has then.
 unsafe impl Sync for Slot {}
 
 /// What setup returned.

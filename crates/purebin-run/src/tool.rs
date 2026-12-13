@@ -29,7 +29,7 @@ static TOOLS_MADE: AtomicUsize = AtomicUsize::new(0);
 /// process executes a run.
 struct Executing(RefCell<Vec<Option<&'static Worker>>>);
 
-// SAFETY: the kernel lock: the kernel never runs concurrently with itself.
+// SAFETY: used only with the kernel lock held, which no other core has then.
 unsafe impl Sync for Executing {}
 
 static EXECUTING: Executing = Executing(RefCell::new(Vec::new()));
@@ -41,7 +41,7 @@ fn executing(p: &Process) -> Option<&'static Worker> {
 /// True while a map's mapping runs ([`mapping`]).
 struct Mapping(Cell<bool>);
 
-// SAFETY: the kernel lock: the kernel never runs concurrently with itself.
+// SAFETY: used only with the kernel lock held, which no other core has then.
 unsafe impl Sync for Mapping {}
 
 static MAPPING: Mapping = Mapping(Cell::new(false));

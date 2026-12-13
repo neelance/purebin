@@ -14,7 +14,7 @@ use purebin_machine::goals;
 
 struct Retired(RefCell<Vec<Box<dyn Any>>>);
 
-// SAFETY: the kernel lock: the kernel never runs concurrently with itself.
+// SAFETY: used only with the kernel lock held, which no other core has then.
 unsafe impl Sync for Retired {}
 
 static RETIRED: Retired = Retired(RefCell::new(Vec::new()));

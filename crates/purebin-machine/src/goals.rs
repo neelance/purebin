@@ -81,7 +81,7 @@ static mut IDLE_HOOKS: Vec<fn()> = Vec::new();
 /// frees can't be in use, e.g. views of trees replaced meanwhile that a
 /// handler may still have been reading. A hook added twice runs once.
 pub fn at_idle(hook: fn()) {
-    // SAFETY: the kernel lock: the kernel never runs concurrently with itself.
+    // SAFETY: used only with the kernel lock held, which no other core has then.
     let hooks = unsafe { &mut *addr_of_mut!(IDLE_HOOKS) };
     if !hooks.iter().any(|h| ptr::fn_addr_eq(*h, hook)) {
         hooks.push(hook);

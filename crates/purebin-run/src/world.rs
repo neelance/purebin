@@ -34,7 +34,7 @@ pub struct World {
 /// fixed for the whole boot and logged when first used.
 pub fn world() -> &'static World {
     static mut WORLD: OnceCell<&'static World> = OnceCell::new();
-    // SAFETY: the kernel lock: the kernel never runs concurrently with itself.
+    // SAFETY: used only with the kernel lock held, which no other core has then.
     let cell = unsafe { &*core::ptr::addr_of!(WORLD) };
     cell.get_or_init(|| {
         let value = match purebin_machine::kernel_arg!("world", tracked) {

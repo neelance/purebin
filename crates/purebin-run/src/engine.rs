@@ -144,7 +144,7 @@ static mut ENGINE: &'static dyn Engine = &Plain;
 
 /// Runs are decided by `engine` from now on (at setup: for every run).
 pub fn use_engine(engine: &'static dyn Engine) {
-    // SAFETY: the kernel lock: the kernel never runs concurrently with itself.
+    // SAFETY: used only with the kernel lock held, which no other core has then.
     unsafe { ENGINE = engine };
 }
 
