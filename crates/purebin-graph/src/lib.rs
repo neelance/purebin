@@ -70,8 +70,8 @@ pub trait Node: Any {
     /// failure, computed as readiness is, never stored. Where one starts
     /// (a run's output after the run failed, a fetch that can't be had),
     /// the node says so; else it's behind one: not ready while an input
-    /// failed (the default). A node behind a failure is settled: it never
-    /// advances (its inputs aren't ready), what takes failures as results
+    /// failed (the default). A failed node is settled: it never advances
+    /// (the step skips it, even with its inputs ready), what takes failures as results
     /// stops listing it (a map's runs), and its exit code is
     /// [`BEHIND_FAILURE`] ([`status_of`]). Never true while it's ready:
     /// it's asked of ready nodes too (a map of each layer it lists), and
@@ -806,7 +806,10 @@ impl Evaluator {
             r.at = (r.at + 1) % len;
             r.left -= 1;
             let mut went_on = false;
-            if !node.ready() && inputs_ready(node) {
+            // A failed node is settled: advancing it can't help, and one
+            // that moved each time would keep the step from ever moving
+            // nothing, which a wait answers after.
+            if !node.ready() && inputs_ready(node) && !node.failed() {
                 let step = Pass::advance(node);
                 match step {
                     Step::Moved => return Some(Step::Moved),

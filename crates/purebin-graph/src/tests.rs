@@ -18,6 +18,8 @@ struct T {
     /// A `MovedOn` makes it ready too (as a run answered from the cache),
     /// else it stays not ready (as a run that started executing).
     settles: Cell<bool>,
+    /// It failed where a failure starts, while it isn't ready.
+    fails: Cell<bool>,
     log: &'static RefCell<Vec<&'static str>>,
 }
 
@@ -37,6 +39,7 @@ fn node(
         ready: Cell::new(false),
         answer: Cell::new(Step::Moved),
         settles: Cell::new(false),
+        fails: Cell::new(false),
         log,
     }))
 }
@@ -58,13 +61,12 @@ impl Node for T {
         }
         answer
     }
-    /// Fails when its advance waits for good (a test's `Waits`).
+    /// Fails when told (`fails`), or behind a failed input.
     fn failed(&self) -> bool {
-        (self.answer.get() == Step::Waits && !self.ready.get())
-            || (!self.ready() && inputs_failed(self))
+        !self.ready() && (self.fails.get() || inputs_failed(self))
     }
     fn why_failed(&self, report: &mut dyn FnMut(fmt::Arguments<'_>)) {
-        if self.answer.get() == Step::Waits && !self.ready.get() {
+        if self.fails.get() && !self.ready.get() {
             report(format_args!("{} failed", self.name));
         }
     }
@@ -314,7 +316,7 @@ fn first_failure_is_the_first_in_order() {
 fn failures_names_what_failed() {
     let l = log();
     let a = node("a", l, &[]);
-    a.answer.set(Step::Waits);
+    a.fails.set(true);
     let b = node("b", l, &[]);
     let mut list = List::new();
     walk(&[a, b], &mut list);
@@ -346,11 +348,11 @@ impl ExitCode for After {
 fn a_failure_passes_down_and_is_named_once() {
     let l = log();
     let a = node("a", l, &[]);
-    a.answer.set(Step::Waits);
+    a.fails.set(true);
     let b = node("b", l, &[a]);
     let c = node("c", l, &[b]);
     evaluate(&[c]);
-    assert_eq!(*l.borrow(), ["a"]); // b and c never advance
+    assert!(l.borrow().is_empty()); // settled: none advances
     assert!(a.failed() && b.failed() && c.failed());
     let mut list = List::new();
     walk(&[c], &mut list);
@@ -364,11 +366,30 @@ fn a_failure_passes_down_and_is_named_once() {
     assert!(c.ready());
 }
 
+/// A node failed while its inputs are ready (a run whose startup was
+/// aborted) isn't advanced: one that moved each time would keep every
+/// step moving, and a wait, answered after a step that moved nothing,
+/// would never answer.
+#[test]
+fn a_failed_node_is_not_advanced() {
+    let l = log();
+    let a = node("a", l, &[]);
+    a.answer.set(Step::MovedOn);
+    a.fails.set(true);
+    let e = evaluator(&[a]);
+    assert_eq!(e.step(), Step::Waits);
+    assert!(l.borrow().is_empty());
+    // Once it no longer fails, it advances.
+    a.fails.set(false);
+    assert_eq!(e.step(), Step::Moved);
+    assert_eq!(*l.borrow(), ["a"]);
+}
+
 #[test]
 fn an_exit_code_behind_a_failure_is_known() {
     let l = log();
     let a = node("a", l, &[]);
-    a.answer.set(Step::Waits);
+    a.fails.set(true);
     let behind: &'static After = Box::leak(Box::new(After(a)));
     let ok = code();
     ok.0.set(Some(0));
@@ -400,6 +421,7 @@ fn evaluator_remembers_waiting_outside() {
     a.answer.set(Step::Waits);
     assert_eq!(e.step(), Step::Waits);
     assert!(!e.waits_outside());
+    a.fails.set(true);
     let mut said: Vec<String> = Vec::new();
     e.failures(&mut |why| said.push(why.to_string()));
     assert_eq!(said, ["a failed"]);
