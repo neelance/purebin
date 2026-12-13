@@ -383,7 +383,7 @@ pub struct Lookup {
     queued: Cell<bool>,
     /// When it was queued (`uptime_ns`), for the summary's waits.
     since: Cell<u64>,
-    /// Woken when it's done, for a future that waits for it ([`Part`]).
+    /// Woken when it's done, for the futures of a [`Blob`]'s files.
     pub(crate) wakers: RefCell<Vec<Waker>>,
     /// True if it reads a file's bytes for a program that opened it
     /// ([`Blob`]): the summary counts those apart.
