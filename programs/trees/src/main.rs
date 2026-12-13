@@ -20,8 +20,8 @@ use purebin_machine::syscall::{Ctx, Errno, SysResult};
 use purebin_machine::{Bytes, Kernel, Process, hash, println};
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{
-    Access, Fetch, FileSystem, Files, Item, Listed, Listing, Load, Source, Tree, TreeBuilder,
-    TreeFs, Var,
+    Access, Fetch, FileSystem, Files, Item, Listed, Listing, Load, NotHere, Source, Tree,
+    TreeBuilder, TreeFs, Var,
 };
 use purebin_posix::{fd, mem, process};
 
@@ -285,11 +285,11 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
 struct Late(Cell<bool>, Tree);
 
 impl Load for Late {
-    fn load(&self) -> Result<Tree, Option<u64>> {
+    fn load(&self) -> Result<Tree, NotHere> {
         if self.0.get() {
             Ok(self.1.clone())
         } else {
-            Err(Some(1))
+            Err(NotHere::Coming)
         }
     }
 }

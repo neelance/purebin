@@ -20,18 +20,18 @@
 //!
 //! The port is driven by polling, like the other devices: several receive
 //! buffers stay with the device, so an answer comes in while the kernel
-//! does other work, and [`Link::poll`] picks it up and wakes the threads
+//! does other work, and [`Link::poll`] picks it up and wakes the futures
 //! waiting for it. Sending waits for the device to take the frame, which
 //! QEMU does at once.
 
 use alloc::boxed::Box;
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 use core::task::Waker;
 
 use purebin_machine::virtio::Hal;
-use purebin_machine::{clock, thread, virtio};
+use purebin_machine::{clock, virtio};
 use virtio_drivers::queue::VirtQueue;
 use virtio_drivers::transport::mmio::MmioTransport;
 use virtio_drivers::transport::{DeviceType, Transport};
@@ -148,9 +148,8 @@ pub(crate) struct Link {
     /// Received bytes not yet a whole frame.
     stream: Vec<u8>,
     next: u32,
-    /// Requests out, each with the key their waiting threads are woken
-    /// with (0: one waited for here).
-    out: BTreeMap<u32, u64>,
+    /// Requests out.
+    out: BTreeSet<u32>,
     /// Wakers of requests' answers ([`wake_on`](Self::wake_on)).
     wakers: BTreeMap<u32, Waker>,
     /// Answers not yet taken: the body, or `None` for [`NONE`].
@@ -178,7 +177,7 @@ pub(crate) fn link() -> &'static RefCell<Link> {
         port,
         stream: Vec::new(),
         next: 1,
-        out: BTreeMap::new(),
+        out: BTreeSet::new(),
         wakers: BTreeMap::new(),
         answers: BTreeMap::new(),
         roots: BTreeMap::new(),
@@ -188,9 +187,8 @@ pub(crate) fn link() -> &'static RefCell<Link> {
 }
 
 impl Link {
-    /// Sends request `kind` with `body`; its answer wakes `key` (0: none).
-    /// Returns its id.
-    pub(crate) fn ask(&mut self, kind: u8, body: &[&[u8]], key: u64) -> u32 {
+    /// Sends request `kind` with `body`. Returns its id.
+    pub(crate) fn ask(&mut self, kind: u8, body: &[&[u8]]) -> u32 {
         let id = self.next;
         self.next = self.next.wrapping_add(1).max(1);
         let len: usize = body.iter().map(|b| b.len()).sum();
@@ -201,13 +199,13 @@ impl Link {
         for b in body {
             frame.extend_from_slice(b);
         }
-        self.out.insert(id, key);
+        self.out.insert(id);
         self.port.send(&frame);
         id
     }
 
     /// Takes in what the device received: answers are kept for their
-    /// requests (whose threads wake), roots replace the last ones. True if
+    /// requests (whose futures wake), roots replace the last ones. True if
     /// anything came.
     pub(crate) fn poll(&mut self) -> bool {
         let mut came = false;
@@ -239,14 +237,11 @@ impl Link {
                     }
                 }
                 LISTING | BYTES | NONE => {
-                    let Some(key) = self.out.remove(&id) else {
+                    if !self.out.remove(&id) {
                         continue;
-                    };
+                    }
                     self.answers
                         .insert(id, (kind != NONE).then(|| body.to_vec()));
-                    if key != 0 {
-                        thread::wake(key, usize::MAX);
-                    }
                     if let Some(w) = self.wakers.remove(&id) {
                         w.wake();
                     }
@@ -258,10 +253,9 @@ impl Link {
         came
     }
 
-    /// Request `id`'s answer wakes `waker` (the last one given), as well as
-    /// its key.
+    /// Request `id`'s answer wakes `waker` (the last one given).
     pub(crate) fn wake_on(&mut self, id: u32, waker: &Waker) {
-        if self.out.contains_key(&id) {
+        if self.out.contains(&id) {
             self.wakers.insert(id, waker.clone());
         }
     }

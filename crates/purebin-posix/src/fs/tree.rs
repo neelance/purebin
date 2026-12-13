@@ -78,19 +78,27 @@ pub struct Tree {
     later: Option<Rc<Later>>,
 }
 
+/// Why contents that come later aren't here ([`Load`], [`Tree::here`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotHere {
+    /// Asked for, and on their way: whoever needs them asks again once
+    /// what they come from moved (the graph, after the cache's step).
+    Coming,
+    /// They can't be had.
+    Lost,
+}
+
 /// Where a tree's contents come from when they come later
 /// ([`Tree::stored`]).
 pub trait Load {
-    /// The tree, once here; else asks for it. `Err(Some(key))` gives the
-    /// key [`thread::wake`](purebin_machine::thread::wake) is called with
-    /// when it comes; `Err(None)` means it can't be had.
-    fn load(&self) -> Result<Tree, Option<u64>>;
+    /// The tree, once here; else asks for it.
+    fn load(&self) -> Result<Tree, NotHere>;
 
     /// The hash of the tree at `path` (normalized) of the tree it loads,
     /// answering as [`load`](Self::load) does. By default it's computed
     /// from the tree loaded; a store may know it without the contents.
     /// Once it has answered, it answers at once when asked again.
-    fn hash_at(&self, path: &[u8]) -> Result<[u8; 32], Option<u64>> {
+    fn hash_at(&self, path: &[u8]) -> Result<[u8; 32], NotHere> {
         Ok(self.load()?.at_bytes(path).hash())
     }
 
@@ -98,7 +106,7 @@ pub trait Load {
     /// [`load`](Self::load) does: what a program reading only that part
     /// needs. By default it's cut from the tree loaded; a store may have
     /// the part on its own.
-    fn load_at(&self, path: &[u8]) -> Result<Tree, Option<u64>> {
+    fn load_at(&self, path: &[u8]) -> Result<Tree, NotHere> {
         Ok(self.load()?.at_bytes(path))
     }
 }
@@ -728,10 +736,8 @@ impl Tree {
     }
 
     /// `Ok` if its contents are here. If they come later and aren't here
-    /// yet, asks for them: `Err(Some(key))` is woken when they come,
-    /// `Err(None)` means they can't be had. Until then it looks like
-    /// nothing.
-    pub fn here(&self) -> Result<(), Option<u64>> {
+    /// yet, asks for them. Until then it looks like nothing.
+    pub fn here(&self) -> Result<(), NotHere> {
         let Some(l) = &self.later else { return Ok(()) };
         if l.got.get().is_some() {
             return Ok(());
@@ -761,7 +767,7 @@ impl Tree {
     /// it, answering as [`here`](Self::here) does. The tree at a path of a
     /// stored one is identified by its store's record ([`Load::hash_at`]),
     /// without its contents; an overlay once its layers are.
-    pub fn identified(&self) -> Result<(), Option<u64>> {
+    pub fn identified(&self) -> Result<(), NotHere> {
         if let Id::Overlay(o) = &self.id {
             for l in o.layers.iter() {
                 l.identified()?;

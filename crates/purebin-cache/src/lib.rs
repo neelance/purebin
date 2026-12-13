@@ -197,7 +197,7 @@ use purebin_posix::fs::Load;
 mod cycle;
 use purebin_machine::hash::{hex, sha256};
 use purebin_posix::fd::{S_IFDIR, S_IFLNK};
-use purebin_posix::fs::{Fetch, FileSystem, Reads, Tree, TreeBuilder};
+use purebin_posix::fs::{Fetch, FileSystem, NotHere, Reads, Tree, TreeBuilder};
 use purebin_run::execution::TERMINAL_KEPT;
 use purebin_run::{Answer, Engine, RunKey, Set};
 
@@ -382,11 +382,7 @@ pub struct Lookup {
     queued: Cell<bool>,
     /// When it was queued (`uptime_ns`), for the summary's waits.
     since: Cell<u64>,
-    /// The key woken ([`thread::wake`](purebin_machine::thread::wake))
-    /// when it's done, for a tree's load ([`TreeLoad`]).
-    wake: Cell<Option<u64>>,
-    /// Woken when it's done, as `wake` is, for a future that waits for it
-    /// ([`Part`]).
+    /// Woken when it's done, for a future that waits for it ([`Part`]).
     pub(crate) wakers: RefCell<Vec<Waker>>,
     /// True if it reads a file's bytes for a program that opened it
     /// ([`Blob`]): the summary counts those apart.
@@ -505,7 +501,6 @@ impl Cache {
             want_sizes: RefCell::default(),
             queued: Cell::new(false),
             since: Cell::new(0),
-            wake: Cell::new(None),
             wakers: RefCell::default(),
             on_demand: Cell::new(false),
         })
@@ -1471,45 +1466,41 @@ impl TreeLoad {
     }
 
     /// The hash its `(hash, path)` record holds, `None` if there's none
-    /// (or a damaged one); `Err` with the key woken while it's read.
-    fn at_record(&self, path: &[u8]) -> Result<Option<[u8; 32]>, u64> {
-        let key = self as *const TreeLoad as u64;
+    /// (or a damaged one); pending while it's read.
+    fn at_record(&self, path: &[u8]) -> Poll<Option<[u8; 32]>> {
         let l = self
             .at
             .borrow_mut()
             .get_or_insert_with(|| self.cache.lookup())
             .clone();
-        l.wake.set(Some(key));
         let record = at_key(&self.hash, path);
         match l.record(&record) {
-            None => Err(key),
+            None => Poll::Pending,
             Some(Some(r)) if let Some(hash) = unhex(r.trim_ascii()) => {
                 self.cache.kept_at.borrow_mut().insert(record);
-                Ok(Some(hash))
+                Poll::Ready(Some(hash))
             }
-            Some(_) => Ok(None),
+            Some(_) => Poll::Ready(None),
         }
     }
 }
 
 impl Load for TreeLoad {
-    fn load(&self) -> Result<Tree, Option<u64>> {
-        let key = self as *const TreeLoad as u64;
+    fn load(&self) -> Result<Tree, NotHere> {
         if self.got.get().is_none() {
             let l = self
                 .lookup
                 .borrow_mut()
                 .get_or_insert_with(|| self.cache.lookup())
                 .clone();
-            l.wake.set(Some(key));
             // Nothing new can come while it asks the host. Every run whose
             // input this is asks at every scheduler step, and computing the
             // answer goes through the whole manifest read so far.
             if l.asking() {
-                return Err(Some(key));
+                return Err(NotHere::Coming);
             }
             let Poll::Ready(got) = self.read(&l, Read::BySize) else {
-                return Err(Some(key));
+                return Err(NotHere::Coming);
             };
             *self.lookup.borrow_mut() = None;
             if got.is_some() {
@@ -1518,13 +1509,13 @@ impl Load for TreeLoad {
         }
         match self.got.get() {
             Some(Some((tree, _))) => Ok(tree.clone()),
-            _ => Err(None),
+            _ => Err(NotHere::Lost),
         }
     }
 
     /// Read from its `(hash, path)` record, one read and no contents, or
     /// else from the tree's contents.
-    fn hash_at(&self, path: &[u8]) -> Result<[u8; 32], Option<u64>> {
+    fn hash_at(&self, path: &[u8]) -> Result<[u8; 32], NotHere> {
         let from_contents = || {
             self.load()
                 .map(|t| t.at(&String::from_utf8_lossy(path)).hash())
@@ -1533,16 +1524,16 @@ impl Load for TreeLoad {
             return from_contents();
         }
         match self.at_record(path) {
-            Err(key) => Err(Some(key)),
-            Ok(Some(hash)) => Ok(hash),
-            Ok(None) => from_contents(),
+            Poll::Pending => Err(NotHere::Coming),
+            Poll::Ready(Some(hash)) => Ok(hash),
+            Poll::Ready(None) => from_contents(),
         }
     }
 
     /// The part's own contents, by the hash its `(hash, path)` record
     /// holds; else, with no record or no contents of the part, cut from
     /// the whole tree's.
-    fn load_at(&self, path: &[u8]) -> Result<Tree, Option<u64>> {
+    fn load_at(&self, path: &[u8]) -> Result<Tree, NotHere> {
         let whole = || Ok(self.load()?.at(&String::from_utf8_lossy(path)));
         if path.is_empty() || self.got.get().is_some() {
             return whole();
@@ -1552,9 +1543,9 @@ impl Load for TreeLoad {
             Some(part) => part,
             None => {
                 let hash = match self.at_record(path) {
-                    Err(key) => return Err(Some(key)),
-                    Ok(None) => return whole(),
-                    Ok(Some(hash)) => hash,
+                    Poll::Pending => return Err(NotHere::Coming),
+                    Poll::Ready(None) => return whole(),
+                    Poll::Ready(Some(hash)) => hash,
                 };
                 let part = self
                     .cache
@@ -1568,7 +1559,7 @@ impl Load for TreeLoad {
             }
         };
         match part.load() {
-            Err(None) => {
+            Err(NotHere::Lost) => {
                 // Not stored on its own: the part counts only as a part
                 // of the whole from now on.
                 self.parts.borrow_mut().remove(path);

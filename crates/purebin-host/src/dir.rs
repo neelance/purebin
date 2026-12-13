@@ -283,7 +283,7 @@ impl Listing for Lister {
     fn list(&self, path: &[u8], hash: &[u8; 32]) -> Vec<(Rc<[u8]>, Listed)> {
         let text = {
             let mut l = link().borrow_mut();
-            let id = l.ask(LIST, &[hash], 0);
+            let id = l.ask(LIST, &[hash]);
             l.wait(id)
         };
         let Some(text) = text else {
@@ -360,7 +360,7 @@ impl Fetch for HostFile {
                 Some(id) => id,
                 None => {
                     let tag = [&[self.tag.len() as u8][..], self.tag].concat();
-                    let id = l.ask(GET, &[&self.sha, &tag, &self.path], 0);
+                    let id = l.ask(GET, &[&self.sha, &tag, &self.path]);
                     self.asked.set(Some(id));
                     id
                 }

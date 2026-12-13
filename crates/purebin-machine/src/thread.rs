@@ -85,9 +85,6 @@
 //!
 //! Shortcuts:
 //!
-//! - `purebin_posix::fs::Load::load` and `Tree::here` answer
-//!   `Err(Some(key))` while a tree's contents are coming: a key no thread
-//!   blocks on (the graph asks again once the cache moved).
 //! - Every descriptor's readiness shares one key
 //!   (`purebin_posix::fd::ready_key`): any change wakes every thread
 //!   waiting on any descriptor, and each runs its syscall again.

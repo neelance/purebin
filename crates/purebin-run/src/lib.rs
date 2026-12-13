@@ -71,7 +71,9 @@ use execution::{Execution, State as ExecutionState, TERMINAL_KEPT};
 use purebin_graph::{ExitCode, Node, Step};
 use purebin_machine::{clock, hash};
 use purebin_posix::fs;
-use purebin_posix::fs::{Fetching, FileSystem, Held, Hold, Mounted, Reads, Subtree, Tree, Var};
+use purebin_posix::fs::{
+    Fetching, FileSystem, Held, Hold, Mounted, NotHere, Reads, Subtree, Tree, Var,
+};
 use tool::Worker;
 pub use tool::{Tool, mapping};
 pub use wait::wait;
@@ -545,11 +547,11 @@ impl Run {
     /// Asks for the contents of its unnamed inputs ([`Tree::here`]); named
     /// ones count by identity. To decide (not `execute`), an input cached
     /// as one needs only its identity ([`Tree::identified`]).
-    /// `Err(Some(key))` while one is coming; `Err(None)` if one can't be
-    /// had and its producer makes it again
+    /// [`NotHere::Coming`] while one is coming; [`NotHere::Lost`] if one
+    /// can't be had and its producer makes it again
     /// ([`Var::lost`](purebin_posix::fs::Var::lost)). An input that can't
     /// be had otherwise is used as it is: it looks empty.
-    fn contents_here(&self, execute: bool) -> Result<(), Option<u64>> {
+    fn contents_here(&self, execute: bool) -> Result<(), NotHere> {
         for i in self.inputs.iter().filter(|i| !i.named()) {
             let tree = i.var().tree();
             let got = if execute || !i.var().as_one() {
@@ -558,14 +560,14 @@ impl Run {
                 tree.identified()
             };
             match got {
-                Err(Some(key)) => return Err(Some(key)),
-                Err(None) if i.var().lost() => {
+                Err(NotHere::Coming) => return Err(NotHere::Coming),
+                Err(NotHere::Lost) if i.var().lost() => {
                     purebin_machine::klog!(
                         "{}: an input of `{}` can't be had: made again",
                         self.name(),
                         self.label()
                     );
-                    return Err(None);
+                    return Err(NotHere::Lost);
                 }
                 _ => {}
             }
@@ -578,7 +580,7 @@ impl Run {
     fn ask(&self) {
         // Deciding reads the inputs' contents: wait until they're here.
         match self.contents_here(false) {
-            Err(Some(_)) => {
+            Err(NotHere::Coming) => {
                 let me = *self.me.get().expect("a run knows itself");
                 *self.state.borrow_mut() = State::Waiting(
                     *self
@@ -588,7 +590,7 @@ impl Run {
                 self.forget_pass();
                 return;
             }
-            Err(None) => {
+            Err(NotHere::Lost) => {
                 *self.state.borrow_mut() = State::Asking;
                 self.forget_pass();
                 return;
@@ -853,7 +855,7 @@ struct Contents(&'static Run);
 impl Node for Contents {
     fn ready(&self) -> bool {
         let execute = matches!(*self.0.state.borrow(), State::Fetching);
-        !matches!(self.0.contents_here(execute), Err(Some(_)))
+        self.0.contents_here(execute) != Err(NotHere::Coming)
     }
     /// The action cache reads them.
     fn advance(&self) -> Step {

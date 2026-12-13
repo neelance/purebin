@@ -24,7 +24,7 @@ use alloc::vec::Vec;
 use core::mem;
 
 use purebin_machine::hash::{hex, sha256};
-use purebin_machine::{clock, thread};
+use purebin_machine::clock;
 
 use super::{Cache, Lookup, Write};
 use crate::remote::{self, Call, NOT_FOUND, Remote, Reply, UNAVAILABLE, msg};
@@ -320,9 +320,6 @@ impl Cache {
             for l in c.lookups {
                 if l.want.borrow().is_empty() {
                     l.queued.set(false);
-                    if let Some(key) = l.wake.get() {
-                        thread::wake(key, usize::MAX);
-                    }
                     for w in mem::take(&mut *l.wakers.borrow_mut()) {
                         w.wake();
                     }
