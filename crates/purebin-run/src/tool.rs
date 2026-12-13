@@ -934,7 +934,7 @@ impl Tool {
     /// Starts an execution of `run` (one of its own, or its startup): a
     /// fresh process, or a clone of its startup.
     pub(super) fn spawn(&'static self, run: &'static Run) -> &'static Worker {
-        let w = self.shape.spawn(run, &self.inputs, run.continues());
+        let w = self.shape.spawn(run, &self.inputs);
         for l in self.limit_chain() {
             l.executing.set(l.executing.get() + 1);
         }
@@ -1019,12 +1019,8 @@ impl Shape {
     /// startup, which has its domain ([`Run::has_domain`]). A startup's
     /// own execution is a fresh process, which stops at its first read of
     /// descriptor 3 ([`Run::take`]).
-    fn spawn(
-        &'static self,
-        run: &'static Run,
-        inputs: &[In],
-        startup: Option<&'static Run>,
-    ) -> &'static Worker {
+    fn spawn(&'static self, run: &'static Run, inputs: &[In]) -> &'static Worker {
+        let startup = run.continues;
         let program = self.program();
         let mut started = None;
         let mut terminal = Vec::new();
@@ -1307,16 +1303,16 @@ impl Run {
 }
 
 /// Places descriptor 3 in `w`'s image: `bytes`, arguments joined by
-/// newlines, then end of file; or for a startup (`held`), then a read
+/// newlines, then end of file; or for a startup (`stops`), then a read
 /// that stops its process there ([`Run::take`]).
 ///
 /// A first startup's `bytes` are empty (its arguments are its process's);
 /// one below another `start` reads its own, then stops.
-fn give_entry(w: &'static Worker, bytes: Vec<u8>, held: bool) {
+fn give_entry(w: &'static Worker, bytes: Vec<u8>, stops: bool) {
     let entry = Entry {
         bytes,
         pos: Cell::new(0),
-        held,
+        stops,
         worker: w,
         stat: fd::new_anon_inode(fd::S_IFIFO | 0o400),
     };
@@ -1329,7 +1325,9 @@ fn give_entry(w: &'static Worker, bytes: Vec<u8>, held: bool) {
 struct Entry {
     bytes: Vec<u8>,
     pos: Cell<usize>,
-    held: bool,
+    /// Once `bytes` are read, the next read stops the process (a
+    /// startup's) instead of reading end of file.
+    stops: bool,
     worker: &'static Worker,
     stat: Stat,
 }
@@ -1337,7 +1335,7 @@ struct Entry {
 impl OpenFile for Entry {
     fn read(&self, buf: &mut [u8], _off: usize) -> Result<usize, Errno> {
         let rest = &self.bytes[self.pos.get()..];
-        if rest.is_empty() && self.held {
+        if rest.is_empty() && self.stops {
             syscall::after_this_syscall(take_snapshot, self.worker as *const Worker as usize);
             return Err(Errno::EAGAIN);
         }
@@ -1352,7 +1350,7 @@ impl OpenFile for Entry {
     }
 
     fn readiness(&self) -> Option<u32> {
-        let blocks = self.held && self.pos.get() == self.bytes.len();
+        let blocks = self.stops && self.pos.get() == self.bytes.len();
         Some(if blocks { 0 } else { fd::EPOLLIN })
     }
 }

@@ -345,11 +345,6 @@ impl Run {
         input < self.key.stage.covered
     }
 
-    /// [`Self::continues`], the field.
-    fn continues(&self) -> Option<&'static Run> {
-        self.continues
-    }
-
     /// For a startup: its value is a domain to continue, stopped or
     /// exited.
     fn has_domain(&self) -> bool {
@@ -684,7 +679,7 @@ impl Run {
                 .filter(|i| !i.named())
                 .all(|i| i.var().tree().is_here())
             && self.tool.has_room()
-            && self.continues().is_none_or(|s| s.ready() && s.has_domain());
+            && self.continues.is_none_or(|s| s.ready() && s.has_domain());
         // A startup's domain can't be stored: it executes.
         if self.stops {
             let state = if here {
@@ -764,7 +759,7 @@ impl Node for Run {
         self.failed_in.get(|| {
             self.tool.inputs.iter().any(|In(v)| v.failed())
                 || matches!(*self.state.borrow(), State::Fetching)
-                    && self.continues().is_some_and(|s| s.domain_failed() || s.failed())
+                    && self.continues.is_some_and(|s| s.domain_failed() || s.failed())
         })
     }
 
@@ -798,7 +793,7 @@ impl Node for Run {
                     .get_or_init(|| Box::leak(Box::new(Contents(me)))),
             );
             each(self.tool); // room for another execution
-            if let Some(s) = self.continues() {
+            if let Some(s) = self.continues {
                 each(s); // what its execution is a clone of
             }
         }
@@ -1015,7 +1010,7 @@ impl Held for Run {
             for i in &self.tool.inputs {
                 i.var().hold(&mut held);
             }
-            if let Some(s) = self.continues() {
+            if let Some(s) = self.continues {
                 held.push(Hold::new(s)); // its domain, kept while its runs are
             }
             *self.inputs_held.borrow_mut() = held;

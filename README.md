@@ -379,7 +379,7 @@ Where to read on:
 | a chain of runs per item (one's output another's input) | `purebin_map::Map`, `Tool`, `Graph` | `programs/map-chain` |
 | many heavy runs (Node's: a dozen threads each) | `tool.max_executions(n)`: the rest wait | `programs/run-limit` |
 | an input read in thousands of places that changes as a whole (`node_modules`) | `fs::cache_as_one(var)`: its reads one entry, its tree's identity (no contents needed to decide) | `programs/cache-as-one`, `programs/as-one-hit` |
-| a long startup, the same for every run (Node loading a build tool) | `tool.start(args)`: a run's arguments read from fd 3; the startup stops at that read, made again when what it read changes, and executions continue clones of it | `programs/snapshot` |
+| a long startup, the same for every run (Node loading a build tool) | `tool.start(args)`: a run's arguments read from fd 3; the startup stops at that read, made again when what it read changes, and executions continue clones of it; a `start` below another continues its startup (a configuration per project) | `programs/snapshot` |
 | a program from the Nix store | `purebin_fetch::nix` | `programs/nix-hello` |
 | a git repository's tree | `purebin_git::Git` | `programs/git-tree` |
 | a file pinned by hash | `purebin_fetch::download` | |
