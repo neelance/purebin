@@ -1,16 +1,19 @@
 # spin
 
 Kernel for `bin/spin`: a static program (Rust on musl's pthreads)
-that tests preemption rather than a real application. Two threads wait
-for each other by spinning on an atomic flag, with no syscall in the
-loop:
+that tests preemption rather than a real application. It starts one
+thread more than the kernel has cores (`sysconf`, from
+`sched_getaffinity`), each spinning on shared words with no syscall in
+the loop:
 
-- the worker spins until the main thread, which sleeps 5 ms first, sets
-  `go`: the sleeper's deadline must interrupt the worker (the timer is
-  armed for it);
-- then the main thread spins until the worker sets `done`: the end of the
-  main thread's slice must interrupt it.
+- while the spinners take every core, the main thread sleeps 5 ms: its
+  deadline must take a core from one of them;
+- then the spinners pass a turn around a ring, three times: the thread
+  whose turn it is may have no core, and only the end of a spinner's
+  slice gives it one.
 
-Without timer preemption it never finishes (the test times out).
+Without timer preemption it never finishes (the test times out). With
+fewer threads than cores it would finish without any: each would spin
+on a core of its own.
 
 No shortcuts beyond `threads`' (no signals, guard pages not enforced).

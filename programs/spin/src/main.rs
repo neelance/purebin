@@ -1,7 +1,7 @@
-//! Kernel for `spin`: two threads that wait for each other by spinning on
-//! a flag without syscalls. It finishes only because the timer preempts a
-//! spinning thread (`purebin_machine::irq`, `thread::preempt`). See
-//! NOTES.md.
+//! Kernel for `spin`: more threads than cores pass a turn around by
+//! spinning on a shared word without syscalls. It finishes only because
+//! the timer preempts a spinning thread (`purebin_machine::irq`,
+//! `thread::preempt`). See NOTES.md.
 
 #![no_std]
 #![no_main]
@@ -26,6 +26,8 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
         FUTEX          => thread::futex,
         EXIT           => thread::exit_thread,
         NANOSLEEP      => thread::nanosleep,
+        // The kernel's cores: one thread more than them spins.
+        SCHED_GETAFFINITY => process::sched_getaffinity_all_cpus,
     });
     p
 }

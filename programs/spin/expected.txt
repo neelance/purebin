@@ -1,2 +1,2 @@
-the worker saw go after spinning: yes
-main saw done: yes
+main woke while every core spun: yes
+more threads than cores passed the turn round 3 times: yes
