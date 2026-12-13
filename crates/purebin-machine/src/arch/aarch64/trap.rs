@@ -314,7 +314,7 @@ fn fatal_trap(kind: u64, esr: u64, far: u64, frame: &mut TrapFrame) -> ! {
 }
 
 /// A program's synchronous exception (8: a syscall, a fault) or interrupt
-/// (9), under its domain's lock: the kernel lock for the default domain.
+/// (9), under its domain's lock.
 /// A handler that needs the kernel lock as well takes it
 /// (`syscall::dispatch`).
 fn program_trap(kind: u64, esr: u64, far: u64, frame: &mut TrapFrame) {

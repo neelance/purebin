@@ -559,8 +559,7 @@ pub fn current_tid() -> u64 {
     cores::mine().tid.load(Relaxed)
 }
 
-/// The running thread, for reports: `t2`, or `d3 t2` outside the default
-/// domain.
+/// The running thread, for reports: `d3 t2`.
 pub(crate) fn current_label() -> Tid {
     let c = cores::mine();
     Tid(current_domain(), c.tid.load(Relaxed))

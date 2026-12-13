@@ -238,7 +238,7 @@ impl Program {
         set_up_image: impl FnOnce(&'static Process),
         start: impl FnOnce(&'static Process),
     ) -> &'static Process {
-        let p = self.new_process(strings(argv), domain::new(), None).0;
+        let p = self.new_process(strings(argv), domain::fork(Domain::ROOT), None).0;
         p.take_image(self, set_up_image);
         // Where its setup put it, also with an image set up before.
         // SAFETY: its image, which only it has.

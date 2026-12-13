@@ -11,7 +11,8 @@ use crate::exit_code::{Goal, goal};
 use crate::process::{self, Abort, Life, Process};
 use crate::program::{Binary, Image, Program, ProgramState};
 use crate::subsystem::Subsystem;
-use crate::{cores, domain, mmu};
+use crate::domain::{self, Domain};
+use crate::{cores, mmu};
 
 /// The kernel a harness configures in its setup function
 /// ([`entry!`](crate::entry)): the programs and processes it runs, the
@@ -230,7 +231,7 @@ impl Kernel {
         // Made as a process kernel code starts, in a domain of its own, but
         // waiting to be polled, with an image of its own: its instances
         // (setup's) are its program's.
-        let p = program.made(domain::new(), None).0;
+        let p = program.made(domain::fork(Domain::ROOT), None).0;
         let mut s = p.state();
         s.argv = process::strings(argv);
         s.life = Life::Waiting; // until it's polled

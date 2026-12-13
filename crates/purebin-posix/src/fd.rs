@@ -1441,16 +1441,21 @@ pub fn copy_at(data: &[u8], pos: usize, buf: &mut [u8]) -> usize {
 static READY: [u8; domain::MAX_DOMAINS] = [0; domain::MAX_DOMAINS];
 
 fn key_of(d: Domain) -> u64 {
-    &raw const READY[d.index()] as u64
+    key_at(d.index())
+}
+
+fn key_at(index: usize) -> u64 {
+    &raw const READY[index] as u64
 }
 
 /// The wait key for "some descriptor may have become ready", the calling
-/// thread's domain's. Blocked reads, writes and epoll waits block on it.
+/// thread's domain's (outside a trap, slot 0's, which no thread waits
+/// on). Blocked reads, writes and epoll waits block on it.
 /// Whatever changes a file's readiness calls [`readiness_changed`], which
 /// wakes every domain's, or [`domain_readiness_changed`] for a file only
 /// its domain reaches.
 pub fn ready_key() -> u64 {
-    key_of(domain::current().unwrap_or(Domain::DEFAULT))
+    key_at(domain::current().map_or(0, Domain::index))
 }
 
 static READINESS_CHANGES: AtomicU64 = AtomicU64::new(0);

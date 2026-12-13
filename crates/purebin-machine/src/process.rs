@@ -303,21 +303,21 @@ impl Process {
     #[track_caller]
     pub(crate) fn state(&self) -> StateRef<'_, ProcessState> {
         let lock = domain::lock_state(self.domain());
-        self.state.borrow("a process's state", lock)
+        self.state.borrow("a process's state", Some(lock))
     }
 
     /// Like [`state`](Self::state), but `None` instead of a panic or a wait
     /// if the state is in use: for reports, which may run inside a panic.
     pub(crate) fn try_state(&self) -> Option<StateRef<'_, ProcessState>> {
         let lock = domain::try_lock_state(self.domain())?;
-        self.state.try_borrow(lock)
+        self.state.try_borrow(Some(lock))
     }
 
     /// Like [`state`](Self::state), but `None` if this core borrowed it
     /// already (a hook of its own end).
     pub(crate) fn state_unless_borrowed(&self) -> Option<StateRef<'_, ProcessState>> {
         let lock = domain::lock_state(self.domain());
-        self.state.try_borrow(lock)
+        self.state.try_borrow(Some(lock))
     }
 
     /// Sets the ids of a process made or reused, before it runs.
@@ -536,7 +536,7 @@ impl Process {
             addr_of_mut!((*p).program).write(AtomicPtr::new(ptr::from_ref(program).cast_mut()));
             addr_of_mut!((*p).index).write(AtomicUsize::new(0));
             addr_of_mut!((*p).pid).write(AtomicU64::new(0));
-            addr_of_mut!((*p).domain).write(AtomicU32::new(Domain::DEFAULT.0));
+            addr_of_mut!((*p).domain).write(AtomicU32::new(Domain::ROOT.0));
             addr_of_mut!((*p).space).write(AtomicUsize::new(usize::MAX));
             &*p
         }
@@ -571,9 +571,7 @@ impl Process {
         let lock = domain::lock_state(self.domain());
         let image = mem::replace(&mut self.state().image, ptr::null_mut());
         let_go_of_image(image, self.program());
-        if let Some(l) = lock {
-            l.unlock();
-        }
+        lock.unlock();
         domain::released(self.domain());
         if let Some(space) = space {
             mmu::free_space(space);
@@ -732,7 +730,8 @@ pub(crate) fn domain_of(index: usize) -> Domain {
     get()
         .processes
         .get(index)
-        .map_or(Domain::DEFAULT, |p| p.domain())
+        .expect("a thread's process")
+        .domain()
 }
 
 /// Whether process `index` is a helper ([`Process::helper`]).
@@ -833,9 +832,7 @@ fn end_process(p: &'static Process) {
     for s in hooks(p) {
         s.process_exited(p);
     }
-    if let Some(l) = lock {
-        l.unlock();
-    }
+    lock.unlock();
     drop_futures(p);
     cores::event();
 }
@@ -917,6 +914,7 @@ impl Process {
     /// Stops it for good, as it is now, to start clones that go on from
     /// there ([`Stopped::clone_running`]): its threads leave the scheduler
     /// (registers, TLS, waits kept), its memory and image stay.
+    /// Its domain is frozen ([`domain`](crate::domain)).
     /// [`NotStopped::Never`], and nothing changes, unless it is alone in a
     /// domain of its own (one [`Program::spawn`] began, none of its
     /// children left) and the calling core doesn't run one of its threads
@@ -938,14 +936,17 @@ impl Process {
     /// clone's `start` copies what it needs.
     pub fn stop(&'static self) -> Result<Stopped, NotStopped> {
         let d = self.domain();
-        if d == Domain::DEFAULT || domain::processes(d) != 1 || !self.is_running() {
+        if domain::processes(d) != 1 || !self.is_running() {
             return Err(NotStopped::Never);
         }
         match thread::take_out(self.index()) {
-            thread::TakeOut::Taken(threads) => Ok(Stopped {
-                process: self,
-                threads,
-            }),
+            thread::TakeOut::Taken(threads) => {
+                domain::freeze(d);
+                Ok(Stopped {
+                    process: self,
+                    threads,
+                })
+            }
             thread::TakeOut::Runs => Err(NotStopped::Never),
             thread::TakeOut::Frozen | thread::TakeOut::Waits => Err(NotStopped::Yet),
         }
@@ -1057,7 +1058,7 @@ impl Stopped {
     }
 
     /// A new process of the stopped one's program going on from where it
-    /// stopped, in a clone of its domain: its memory is shared, each page
+    /// stopped, in a fork of its domain: its memory is shared, each page
     /// copied on its first write; its threads are copies; it keeps the pid
     /// and thread ids, and its domain's ids count on from the stopped
     /// one's. Its image comes as in [`Program::spawn`]; `start` gives it,
@@ -1075,7 +1076,7 @@ impl Stopped {
             let f = from.state();
             (f.argv.clone(), f.process, f.envp.clone(), f.cwd.clone(), f.modules.clone())
         };
-        let domain = domain::clone(from.domain());
+        let domain = domain::fork(from.domain());
         let (p, index, _pid) = program.new_process(argv, domain, Some(from.pid()));
         p.set_space(mmu::share_space(from.space())); // copied on write
         {

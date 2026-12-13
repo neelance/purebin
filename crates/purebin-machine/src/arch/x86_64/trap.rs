@@ -517,9 +517,9 @@ fn fatal_trap(frame: &TrapFrame) -> ! {
     exit(crate::KERNEL_PANIC_EXIT_CODE)
 }
 
-/// A program's exception, syscall or interrupt, under its domain's lock:
-/// the kernel lock for the default domain. A handler that needs the
-/// kernel lock as well takes it (`syscall::dispatch`).
+/// A program's exception, syscall or interrupt, under its domain's lock.
+/// A handler that needs the kernel lock as well takes it
+/// (`syscall::dispatch`).
 fn program_trap(frame: &mut TrapFrame) {
     domain::enter(thread::current_domain());
     let v = frame.vector;
