@@ -49,7 +49,7 @@ use core::ops::Bound;
 use purebin_machine::syscall::{Ctx, Errno};
 use purebin_machine::{Bytes, clock, mmu};
 
-use super::{Access, FileSystem, Path, name_of, names_directory, parent};
+use super::{Access, FileSystem, Path, name_of, parent};
 use crate::fd::{OpenFile, S_IFDIR, S_IFLNK, S_IFREG, Stat, copy_at};
 
 pub(super) struct File {
@@ -200,41 +200,20 @@ impl Table {
         self.find_any(p).filter(|&i| !self.file(i).whiteout)
     }
 
-    /// The file or directory at `path`, absolute or relative to `/`;
-    /// `ENOENT` if there is none, `ENOTDIR` if a parent is a file.
+    /// The file or directory at `path`, normalized; `ENOENT` if there is
+    /// none. What the program asked was resolved by `Files` already: a
+    /// file as a parent (`ENOTDIR`) or a trailing `/` doesn't reach a
+    /// layer.
     pub(super) fn lookup(&self, path: &[u8]) -> Result<usize, Errno> {
-        let p = Path::parse(path)?;
-        let Some(found) = self.find(p.as_bytes()) else {
-            // "a.txt/b" is ENOTDIR on Linux when a.txt is a file.
-            let parent_is_file = p
-                .as_bytes()
-                .iter()
-                .enumerate()
-                .filter(|&(_, &b)| b == b'/')
-                .any(|(i, _)| {
-                    self.find(&p.as_bytes()[..i])
-                        .is_some_and(|f| !self.file(f).dir)
-                });
-            return Err(if parent_is_file {
-                Errno::ENOTDIR
-            } else {
-                Errno::ENOENT
-            });
-        };
-        // "file.txt/" names a directory, and a file isn't one.
-        if names_directory(path) && !self.file(found).dir {
-            Err(Errno::ENOTDIR)
-        } else {
-            Ok(found)
-        }
+        self.find(Path::parse(path)?.as_bytes()).ok_or(Errno::ENOENT)
     }
 
     /// Creates an empty file at `path`, which must not exist yet, and any
     /// missing parent directories.
     pub(super) fn create(&mut self, path: &[u8]) -> Result<usize, Errno> {
         let p = Path::parse(path)?;
-        if p.as_bytes().is_empty() || names_directory(path) {
-            return Err(Errno::EISDIR);
+        if p.as_bytes().is_empty() {
+            return Err(Errno::EISDIR); // the root
         }
         self.add_entry(p, false, None)
     }
