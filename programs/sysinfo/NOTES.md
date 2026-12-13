@@ -21,11 +21,6 @@ Kernel for `bin/sysinfo`: prints uname fields, cwd, the local date, pid/uid/gid.
   (after the first line, which is written before musl notices).
 - No `brk`/`mmap`: the program doesn't allocate.
 
-## Library changes made for this program
-
-- Added `purebin_posix::process::uname`, `purebin_posix::process::getuid_root` (also for
-  `GETEUID`/`GETGID`/`GETEGID`) and `purebin_posix::fs::getcwd`, all in `purebin_machine::ready::ALL`.
-
 ## Where the binary comes from
 
 - xtask builds `bin/sysinfo` from `user/sysinfo.rs` with

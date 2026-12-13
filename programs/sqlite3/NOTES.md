@@ -60,8 +60,3 @@ signature and hash checked, and the program sees it at `/nix/store`,
 where its loader and libraries are by full path. `files/app.db` and
 `files/queries.sql` are the first run's database and stdin,
 `files/script.sql` the second's stdin.
-
-## History
-
-The kernel originally had custom `fcntl` (locks) and `faccessat` handlers;
-both became library handlers after this program's M5 run.

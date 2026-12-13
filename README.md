@@ -381,7 +381,7 @@ Where to read on:
 | an input read in thousands of places that changes as a whole (`node_modules`) | `fs::cache_as_one(var)`: its reads one entry, its tree's identity (no contents needed to decide) | `programs/cache-as-one`, `programs/as-one-hit` |
 | a long startup, the same for every run (Node loading a build tool) | `tool.start(args)`: a run's arguments read from fd 3; the startup stops at that read, made again when what it read changes, and executions continue clones of it; a `start` below another continues its startup (a configuration per project) | `programs/snapshot` |
 | a program from the Nix store | `purebin_fetch::nix` | `programs/nix-hello` |
-| a git repository's tree | `purebin_git::Git` | `programs/git-tree` |
+| a git repository's tree | `purebin_git::Git` | `programs/git-tree`, `programs/checkout-key` |
 | a file pinned by hash | `purebin_fetch::download` | |
 | report once the output is known, steps one after another | setup returning an `async` block (`purebin_run::wait`, `p.await`) | `programs/child-reads`, `programs/nix-hello` |
 | watch it live | `purebin_dashboard`, `purebin_dashboard_files` | `programs/devserver-host` |

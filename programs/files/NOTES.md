@@ -8,11 +8,11 @@ writes a 1 MiB file, uses stdio on files, and edits the embedded
 ## How the expected output was made
 
 The program takes a base directory as `argv[1]`. The kernel passes `/`.
-Its C version (`user/files.c`, replaced by `user/files.rs` in 309d097)
-ran natively on a Mac with a scratch directory `root` as `argv[1]`,
-holding `data/in.txt` ("original contents" and a newline); its stdout
-is `expected.txt`. The Rust file can't run there: its constants are
-Linux's.
+`expected.txt` is the output of a C program making the same calls
+(`user/files.c`, in the history), run natively on a Mac with a scratch
+directory `root` as `argv[1]`, holding `data/in.txt` ("original
+contents" and a newline). `user/files.rs` can't run there: its
+constants are Linux's.
 
 So `expected.txt` is what macOS's real file system does, not what our
 kernel does. The same run produces `expected_files/`: `root/data/in.txt`
@@ -21,8 +21,6 @@ both (`files.export`) and `xtask test` compares them byte for byte.
 
 ## Shortcuts taken
 
-- Library file system shortcuts (see `crates/purebin-posix/src/fs.rs`): no directories
-  (`/tmp_a.txt` etc. need no parent directory).
 - `munmap` frees the pages' RAM, but the addresses are never reused.
 
 ## Where the binary comes from

@@ -2,7 +2,7 @@
 
 Kernel for git (nixpkgs' gitMinimal 2.56.1, glibc):
 `git clone --depth 1 https://github.com/octocat/Hello-World /repo` (the
-repository `programs/git-tree` checks out), then everyday commands
+repository `programs/git-tree` and `programs/checkout-key` check out), then everyday commands
 in the clone, one after another (runs of the tool `git` in setup's
 `async` block: once a command's status is known, the
 harness reports it and the next run is needed): `log`, `status`, `describe`, `checkout -b`,
