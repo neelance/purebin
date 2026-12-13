@@ -159,7 +159,10 @@
 //! Shortcuts:
 //! - The kernel image hash changes with every rebuild of the kernel, so a
 //!   harness change misses for every action.
-//! - Nothing is ever removed from the cache, nor from its memory.
+//! - Nothing is removed from the cache's memory. The remote cache evicts
+//!   what was used least recently (xtask starts bazel-remote with a size
+//!   limit): an evicted blob reads as lost, a miss for the trees in it, or
+//!   a lost input whose producer runs again.
 //! - A hit's manifest is read whole; its directories could be read as
 //!   they're opened.
 //! - A blob is read when first opened, one wait each; nothing reads ahead.
