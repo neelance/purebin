@@ -49,8 +49,7 @@
 //! directory, or is a file, that isn't the same in both. The same means
 //! shared by the update that made the new tree, or with the same hash if
 //! both are known without hashing (a host directory's, whose listings
-//! hold them). Anything else (a root, a read-only file system) is re-read
-//! at each check.
+//! hold them).
 
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
