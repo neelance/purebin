@@ -432,8 +432,10 @@ impl Cache {
 
     /// Round 2: the writes (the last of a record's, each blob once), in
     /// rounds of up to `ROUND` bytes of blobs, since their requests are
-    /// built in the kernel's heap. Records and lists go once their blobs
-    /// are written.
+    /// built in the kernel's heap. Records and lists go in the last round,
+    /// in the same batch as its blobs, whose calls the proxy runs at once:
+    /// another kernel may see a record a moment before a blob it names,
+    /// which reads as lost (a miss).
     fn write_round(&self, c: &mut Cycle, calls: &mut Vec<Call>) {
         let mut writes = mem::take(&mut c.writes);
         // The blobs it lacks first, each once, up to a round's worth.
