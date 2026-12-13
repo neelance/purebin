@@ -12,7 +12,6 @@
 extern crate alloc;
 
 use alloc::boxed::Box;
-use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 use core::future::poll_fn;
 use core::str;
@@ -38,7 +37,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let edits = [("config 2", v1)];
     let late: &'static Late = Box::leak(Box::new(Late {
         asked_at: Cell::new(None),
-        wakers: RefCell::new(Vec::new()),
+        waker: RefCell::new(None),
     }));
     purebin_machine::register_subsystem(late);
     let mut b = TreeBuilder::new();
@@ -86,7 +85,9 @@ const LATE_AFTER: u64 = 1_000_000_000;
 /// The byte `L`, [`LATE_AFTER`] it's first asked for, from its poll then.
 struct Late {
     asked_at: Cell<Option<u64>>,
-    wakers: RefCell<Vec<Waker>>,
+    /// Its fetch's: the file's `Shared` future is the only one that
+    /// polls it.
+    waker: RefCell<Option<Waker>>,
 }
 
 struct LateFetch(&'static Late);
@@ -100,29 +101,26 @@ impl LateFetch {
         if now >= asked + LATE_AFTER {
             return task::Poll::Ready(Ok(Bytes::from_static(b"L")));
         }
-        let mut wakers = l.wakers.borrow_mut();
-        if !wakers.iter().any(|w| w.will_wake(waker)) {
-            wakers.push(waker.clone());
-        }
+        *l.waker.borrow_mut() = Some(waker.clone());
         task::Poll::Pending
     }
 }
 
 impl Subsystem for Late {
     fn poll(&self) -> bool {
-        if self.asked_at.get().is_some_and(|a| clock::uptime_ns() >= a + LATE_AFTER) {
-            for w in core::mem::take(&mut *self.wakers.borrow_mut()) {
-                w.wake();
-            }
+        if self.asked_at.get().is_some_and(|a| clock::uptime_ns() >= a + LATE_AFTER)
+            && let Some(w) = self.waker.take()
+        {
+            w.wake();
         }
         false
     }
     fn poll_at(&self) -> Option<u64> {
         let asked = self.asked_at.get()?;
-        (!self.wakers.borrow().is_empty()).then_some(asked + LATE_AFTER)
+        (self.waker.borrow().is_some()).then_some(asked + LATE_AFTER)
     }
     fn keeps_alive(&self) -> bool {
-        !self.wakers.borrow().is_empty()
+        self.waker.borrow().is_some()
     }
 }
 

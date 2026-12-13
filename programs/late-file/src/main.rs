@@ -9,7 +9,6 @@
 extern crate alloc;
 
 use alloc::boxed::Box;
-use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 use core::future::poll_fn;
 use core::task::{Poll, Waker};
@@ -33,7 +32,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
         process: p,
         asked_at: Cell::new(None),
         raised: Cell::new(false),
-        wakers: RefCell::new(Vec::new()),
+        waker: RefCell::new(None),
     }));
     purebin_machine::register_subsystem(late);
     let mut b = TreeBuilder::new();
@@ -60,7 +59,9 @@ struct Late {
     process: &'static Process,
     asked_at: Cell<Option<u64>>,
     raised: Cell<bool>,
-    wakers: RefCell<Vec<Waker>>,
+    /// Its fetch's: the file's `Shared` future is the only one that
+    /// polls it.
+    waker: RefCell<Option<Waker>>,
 }
 
 impl Late {
@@ -81,10 +82,7 @@ impl LateFetch {
         if l.due().is_some_and(|d| now >= d) {
             return Poll::Ready(Ok(Bytes::from_static(b"abc")));
         }
-        let mut wakers = l.wakers.borrow_mut();
-        if !wakers.iter().any(|w| w.will_wake(waker)) {
-            wakers.push(waker.clone());
-        }
+        *l.waker.borrow_mut() = Some(waker.clone());
         Poll::Pending
     }
 }
@@ -98,16 +96,16 @@ impl Subsystem for Late {
             self.raised.set(true);
             self.process.raise(SIGUSR1);
         }
-        if now >= asked + BYTES_AFTER {
-            for w in core::mem::take(&mut *self.wakers.borrow_mut()) {
-                w.wake();
-            }
+        if now >= asked + BYTES_AFTER
+            && let Some(w) = self.waker.take()
+        {
+            w.wake();
         }
         false
     }
     fn poll_at(&self) -> Option<u64> {
         let asked = self.asked_at.get()?;
-        if self.wakers.borrow().is_empty() {
+        if self.waker.borrow().is_none() {
             None
         } else if self.raised.get() {
             Some(asked + BYTES_AFTER)
@@ -116,6 +114,6 @@ impl Subsystem for Late {
         }
     }
     fn keeps_alive(&self) -> bool {
-        !self.wakers.borrow().is_empty()
+        self.waker.borrow().is_some()
     }
 }
