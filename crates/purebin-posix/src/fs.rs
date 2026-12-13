@@ -73,8 +73,7 @@ use purebin_machine::process::Label;
 use purebin_machine::subsystem::Subsystem;
 use purebin_machine::syscall::{Ctx, Errno};
 use purebin_machine::{Bytes, Process, console, handler, nr, subsystem};
-#[doc(hidden)]
-pub use ram::Ram;
+use ram::Ram;
 pub use reads::{ReadSet, Reads};
 pub use source::Source;
 pub use tree::{

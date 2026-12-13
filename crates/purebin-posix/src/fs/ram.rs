@@ -1,13 +1,11 @@
 //! [`Ram`]: a writable file system in kernel RAM. It is the layer a
 //! program writes in over its inputs, which are trees (`fs/overlay.rs`),
 //! with whiteouts for what it deleted below. It's the only file system
-//! anything is written in. `#[doc(hidden)]`: harnesses give programs
-//! trees.
+//! anything is written in; harnesses give programs trees.
 //!
-//! Programs create, write, truncate, rename and unlink files. A file
-//! added by the kernel (`file`) keeps bytes compiled into the kernel
-//! until its first write. An unlinked file stays usable through
-//! descriptors that are still open, as on Linux.
+//! Programs create, write, truncate, rename and unlink files. An unlinked
+//! file stays usable through descriptors that are still open, as on
+//! Linux.
 //!
 //! Directories are entries in the same table. The root always exists.
 //! Creating a file or directory here creates any missing parent
@@ -54,7 +52,6 @@ use purebin_machine::{Bytes, clock, mmu};
 use super::{Access, FileSystem, Path, name_of, names_directory, parent};
 use crate::fd::{OpenFile, S_IFDIR, S_IFLNK, S_IFREG, Stat, copy_at};
 
-#[derive(Clone)]
 pub(super) struct File {
     path: Path,
     /// Embedded bytes, or frames it may share (a layer's copy, a
@@ -146,44 +143,17 @@ fn boot_secs() -> u64 {
 impl Table {
     fn new() -> Self {
         // The root directory (empty normalized path).
-        let files = vec![Some(File::new(
-            Path::parse(b"").unwrap(),
-            true,
-            None,
-            Bytes::EMPTY,
-            boot_secs(),
-        ))];
-        Table::of(files)
-    }
-
-    /// A table of `files`, indexed.
-    fn of(files: Vec<Option<File>>) -> Self {
-        let index: BTreeMap<Rc<[u8]>, usize> = files
-            .iter()
-            .enumerate()
-            .filter_map(|(i, f)| {
-                f.as_ref()
-                    .filter(|f| f.linked)
-                    .map(|f| (f.path.shared(), i))
-            })
-            .collect();
-        let free = files
-            .iter()
-            .enumerate()
-            .filter(|(_, f)| f.is_none())
-            .map(|(i, _)| i)
-            .collect();
+        let root = File::new(Path::parse(b"").unwrap(), true, None, Bytes::EMPTY, boot_secs());
+        let path = root.path.shared();
         let mut t = Table {
-            files,
+            files: vec![Some(root)],
             index: BTreeMap::new(),
             children: BTreeMap::new(),
-            free,
+            free: Vec::new(),
             limit: None,
             max: None,
         };
-        for (path, i) in index {
-            t.link(path, i);
-        }
+        t.link(path, 0);
         t
     }
 
@@ -206,23 +176,6 @@ impl Table {
                 self.children.remove(parent(path));
             }
         }
-    }
-
-    fn add_file(&mut self, path: &str, data: Bytes) {
-        assert!(path.starts_with('/'), "file path must be absolute: {path}");
-        // A file already there is replaced (open ones keep their contents).
-        if self
-            .lookup(path.as_bytes())
-            .is_ok_and(|f| !self.file(f).dir)
-        {
-            let _ = self.unlink(&path.as_bytes()[1..]);
-        }
-        let idx = self
-            .create(path.as_bytes())
-            .expect("Ram::file: path too long or under a file");
-        let f = self.file_mut(idx);
-        f.data = data;
-        f.mtime = boot_secs();
     }
 
     /// Why the last failed operation failed, if it was a kernel limit (out
@@ -556,8 +509,9 @@ impl Table {
     }
 }
 
-/// A writable in-memory file system.
-pub struct Ram {
+/// A run's layer: the writable in-memory file system it writes in, over
+/// its inputs.
+pub(crate) struct Ram {
     table: RefCell<Table>,
     /// `st_dev` of its files, unique per file system instance.
     dev: u64,
@@ -581,10 +535,9 @@ pub(super) enum CopyUp {
 }
 
 impl Ram {
-    /// An empty file system, just its root directory. Lives for the rest
-    /// of the run; mount it with [`Files::new`](super::Files::new) or
-    /// [`Files::mount`](super::Files::mount).
-    pub fn new() -> &'static Ram {
+    /// An empty layer, just its root directory. Lives for the rest of the
+    /// run.
+    pub(crate) fn new() -> &'static Ram {
         Box::leak(Box::new(Ram {
             table: RefCell::new(Table::new()),
             dev: super::next_dev(),
@@ -726,18 +679,6 @@ impl Ram {
             }
         }
         t.limit = None;
-    }
-
-    /// Adds a file at `path`, absolute within this file system (e.g.
-    /// `"/data/words.txt"`), and any missing parent directories. Its
-    /// initial contents `data` are compiled into the kernel, copied to RAM
-    /// on its first write. It replaces a file already there; descriptors
-    /// open on that one keep its contents.
-    pub fn file(&self, path: &str, data: &'static [u8]) -> &Self {
-        self.table
-            .borrow_mut()
-            .add_file(path, Bytes::from_static(data));
-        self
     }
 
     fn stat_entry(&self, index: usize, file: &File) -> Stat {
