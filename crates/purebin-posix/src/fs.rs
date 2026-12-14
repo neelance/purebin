@@ -198,8 +198,9 @@ pub trait FileSystem {
     fn fetch(&self, _node: usize) -> Option<Fetch> {
         None
     }
-    /// The SHA-256 of file `node`'s bytes, if it's known without them
-    /// (read tracking records it).
+    /// The SHA-256 of file `node`'s bytes, if it's known without opening
+    /// the file (read tracking records it): a fetched file's, or one the
+    /// file system keeps.
     fn content_hash(&self, _node: usize) -> Option<[u8; 32]> {
         None
     }

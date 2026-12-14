@@ -191,7 +191,8 @@ struct File {
 }
 
 enum Contents {
-    Here(Bytes),
+    /// Bytes here, and their SHA-256 once computed.
+    Here(Bytes, OnceCell<[u8; 32]>),
     /// A fetched file: the future of its bytes, which keeps them once they
     /// came, and their SHA-256.
     Fetched(Fetch, [u8; 32]),
@@ -289,7 +290,7 @@ impl File {
     fn of(bytes: Bytes) -> File {
         File {
             size: bytes.len(),
-            contents: Contents::Here(bytes),
+            contents: Contents::Here(bytes, OnceCell::new()),
             hash: OnceCell::new(),
         }
     }
@@ -299,16 +300,17 @@ impl File {
     /// aren't here yet for an empty file.
     fn here(&self) -> Option<Bytes> {
         match &self.contents {
-            Contents::Here(b) => Some(b.clone()),
+            Contents::Here(b, _) => Some(b.clone()),
             Contents::Fetched(f, _) => f.clone().now_or_never()?.ok(),
         }
     }
 
-    /// Its bytes' SHA-256, known without them for a fetched file.
+    /// Its bytes' SHA-256, known without them for a fetched file, and
+    /// computed once for bytes here.
     fn sha(&self) -> [u8; 32] {
         match &self.contents {
             Contents::Fetched(_, sha) => *sha,
-            Contents::Here(b) => sha256(b),
+            Contents::Here(b, sha) => *sha.get_or_init(|| sha256(b)),
         }
     }
 }
@@ -363,7 +365,9 @@ impl Entry {
     fn known_hash(&self) -> Option<[u8; 32]> {
         match self {
             Entry::Dir(d) => d.hash.get().copied(),
-            Entry::File(f) if f.hash.get().is_none() && matches!(f.contents, Contents::Here(_)) => {
+            Entry::File(f)
+                if f.hash.get().is_none() && matches!(f.contents, Contents::Here(..)) =>
+            {
                 None
             }
             _ => Some(self.hash()),
@@ -1571,17 +1575,14 @@ impl FileSystem for TreeFs {
         match self.0.entry(node) {
             Entry::File(f) => match &f.contents {
                 Contents::Fetched(from, _) => Some(from.clone()),
-                Contents::Here(_) => None,
+                Contents::Here(..) => None,
             },
             _ => None,
         }
     }
     fn content_hash(&self, node: usize) -> Option<[u8; 32]> {
         match self.0.entry(node) {
-            Entry::File(f) => match f.contents {
-                Contents::Fetched(_, sha) => Some(sha),
-                Contents::Here(_) => None,
-            },
+            Entry::File(f) => Some(f.sha()),
             _ => None,
         }
     }

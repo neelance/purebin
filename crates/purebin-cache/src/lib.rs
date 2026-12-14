@@ -1048,7 +1048,12 @@ impl Cache {
                     // Trees and outputs have their files' bytes in memory,
                     // shared with the write, not copied.
                     let data = fs.contents(node).ok_or(Errno::EIO)?;
-                    let blob = Ref::of(data.as_slice());
+                    // The tree keeps its files' SHA-256 once computed (its
+                    // own hash needed them): not hashed again.
+                    let blob = match fs.content_hash(node) {
+                        Some(sha) => Ref::with(&sha, data.len()),
+                        None => Ref::of(data.as_slice()),
+                    };
                     if data.len() <= PACKED {
                         small.push((path, data, blob));
                         continue;
@@ -1635,9 +1640,14 @@ struct Ref {
 
 impl Ref {
     fn of(data: &[u8]) -> Ref {
+        Ref::with(&sha256(data), data.len())
+    }
+
+    /// The blob of `size` bytes whose SHA-256 is `sha`.
+    fn with(sha: &[u8; 32], size: usize) -> Ref {
         Ref {
-            hash: hex(&sha256(data)).into_bytes(),
-            size: data.len() as u64,
+            hash: hex(sha).into_bytes(),
+            size: size as u64,
         }
     }
 
