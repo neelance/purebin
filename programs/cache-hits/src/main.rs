@@ -133,7 +133,8 @@ fn argv(k: &mut Kernel) -> (impl Future<Output = Result<(), Failure>> + use<>, i
     );
     let a = echo.run(&["one"]);
     let b = echo.run(&["two"]);
-    (first_failure(&[a, b]), move || {
+    let runs = [a, b];
+    (async move { first_failure(&runs).await }, move || {
         let said = b.output().tree().read("/said.txt");
         let said = said.as_deref().unwrap_or(b"(nothing)\n");
         println!("b said: {}", str::from_utf8(said).unwrap_or("?").trim_end());
@@ -160,7 +161,8 @@ fn labelled(
         purebin_machine::include_aligned!("../bin/conf2"),
         b"one\n",
     );
-    (first_failure(&[a, b, c, d]), move || {
+    let runs = [a, b, c, d];
+    (async move { first_failure(&runs).await }, move || {
         for (name, run, what) in [
             ("a", a, "the first"),
             ("b", b, "the same"),

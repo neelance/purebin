@@ -73,24 +73,21 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
         Tree::empty().file("/stuck", purebin_machine::include_aligned!("../../stuck/bin/stuck")),
     )
     .run(&[]);
-    // The first failure in the given order, whichever is known first.
-    let in_order = first_failure(&[made, shown_run]);
-    let reversed = first_failure(&[shown_run, made]);
-    let mixed = first_failure(&[ok, three, made]);
-    let all_ok = first_failure(&[ok]);
-    // Known only once every code is: a failure before one never known
-    // doesn't answer.
-    let unknown_after = first_failure(&[three, stuck]);
-    let made_alone = wait(made);
-    let exit = wait(shown_run);
     async move {
-        println!("made, shown: {}", shown(Some(in_order.await)));
-        println!("shown, made: {}", shown(Some(reversed.await)));
-        println!("ok, 3, made: {}", shown(Some(mixed.await)));
-        println!("ok: {}", shown(Some(all_ok.await)));
+        // The first failure in the given order, whichever is known first.
+        let in_order = first_failure(&[made, shown_run]).await;
+        println!("made, shown: {}", shown(Some(in_order)));
+        let reversed = first_failure(&[shown_run, made]).await;
+        println!("shown, made: {}", shown(Some(reversed)));
+        let mixed = first_failure(&[ok, three, made]).await;
+        println!("ok, 3, made: {}", shown(Some(mixed)));
+        println!("ok: {}", shown(Some(first_failure(&[ok]).await)));
+        // Known only once every code is: a failure before one never known
+        // doesn't answer.
+        let unknown_after = [three, stuck];
         let first = {
-            let mut a = core::pin::pin!(unknown_after);
-            let mut b = core::pin::pin!(made_alone);
+            let mut a = core::pin::pin!(first_failure(&unknown_after));
+            let mut b = core::pin::pin!(wait(made));
             core::future::poll_fn(|cx| match a.as_mut().poll(cx) {
                 Poll::Ready(_) => Poll::Ready("3, stuck"),
                 Poll::Pending => b.as_mut().poll(cx).map(|_| "made alone"),
@@ -99,6 +96,6 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
         };
         println!("first to answer: {first}");
         println!("made: {}; shown: {}", shown(made.status()), shown(shown_run.status()));
-        exit.await
+        wait(shown_run).await
     }
 }

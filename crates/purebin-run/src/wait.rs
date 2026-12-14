@@ -65,8 +65,8 @@ pub fn until(nodes: Box<[&'static dyn Node]>) -> impl Future<Output = ()> + 'sta
 /// `run`'s exit code, once known: `Ok(())`, its failure, or
 /// [`Failure::BEHIND_FAILURE`] once it's behind a failure (it never
 /// executed). The module's docs.
-pub fn wait(run: &'static Run) -> impl Future<Output = Result<(), Failure>> + 'static {
-    first_failure(&[run])
+pub async fn wait(run: &'static Run) -> Result<(), Failure> {
+    first_failure(&[run]).await
 }
 
 /// `Ok(())` once every one of `runs` is; else the first failure in
@@ -89,29 +89,31 @@ pub fn wait(run: &'static Run) -> impl Future<Output = Result<(), Failure>> + 's
 /// }
 /// ```
 ///
+/// It borrows `runs`, so it's awaited where they are. A future kept for
+/// later (returned, or served) owns them:
+///
+/// ```ignore
+/// let runs = [build, test];
+/// async move { purebin_run::first_failure(&runs).await }
+/// ```
+///
 /// A failure behind another is kept for the kernel's report, which names
 /// what failed if it exits with that code.
-pub fn first_failure(
-    runs: &[&'static Run],
-) -> impl Future<Output = Result<(), Failure>> + use<> {
-    let runs: Box<[&'static Run]> = runs.into();
-    let done = until(runs.iter().map(|&r| r as &'static dyn Node).collect());
-    async move {
-        done.await;
-        graph::in_pass(|| {
-            let mut first = Ok(());
-            for &run in runs.iter() {
-                let code = code_of(run);
-                if first.is_ok() && code.is_err() {
-                    first = code;
-                    if code == Err(Failure::BEHIND_FAILURE) {
-                        graph::behind(run); // why, for the kernel's report
-                    }
+pub async fn first_failure(runs: &[&'static Run]) -> Result<(), Failure> {
+    until(runs.iter().map(|&r| r as &'static dyn Node).collect()).await;
+    graph::in_pass(|| {
+        let mut first = Ok(());
+        for &run in runs {
+            let code = code_of(run);
+            if first.is_ok() && code.is_err() {
+                first = code;
+                if code == Err(Failure::BEHIND_FAILURE) {
+                    graph::behind(run); // why, for the kernel's report
                 }
             }
-            first
-        })
-    }
+        }
+        first
+    })
 }
 
 /// `run`'s code once it's ready or failed: its status, or
