@@ -1079,11 +1079,6 @@ pub struct Stopped {
 }
 
 impl Stopped {
-    /// The stopped process, e.g. to read its descriptors.
-    pub fn process(&self) -> &'static Process {
-        self.process
-    }
-
     /// A new process of `program` going on from where the stopped one
     /// stopped, in a fork of its domain: its memory is shared, each page
     /// copied on its first write; its threads are copies; it keeps the pid
@@ -1100,11 +1095,6 @@ impl Stopped {
         start: impl FnOnce(&'static Process),
     ) -> &'static Process {
         let from = self.process;
-        assert!(
-            !self.threads.is_empty(),
-            "clone_running: {} never ran (exec it instead)",
-            from.program().name()
-        );
         // Shared, as a child's.
         let (argv, info, envp, cwd, modules) = {
             let f = from.state();
