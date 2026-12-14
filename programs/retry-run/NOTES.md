@@ -25,3 +25,13 @@ serve (`Ctx::unsupported`). That abort isn't to be retried
 executes again only when what it read changes. The wait needs it all
 along, so a retry would come within the writer's backoff; the harness
 checks that it executed once, aborted that way, with status 104.
+
+A third tool, "flaky", runs `programs/behind-failure`'s `fail 0`
+(writes `/made.txt`, exits 0) with an `openat` that aborts the first
+execution to be retried (`Process::abort(.., true)`, as a lost
+connection would), and serves the retry's. The retry succeeds: two
+executions, status ok. A run of `show` mounting its output waits
+through the retry (a retrying run isn't ready, not failed: its reader
+isn't behind a failure) and executes once, after the success; it prints
+`show started: made` on fd 1, which is the kernel's stdout, so it's the
+first line of `expected.txt`, before the harness's report.

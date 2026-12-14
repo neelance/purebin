@@ -10,13 +10,22 @@
 //! The tool "refused" runs the same writer, but its `openat` is a call the
 //! kernel doesn't serve (`Ctx::unsupported`): its execution is aborted not
 //! to be retried, so it executes once while the writer's backoff goes on,
-//! though the graph needs it all along. See NOTES.md.
+//! though the graph needs it all along.
+//!
+//! The tool "flaky" (`programs/behind-failure`'s `fail 0`: writes
+//! `/made.txt`, exits 0) has its first execution aborted to be retried, as
+//! a lost connection would be; the retry succeeds. A run of "show"
+//! mounting its output waits through the retry and reads what it made.
+//! See NOTES.md.
 
 #![no_std]
 #![no_main]
 
-use purebin_machine::{Failure, Kernel, clock, println};
-use purebin_posix::fs::Tree;
+use core::str;
+use core::sync::atomic::{AtomicBool, Ordering};
+
+use purebin_machine::{Errno, Failure, Kernel, clock, println};
+use purebin_posix::fs::{Tree, Var};
 use purebin_posix::{fd, mem, process};
 use purebin_run::Tool;
 use purebin_run::execution::State;
@@ -61,12 +70,57 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
     )
     .retry_backoff(50, 1_000, 2);
     let refused = refused.run(&[]);
+
+    // Its first `openat` aborts the execution, to be retried; the retry's
+    // opens are served.
+    static ABORTED_ONCE: AtomicBool = AtomicBool::new(false);
+    let flaky = Tool::new(k, "/bin/fail", |p, fds, files| {
+        let open = files.openat();
+        process::startup(p);
+        mem::heap(p);
+        fd::io(p, fds);
+        purebin_machine::syscalls!(p, {
+            OPENAT => move |ctx, args| {
+                if ABORTED_ONCE.swap(true, Ordering::Relaxed) {
+                    return open(ctx, args);
+                }
+                ctx.caller().abort("flaky: its first execution is aborted", true);
+                Err(Errno::EIO)
+            },
+        });
+    })
+    .mount_read_only(
+        "/bin",
+        Tree::empty().file(
+            "/fail",
+            purebin_machine::include_aligned!("../../behind-failure/bin/fail"),
+        ),
+    )
+    .retry_backoff(50, 1_000, 2);
+    let flaky = flaky.run(&["0"]);
+    let reader = Tool::new(k, "/bin/show", |p, fds, files| {
+        process::startup(p);
+        mem::heap(p);
+        fd::io(p, fds);
+        purebin_machine::syscalls!(p, {
+            OPENAT => files.openat(),
+        });
+    })
+    .mount("/made", flaky.output())
+    .mount_read_only(
+        "/bin",
+        Tree::empty().file(
+            "/show",
+            purebin_machine::include_aligned!("../../behind-failure/bin/show"),
+        ),
+    )
+    .run(&[]);
     let start = clock::uptime_ns();
     async move {
-        // Both runs needed all along: the wait goes on through the
-        // writer's retries, and answers with its last abort (the first
-        // failure in order).
-        let status = purebin_run::first_failure(&[run, refused]).await;
+        // All needed all along: the wait goes on through the retries, and
+        // answers with the writer's last abort (the first failure in
+        // order).
+        let status = purebin_run::first_failure(&[run, refused, flaky, reader]).await;
         // Two waits, 50 and 100 ms: at least 150 ms in all.
         let waited = (clock::uptime_ns() - start) / 1_000_000 >= 150;
         let aborted = matches!(run.last_execution().state, State::Aborted(_));
@@ -80,6 +134,20 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
             "refused: executed {}x, aborted not to be retried: {not_retried}; status {}",
             refused.executions(),
             purebin_run::shown(refused.status())
+        );
+        let made = flaky.output().tree().read("/made.txt");
+        println!(
+            "flaky: executed {}x, then {}; made.txt: {}",
+            flaky.executions(),
+            purebin_run::shown(flaky.status()),
+            str::from_utf8(made.as_deref().unwrap_or(b"(none)\n")).unwrap_or("?").trim_end()
+        );
+        let saw = reader.last_execution().terminal;
+        println!(
+            "show, mounting its output: executed {}x, {}; it printed: {}",
+            reader.executions(),
+            purebin_run::shown(reader.status()),
+            str::from_utf8(&saw).unwrap_or("?").trim_end()
         );
         status
     }
