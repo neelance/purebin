@@ -333,8 +333,10 @@ pub fn pass() -> Option<u64> {
 /// known yet?) then asks each run once, not once per path to it and per
 /// question about it. `changes` counts what may have changed readiness
 /// from outside the graph, as for [`Evaluator::step_for`]: if neither it
-/// nor any node moved since the last step ended, the pass is that step's,
-/// and what its nodes said holds.
+/// nor any node moved since the last pass ended (a step's or an
+/// `in_pass`'s), the pass is that one, and what its nodes said holds.
+/// Else a new one, which the next `in_pass` goes on with the same way: a
+/// reading cut into several calls asks each node once.
 pub fn in_pass<R>(changes: u64, f: impl FnOnce() -> R) -> R {
     let _pass = Pass::begin_after(changes);
     f()
@@ -396,7 +398,7 @@ struct Passes {
     /// Counts advances that changed something (not [`Step::Waits`] or
     /// [`Step::WaitsOutside`]), nested ones too.
     moves: Cell<u64>,
-    /// The last pass of an [`Evaluator`]'s step, as it ended: its id, and
+    /// The last pass, a step's or [`in_pass`]'s, as it ended: its id, and
     /// the counts of moves and of changes from outside then. Zero: none.
     last: Cell<Last>,
 }
@@ -417,7 +419,7 @@ impl Passes {
     }
 }
 
-/// The last pass of an [`Evaluator`]'s step, as it ended ([`Passes`]).
+/// The last pass, as it ended ([`Passes`]).
 #[derive(Clone, Copy)]
 struct Last {
     pass: u64,
@@ -444,8 +446,8 @@ fn passes<R>(f: impl FnOnce(&Passes) -> R) -> R {
 }
 
 /// A pass, under way while it lives. With the count of changes from
-/// outside, if known ([`Evaluator::step_for`]): it's then kept as the last
-/// one when it ends ([`in_pass`] may go on with it).
+/// outside, if known ([`Evaluator::step_for`], [`in_pass`]): it's then
+/// kept as the last one when it ends ([`in_pass`] may go on with it).
 struct Pass(Option<u64>);
 
 impl Pass {
@@ -455,7 +457,7 @@ impl Pass {
         Pass(changes)
     }
     /// The last pass again if nothing moved since it ended and `changes`
-    /// is what it was; else a new one.
+    /// is what it was; else a new one, kept as the last when it ends.
     fn begin_after(changes: u64) -> Pass {
         let again = passes(|s| {
             let last = s.last.get();
@@ -472,7 +474,7 @@ impl Pass {
         if again {
             Pass(None)
         } else {
-            Pass::begin_with(None)
+            Pass::begin_with(Some(changes))
         }
     }
     /// Starts a pass no node has seen.

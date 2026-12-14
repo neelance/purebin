@@ -35,9 +35,15 @@ impl Source {
         }))
     }
 
+    /// A change from outside the graph ([`subsystem::changed`]): a reading
+    /// after it doesn't go on with a pass from before
+    /// ([`purebin_graph::in_pass`]), and the next step asks again.
+    ///
+    /// [`subsystem::changed`]: purebin_machine::subsystem::changed
     fn edit(&self, f: impl FnOnce(&Tree) -> Tree) -> &Self {
         let next = f(&self.tree.borrow());
         *self.tree.borrow_mut() = next;
+        purebin_machine::subsystem::changed();
         self
     }
 
