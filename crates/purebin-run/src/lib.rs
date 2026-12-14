@@ -179,7 +179,7 @@ enum State {
     /// its stage's executions continue.
     Stopped(tool::Taken),
     /// Exit status (an aborted execution's is
-    /// [`EXIT_ABORTED`](purebin_machine::process::EXIT_ABORTED)) and output.
+    /// [`Failure::ABORTED`](purebin_machine::Failure::ABORTED)) and output.
     Ended(u32, Tree),
 }
 
@@ -1043,7 +1043,7 @@ impl From<&'static Run> for In {
 }
 
 /// Its exit status (an aborted execution's is
-/// [`EXIT_ABORTED`](purebin_machine::process::EXIT_ABORTED)), known once it
+/// [`Failure::ABORTED`](purebin_machine::Failure::ABORTED)), known once it
 /// has a result for its inputs as they are. Behind a failure it has none:
 /// [`purebin_graph::status_of`] gives
 /// [`BEHIND_FAILURE`](purebin_graph::BEHIND_FAILURE).

@@ -13,7 +13,7 @@ use alloc::string::String;
 
 use purebin_fetch::download::Downloads;
 use purebin_graph::Node;
-use purebin_machine::{Kernel, println};
+use purebin_machine::{Failure, Kernel, println};
 use purebin_map::Map;
 use purebin_net::Net;
 use purebin_posix::fs::{Source, Tree};
@@ -25,7 +25,7 @@ purebin_machine::entry!(setup);
 /// nixpkgs' hello, from Hydra evaluation 1832688 of `nixpkgs:unstable`.
 const HELLO: &str = purebin_fetch::pin!(aarch64: "/nix/store/cwn3i5s0ad1p1rn9ydg1wd3ql0rm2lri-hello-2.12.3", x86_64: "/nix/store/dcg4mi1h810kl0q5skk995b8nb2idg1g-hello-2.12.3");
 
-fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
     // The goal: two runs of the tool "say" whose exit codes make the
     // kernel's (the first failure: 3), and one nobody needs, which never
     // executes. The second takes the first's output, so it runs after it

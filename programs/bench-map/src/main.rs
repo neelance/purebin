@@ -16,7 +16,7 @@ use alloc::format;
 use alloc::string::String;
 
 use purebin_fetch::download::Downloads;
-use purebin_machine::{Kernel, clock, cores, println};
+use purebin_machine::{Failure, Kernel, clock, cores, println};
 use purebin_map::Map;
 use purebin_net::Net;
 use purebin_node::Node;
@@ -31,7 +31,7 @@ const AT_ONCE: usize = 16;
 /// Rows per item: the work a run does after the snapshot.
 const ROWS: usize = 3000;
 
-fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
     let net = Net::new();
     // For Node's store paths only: the runs always execute.
     let cache = purebin_cache::open(k, net, purebin_cache::host_cache!());
@@ -70,7 +70,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     });
 
     async move {
-        purebin_run::wait(warmup).await;
+        purebin_run::wait(warmup).await?;
         let start = clock::uptime_ns();
         let out = purebin_run::tree(map.reader()).await;
         let code = u32::from(out.is_none());
@@ -86,7 +86,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
                 render.most_at_once(),
             );
         }
-        code
+        purebin_machine::exit::status(code)
     }
 }
 

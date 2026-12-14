@@ -4,13 +4,13 @@
 #![no_main]
 
 use purebin_machine::args::UserPtr;
-use purebin_machine::{Errno, Kernel};
+use purebin_machine::{Errno, Failure, Kernel};
 use purebin_posix::time::Timespec;
 use purebin_posix::{console, fs, process};
 
 purebin_machine::entry!(setup);
 
-fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
     let p = k.process(
         purebin_machine::include_aligned!("../bin/sysinfo"),
         &["sysinfo"],

@@ -8,7 +8,7 @@
 #![no_std]
 #![no_main]
 
-use purebin_machine::Kernel;
+use purebin_machine::{Failure, Kernel};
 use purebin_machine::syscall::Errno;
 use purebin_net::{Net, Sockets};
 use purebin_posix::fs::Tree;
@@ -17,7 +17,7 @@ use purebin_posix::{fd, mem, process, signal};
 
 purebin_machine::entry!(setup);
 
-fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
     let procs = Processes::new();
 
     let child = procs.program(

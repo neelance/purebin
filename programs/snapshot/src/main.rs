@@ -22,7 +22,7 @@ use core::str;
 
 use futures_util::FutureExt;
 use purebin_machine::clock::{Timer, uptime_ns};
-use purebin_machine::{Bytes, Kernel, Process, hash, println};
+use purebin_machine::{Bytes, Failure, Kernel, Process, hash, println};
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{Files, Source, Tree, TreeBuilder, Var};
 use purebin_posix::poll::Poll;
@@ -34,7 +34,7 @@ purebin_machine::entry!(setup);
 
 const SNAP: &[u8] = purebin_machine::include_aligned!("../bin/snap");
 
-fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
     let v0 = Tree::empty().file("/config", b"1");
     let v1 = v0.file("/config", b"2");
     let vx = v0.file("/config", b"x");
@@ -109,9 +109,8 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
             // Each run waited for: `all` is known at the first failure,
             // maybe before the runs after it are.
             for (run, (e, path)) in runs.iter().zip(ENTRIES) {
-                let code = purebin_run::wait(*run).await;
-                if code != 0 {
-                    println!("{e}: exit {code}");
+                if let Err(f) = purebin_run::wait(*run).await {
+                    println!("{e}: exit {}", f.get());
                     continue;
                 }
                 let tree = run.output().tree();
@@ -144,7 +143,9 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
             entries.set(tree);
             println!("-- map: {label}");
             let tree = purebin_run::tree(map.reader()).await;
-            status = status.max(u32::from(tree.is_none()));
+            if tree.is_none() {
+                status = status.and(Err(Failure::code(1)));
+            }
             let tree = tree.unwrap_or_else(Tree::empty);
             for entry in ["a", "b"] {
                 if let Some(out) = tree.read(&alloc::format!("/out/{entry}")) {

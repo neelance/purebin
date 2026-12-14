@@ -14,14 +14,14 @@
 #![no_std]
 #![no_main]
 
-use purebin_machine::{Kernel, println};
+use purebin_machine::{Failure, Kernel, println};
 use purebin_posix::fs::Tree;
 use purebin_posix::{mem, process, signal, thread};
 use purebin_run::{Tool, wait};
 
 purebin_machine::entry!(setup);
 
-fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
     let crash = Tool::new(k, "/bin/crash", |p, _fds, _files| {
         process::startup(p);
         mem::heap(p);
@@ -56,33 +56,33 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     // Its headers, not the segments they point to.
     let truncated = bad("truncated", &crash_elf[..256]);
     async move {
-        let status = wait(crash.run(&["crash"])).await;
+        let status = purebin_machine::exit::code(wait(crash.run(&["crash"])).await);
         println!("crash: exit {status}");
-        let status = wait(crash.run(&["sp0"])).await;
+        let status = purebin_machine::exit::code(wait(crash.run(&["sp0"])).await);
         println!("handler with sp near 0: exit {status}");
-        let status = wait(crash.run(&["ctid"])).await;
+        let status = purebin_machine::exit::code(wait(crash.run(&["ctid"])).await);
         println!("misaligned clear-child-tid: exit {status}");
-        let status = wait(crash.run(&["rip"])).await;
+        let status = purebin_machine::exit::code(wait(crash.run(&["rip"])).await);
         println!("handler returning to a bad pc: exit {status}");
-        let status = wait(crash.run(&["spinner"])).await;
+        let status = purebin_machine::exit::code(wait(crash.run(&["spinner"])).await);
         println!("exit while a thread spins: exit {status}");
         #[cfg(target_arch = "aarch64")]
         {
-            let status = wait(crash.run(&["dit"])).await;
+            let status = purebin_machine::exit::code(wait(crash.run(&["dit"])).await);
             println!("DIT kept through a handler: exit {status}");
         }
         #[cfg(target_arch = "x86_64")]
         {
-            let status = wait(crash.run(&["fs"])).await;
+            let status = purebin_machine::exit::code(wait(crash.run(&["fs"])).await);
             println!("arch_prctl to a bad FS base: exit {status}");
         }
-        let status = wait(script.run(&[])).await;
+        let status = purebin_machine::exit::code(wait(script.run(&[])).await);
         println!("a script as the binary: exit {status}");
-        let status = wait(truncated.run(&[])).await;
+        let status = purebin_machine::exit::code(wait(truncated.run(&[])).await);
         println!("a truncated ELF: exit {status}");
-        let status = wait(crash.run(&[])).await;
+        let status = purebin_machine::exit::code(wait(crash.run(&[])).await);
         println!("after it: exit {status}");
-        status
+        purebin_machine::exit::status(status)
     }
 }
 

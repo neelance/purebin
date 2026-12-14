@@ -103,7 +103,7 @@ pub trait Subsystem {
     /// change from outside (a graph's node behind a failed run); nothing if
     /// it can. When no thread is left and the exit code isn't known, the
     /// kernel names these and exits with
-    /// [`EXIT_BEHIND_FAILURE`](crate::thread::EXIT_BEHIND_FAILURE) instead
+    /// [`Failure::BEHIND_FAILURE`](crate::Failure::BEHIND_FAILURE) instead
     /// of reporting a deadlock.
     fn failed(&self, _report: &mut dyn FnMut(fmt::Arguments<'_>)) {}
     /// Check devices (e.g. a network card for received packets) and the

@@ -668,9 +668,10 @@ impl Process {
     /// Its threads end and subsystems let go of what it held, as at an
     /// exit; `ended()` says why. With `retry`, a tool's run executes again
     /// after a backoff; without, once what it read changes ([`Abort`]).
-    /// A process whose status is the exit code makes the kernel
-    /// exit with [`EXIT_ABORTED`]. Callable from a handler (also one of its
-    /// own: the calling thread doesn't continue), a subsystem or a node.
+    /// A process whose status is the exit code makes the kernel exit with
+    /// [`Failure::ABORTED`](crate::Failure::ABORTED). Callable from a
+    /// handler (also one of its own: the calling thread doesn't continue),
+    /// a subsystem or a node.
     /// `why` is a fixed text, with details in the kernel log; the run's
     /// record keeps it for as long as the record is kept.
     pub fn abort(&'static self, why: &'static str, retry: bool) {
@@ -847,11 +848,6 @@ fn drop_futures(p: &'static Process) {
     let futures = mem::take(&mut p.state().futures);
     drop(futures);
 }
-
-/// A process's code ([`Status`](crate::exit_code::Status)) when its run was
-/// aborted ([`Process::abort`]) and nothing started it again. The kernel
-/// exits with it if its exit code comes from that process.
-pub const EXIT_ABORTED: u32 = 104;
 
 impl Process {
     /// A child process that runs in this process's address space, as a

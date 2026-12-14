@@ -7,6 +7,7 @@ use core::sync::atomic::Ordering::{Acquire, Relaxed, Release};
 use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize};
 use core::{ptr, slice};
 
+use crate::exit::Failure;
 use crate::exit_code::{Goal, goal};
 use crate::process::{self, Abort, Life, Process};
 use crate::program::{Binary, Image, Program, ProgramState};
@@ -187,7 +188,7 @@ impl Kernel {
     /// Runs `server` as a server, for what it does: a process (started at
     /// boot), or a graph (`purebin_run::wait` of a tool's run whose
     /// execution doesn't end). Its code isn't the kernel's exit code.
-    pub fn serve<F: IntoFuture<Output = u32>>(&mut self, server: F)
+    pub fn serve<F: IntoFuture<Output = Result<(), Failure>>>(&mut self, server: F)
     where
         F::IntoFuture: 'static,
     {

@@ -12,7 +12,7 @@ extern crate alloc;
 use alloc::string::String;
 use core::str;
 
-use purebin_machine::{Kernel, Process, println};
+use purebin_machine::{Failure, Kernel, Process, println};
 use purebin_map::Map;
 use purebin_net::Net;
 use purebin_posix::fd::Fds;
@@ -22,7 +22,7 @@ use purebin_run::Tool;
 
 purebin_machine::entry!(setup);
 
-fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
     let v0 = Tree::empty()
         .file("/a.def", b"struct alpha\nfield one\n")
         .file("/b.def", b"struct beta\nfield two\n")
@@ -127,7 +127,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
                 }
             }
             let Some((label, tree)) = edits.next() else {
-                return status;
+                return purebin_machine::exit::status(status);
             };
             input.set(tree);
             println!("-- {label}");

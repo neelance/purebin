@@ -202,11 +202,11 @@ it can do at all (no `purebin-net`, no network code). Harnesses name
 every crate by its name (`purebin_posix::fs::Tree`).
 
 ```rust
-use purebin_machine::{Errno, Kernel};
+use purebin_machine::{Errno, Failure, Kernel};
 
 purebin_machine::entry!(setup);
 
-fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
     let p = k.process(purebin_machine::include_aligned!("../bin/hello"), &["hello"]); // ELF, argv
     p.env(&["HOME=/"]);                                     // optional
 
@@ -238,7 +238,9 @@ purebin_machine::handler! {
 ```
 
 - **Say what to compute.** The kernel's output is its exit code: what
-  `setup` returns, a future of it. `p` is a process's exit status,
+  `setup` returns, a future of it as a result, `Ok(())` or a `Failure`
+  (`purebin_machine::exit`: `?` stops at the first). `p` is a process's
+  exit status,
   `purebin_run::wait(run)` a graph's. `k.serve(..)`
   names a server. `purebin_machine::exit_code`'s docs show the forms
   (`purebin_run::first_failure`, an `async` block of steps) and when a

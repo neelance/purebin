@@ -14,7 +14,7 @@ use core::str;
 
 use purebin_fetch::download::Downloads;
 use purebin_git::Git;
-use purebin_machine::{Kernel, Process, println};
+use purebin_machine::{Failure, Kernel, Process, println};
 use purebin_net::Net;
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{Files, Tree, Var};
@@ -25,7 +25,7 @@ purebin_machine::entry!(setup);
 
 const URL: &str = "https://github.com/octocat/Hello-World";
 
-fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
     let net = Net::new();
     let cache = purebin_cache::open(k, net, purebin_cache::host_cache!());
     cache.use_for_runs();

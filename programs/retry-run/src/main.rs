@@ -15,7 +15,7 @@
 #![no_main]
 
 use purebin_graph::ExitCode;
-use purebin_machine::{Kernel, clock, println};
+use purebin_machine::{Failure, Kernel, clock, println};
 use purebin_posix::fs::Tree;
 use purebin_posix::{fd, mem, process};
 use purebin_run::Tool;
@@ -23,7 +23,7 @@ use purebin_run::execution::State;
 
 purebin_machine::entry!(setup);
 
-fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
     let tool = Tool::new(k, "/bin/writer", |p, fds, files| {
         files.ram_limit(256 << 10); // the writer wants 1 MiB
         process::startup(p);
@@ -77,8 +77,9 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
         let waited = (clock::uptime_ns() - start) / 1_000_000 >= 150;
         let aborted = matches!(run.last_execution().state, State::Aborted(_));
         println!(
-            "writer: executed {}x, the last aborted: {aborted}; waited 150 ms or more: {waited}; status {status}",
-            run.executions()
+            "writer: executed {}x, the last aborted: {aborted}; waited 150 ms or more: {waited}; status {}",
+            run.executions(),
+            purebin_machine::exit::code(status)
         );
         let not_retried = matches!(refused.last_execution().state, State::Aborted(a) if !a.retry);
         println!(

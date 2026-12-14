@@ -9,7 +9,7 @@
 
 use core::str;
 
-use purebin_machine::{Kernel, println};
+use purebin_machine::{Failure, Kernel, println};
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{Files, Reads, Source, Tree, Var};
 use purebin_posix::{console, fd, mem, process};
@@ -112,7 +112,7 @@ purebin_machine::handler! {
     }
 }
 
-fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
     let p = k.process(
         purebin_machine::include_aligned!("../bin/reads"),
         &["reads"],

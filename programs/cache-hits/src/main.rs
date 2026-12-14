@@ -36,7 +36,7 @@ use core::future::Future;
 use core::str;
 
 use purebin_graph::ExitCode;
-use purebin_machine::{Kernel, Process, println};
+use purebin_machine::{Failure, Kernel, Process, println};
 use purebin_net::Net;
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{Files, Source, Tree, Var};
@@ -46,7 +46,7 @@ use purebin_run::{Run, Tool, first_failure, wait};
 
 purebin_machine::entry!(setup);
 
-fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
     let net = Net::new();
     let cache = purebin_cache::open(k, net, purebin_cache::host_cache!());
     cache.use_for_runs();
@@ -57,17 +57,16 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let k_mounts = mounts_tools(k);
     // Each part's report once it's done, before the next starts.
     async move {
-        hits.await;
+        hits.await?;
         println!("== runs that differ only in their arguments");
-        argv.await;
+        argv.await?;
         argv_report();
         println!("== a labelled tool's key");
         let status = labelled.await;
         labelled_report();
         println!("== a label for a tool's mounts");
         let (e, f) = mounts_labelled(k_mounts);
-        wait(e).await;
-        let status = status.max(wait(f).await);
+        let status = status.and(wait(e).await).and(wait(f).await);
         for (name, run, what) in [("e", e, "conf2"), ("f", f, "conf, the same label")] {
             println!("{name} ({what}): status {:?}, out: {}", run.status(), conf_out(run));
         }
@@ -78,7 +77,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
 /// Part 1: `a` and `b`, the same run of two tools with the same binary
 /// (`copy`), and `c`, a run mounting `b`'s output, over two versions of
 /// `/src`.
-fn hits(k: &mut Kernel) -> impl Future<Output = u32> + use<> {
+fn hits(k: &mut Kernel) -> impl Future<Output = Result<(), Failure>> + use<> {
     let v0 = Tree::empty().file("/in.txt", b"one\n");
     let src = Source::new();
     src.set(v0.clone());
@@ -93,7 +92,7 @@ fn hits(k: &mut Kernel) -> impl Future<Output = u32> + use<> {
     // have), and c executes again with b's new output.
     let ran = [a, b, c];
     async move {
-        first_failure(&ran).await;
+        first_failure(&ran).await?;
         src.set(v0.file("/in.txt", b"two\n"));
         println!("-- /src/in.txt edited");
         let status = first_failure(&ran).await;

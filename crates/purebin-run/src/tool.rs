@@ -22,7 +22,8 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 use core::{iter, ptr};
 
 use purebin_graph::{Node, Step};
-use purebin_machine::process::{EXIT_ABORTED, NotStopped, Stopped};
+use purebin_machine::Failure;
+use purebin_machine::process::{NotStopped, Stopped};
 use purebin_machine::subsystem::Subsystem;
 use purebin_machine::syscall::Errno;
 use purebin_machine::{
@@ -1419,7 +1420,7 @@ impl Worker {
             Ended::Killed(signal) => (128 + signal, ExecutionState::Exited(128 + signal)),
             Ended::Aborted(abort) => {
                 purebin_machine::klog!("{}: `{label}` aborted: {}", run.name(), abort.why);
-                (EXIT_ABORTED, ExecutionState::Aborted(abort))
+                (Failure::ABORTED.get(), ExecutionState::Aborted(abort))
             }
         };
         // What it wrote, if it exited: its bytes shared (the tree keeps

@@ -5,14 +5,14 @@
 #![no_main]
 
 use purebin_host::Host;
-use purebin_machine::Kernel;
+use purebin_machine::{Failure, Kernel};
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{Files, Tree};
 use purebin_posix::{fd, mem, process};
 
 purebin_machine::entry!(setup);
 
-fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
     let p = k.process(
         purebin_machine::include_aligned!("../bin/hostfs"),
         &["hostfs"],

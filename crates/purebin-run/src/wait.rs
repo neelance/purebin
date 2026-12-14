@@ -1,12 +1,13 @@
-//! A node's exit code as a future: what the kernel polls (setup returns
-//! it, `k.serve`), and what a harness's own steps await, written as the
-//! `async` block setup returns.
+//! A node's exit code as a future of a result (`Ok(())` or a
+//! [`Failure`]): what the kernel polls (setup returns it, `k.serve`), and
+//! what a harness's own steps await, written as the `async` block setup
+//! returns.
 //!
 //! ```ignore
-//! async move {                                       // returned by setup
-//!     let status = purebin_run::wait(build).await;   // build is evaluated, then this goes on
-//!     println!("build: exit {status}");
-//!     purebin_run::wait(test).await                  // test only now: the kernel's exit code
+//! async move {                                  // returned by setup
+//!     purebin_run::wait(build).await?;          // build is evaluated, then this goes on
+//!     println!("built");
+//!     purebin_run::wait(test).await             // test only now: the kernel's exit code
 //! }
 //! ```
 //!
@@ -31,6 +32,7 @@ use core::future::Future;
 use core::pin::Pin;
 use core::task::{Context, Poll};
 
+use purebin_machine::exit::{self, Failure};
 use purebin_graph::{BEHIND_FAILURE, ExitCode, Node, first_failure as first_of, status_of};
 use purebin_posix::fs::{Tree, Var};
 
@@ -45,8 +47,8 @@ pub fn wait(code: &'static dyn ExitCode) -> Wait {
     first_failure(&[code])
 }
 
-/// 0 once every one of `codes` is 0; else the first one's code, in order,
-/// that isn't, known once it is and every one before it is known: the
+/// `Ok(())` once every one of `codes` is 0; else the first one's code, in
+/// order, that isn't, known once it is and every one before it is known: the
 /// same inputs give the same code, whichever failed first
 /// ([`purebin_graph::first_failure`]). One wait for them all: they're
 /// goals together, evaluated side by side, and their codes are taken
@@ -57,9 +59,11 @@ pub fn wait(code: &'static dyn ExitCode) -> Wait {
 ///
 /// ```ignore
 /// async move {
-///     let status = purebin_run::first_failure(&[build, test]).await;
-///     println!("exit {status}");
-///     status
+///     let result = purebin_run::first_failure(&[build, test]).await;
+///     if let Err(e) = result {
+///         println!("{e}"); // "exit 3"
+///     }
+///     result
 /// }
 /// ```
 pub fn first_failure<C: AsCode + ?Sized>(codes: &[&'static C]) -> Wait {
@@ -96,8 +100,8 @@ pub struct Wait {
 }
 
 impl Future for Wait {
-    type Output = u32;
-    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<u32> {
+    type Output = Result<(), Failure>;
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), Failure>> {
         let Wait { codes, goals } = &mut *self;
         goals.poll(cx, || {
             let status = first_of(codes.iter().map(|&c| status_of(c)))?;
@@ -106,7 +110,7 @@ impl Future for Wait {
                 let first = codes.iter().find(|&&c| status_of(c) != Some(0));
                 graph::behind(*first.expect("a code behind a failure"));
             }
-            Some(status)
+            Some(exit::status(status))
         })
     }
 }
@@ -119,10 +123,10 @@ impl Future for Wait {
 /// ```ignore
 /// async move {
 ///     let Some(tree) = purebin_run::tree(map.reader()).await else {
-///         return 1;
+///         return Err(Failure::BEHIND_FAILURE);
 ///     };
 ///     println!("{} files", tree.files().len());
-///     0
+///     Ok(())
 /// }
 /// ```
 pub fn tree(var: &'static dyn Var) -> TreeWait {

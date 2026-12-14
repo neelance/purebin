@@ -2,7 +2,7 @@
 //! (`user/fail.rs`) writes a file and exits 2, and a run of the tool `show`
 //! (`user/show.rs`) mounts that run's output. A run's output is ready only
 //! after a success, so `show` is behind a failure: it never executes, and
-//! its status (the exit code) is 105 (`EXIT_BEHIND_FAILURE`), not a
+//! its status (the exit code) is 105 (`Failure::BEHIND_FAILURE`), not a
 //! deadlock (103) or an abort (104). The kernel names the failure first.
 //! With the action cache, whose proxy waits for the host for as long as
 //! the kernel runs, too. See NOTES.md.
@@ -10,14 +10,14 @@
 #![no_std]
 #![no_main]
 
-use purebin_machine::Kernel;
+use purebin_machine::{Failure, Kernel};
 use purebin_posix::fs::Tree;
 use purebin_posix::{fd, mem, process};
 use purebin_run::Tool;
 
 purebin_machine::entry!(setup);
 
-fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
     let net = purebin_net::Net::new();
     purebin_cache::open(k, net, purebin_cache::host_cache!()).use_for_runs();
     let fail = Tool::new(k, "/bin/fail", |p, fds, files| {

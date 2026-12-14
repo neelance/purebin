@@ -17,7 +17,7 @@ use alloc::string::String;
 use core::cell::Cell;
 
 use purebin_graph::{Node, Step};
-use purebin_machine::{Kernel, println};
+use purebin_machine::{Failure, Kernel, println};
 use purebin_posix::fs::{Source, Tree, Var};
 use purebin_posix::{fd, mem, process, thread};
 use purebin_run::execution::State;
@@ -72,7 +72,7 @@ impl Node for EditWhileRunning {
     }
 }
 
-fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
     let v0 = Tree::empty()
         .file("/a.txt", b"a1\n")
         .file("/b.txt", b"b1\n");

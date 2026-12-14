@@ -1851,10 +1851,10 @@ fn new(name: &str, source: &Path) -> ExitCode {
             format!(
                 "//! Kernel for `{bin_name}`. See NOTES.md for the shortcuts taken.\n\n\
              #![no_std]\n#![no_main]\n\n\
-             use purebin_machine::Kernel;\n\
+             use purebin_machine::{{Failure, Kernel}};\n\
              \n\
              purebin_machine::entry!(setup);\n\n\
-             fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {{\n    \
+             fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {{\n    \
              let p = k.process(purebin_machine::include_aligned!(\"../bin/{bin_name}\"), &[\"{bin_name}\"]);\n    \
              // `cargo xtask run {name}` stops at the first syscall without a handler\n    \
              // and suggests one. Register handlers here, one per line:\n    \

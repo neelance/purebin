@@ -31,10 +31,10 @@ pub(crate) fn final_status() -> Option<u32> {
 }
 
 /// Exits with `code`, the exit code's. Behind a failure
-/// ([`EXIT_BEHIND_FAILURE`](crate::thread::EXIT_BEHIND_FAILURE): a run
+/// ([`Failure::BEHIND_FAILURE`](crate::Failure::BEHIND_FAILURE): a run
 /// whose input failed never executed), it names the failures first.
 pub(crate) fn exit(code: u32) -> ! {
-    if code == crate::thread::EXIT_BEHIND_FAILURE {
+    if code == crate::exit::Failure::BEHIND_FAILURE.get() {
         crate::klog!("STOPPED behind a failure; what failed:");
         failures(&mut |why| crate::klog!("  {why}"));
     }

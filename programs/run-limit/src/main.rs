@@ -13,7 +13,7 @@ extern crate alloc;
 
 use alloc::format;
 
-use purebin_machine::{Kernel, Process, println};
+use purebin_machine::{Failure, Kernel, Process, println};
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{Files, Tree, Var};
 use purebin_posix::{fd, mem, process, thread};
@@ -23,7 +23,7 @@ purebin_machine::entry!(setup);
 
 const NAP: &[u8] = purebin_machine::include_aligned!("../bin/nap");
 
-fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
     let limited = Tool::new(k, "/bin/nap", c_syscalls)
         .mount("/", Tree::empty().dir("/work"))
         .mount_read_only("/bin", Tree::empty().file("/nap", NAP))
@@ -63,7 +63,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
             in_work(limited),
             in_work(free)
         );
-        println!("exit {status}");
+        println!("exit {}", purebin_machine::exit::code(status));
         status
     }
 }

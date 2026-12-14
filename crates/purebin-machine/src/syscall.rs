@@ -25,9 +25,6 @@ use crate::{
 /// Build with the `trace` feature (`cargo xtask trace`) to log every syscall.
 pub const TRACE: bool = cfg!(feature = "trace");
 
-/// Exit code when the program makes a syscall nobody implemented (strict mode).
-pub const EXIT_UNIMPLEMENTED: u32 = 102;
-
 /// A Linux error number. Handlers return `Err(Errno::...)`, and the program
 /// sees `-errno`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -813,7 +810,7 @@ fn stop(nr: usize, call: &Line, at: At) -> ! {
         ),
     }
     klog!("  or call p.permissive() to return -ENOSYS for every unimplemented syscall");
-    crate::exit(EXIT_UNIMPLEMENTED)
+    crate::exit(crate::Failure::UNIMPLEMENTED.get())
 }
 
 /// Formats `name(arg, arg, ...)`, showing strings that arguments point to.

@@ -13,7 +13,7 @@
 #![no_std]
 #![no_main]
 
-use purebin_machine::{Kernel, Process, println};
+use purebin_machine::{Failure, Kernel, Process, println};
 use purebin_net::Net;
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{Files, Source, Tree, Var};
@@ -22,7 +22,7 @@ use purebin_run::Tool;
 
 purebin_machine::entry!(setup);
 
-fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
     let net = Net::new();
     let cache = purebin_cache::open(k, net, purebin_cache::host_cache!());
     cache.use_for_runs();
@@ -80,9 +80,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
             if step == 0 {
                 // Only the part `sum` read is stored, not all of `make`'s
                 // output, which `again` was given but didn't read.
-                if purebin_run::wait(again).await != 0 {
-                    return 1;
-                }
+                purebin_run::wait(again).await?;
                 let all = make.output().tree();
                 println!(
                     "make's output stored: all of it {}, its /out {}",

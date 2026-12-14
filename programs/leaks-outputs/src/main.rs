@@ -14,7 +14,7 @@ use alloc::boxed::Box;
 use alloc::string::String;
 use core::cell::Cell;
 
-use purebin_machine::{Kernel, heap, mmu, println};
+use purebin_machine::{Failure, Kernel, heap, mmu, println};
 use purebin_posix::fs::{Item, Source, Tree, Var};
 use purebin_posix::{fd, process};
 use purebin_run::Tool;
@@ -36,7 +36,7 @@ fn in_use() -> (usize, usize) {
     (heap::stats().in_use, mmu::RAM_SIZE - mmu::free_memory())
 }
 
-fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
     // An input that changes before every execution, so the run's view of
     // it and the latest one are replaced each time.
     let input = Source::new();
@@ -61,7 +61,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let first: &'static Cell<(usize, usize)> = Box::leak(Box::new(Cell::new((0, 0))));
     async move {
         for n in 0..99 {
-            purebin_run::wait(run).await;
+            purebin_run::wait(run).await?;
             if n == 9 {
                 // Measured with what's shown alive, as it is at the end.
                 let _shown = shown(out);

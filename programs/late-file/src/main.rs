@@ -8,7 +8,7 @@
 
 use futures_util::FutureExt;
 use purebin_machine::clock::{Timer, uptime_ns};
-use purebin_machine::{Bytes, Kernel, hash};
+use purebin_machine::{Bytes, Failure, Kernel, hash};
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{Files, TreeBuilder};
 use purebin_posix::{fd, mem, process, signal};
@@ -21,7 +21,7 @@ const SIGUSR1: u32 = 10;
 const SIGNAL_AFTER: u64 = 50_000_000;
 const BYTES_AFTER: u64 = 100_000_000;
 
-fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
     let p = k.process(purebin_machine::include_aligned!("../bin/late"), &["late"]);
     // `abc`, BYTES_AFTER they're first asked for, and SIGUSR1 for the
     // process SIGNAL_AFTER then.

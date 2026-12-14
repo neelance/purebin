@@ -7,7 +7,7 @@
 #![no_main]
 
 use purebin_machine::syscall::Errno;
-use purebin_machine::{Kernel, Process, println};
+use purebin_machine::{Failure, Kernel, Process, println};
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{Files, Source, Tree};
 use purebin_posix::spawn::Processes;
@@ -15,7 +15,7 @@ use purebin_posix::{fd, mem, process, signal};
 
 purebin_machine::entry!(setup);
 
-fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
     let procs = Processes::new();
     let src = Source::new();
     src.file("/in.txt", b"one\n");

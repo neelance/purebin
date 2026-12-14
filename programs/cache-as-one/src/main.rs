@@ -8,7 +8,7 @@
 #![no_std]
 #![no_main]
 
-use purebin_machine::{Kernel, Process, println};
+use purebin_machine::{Failure, Kernel, Process, println};
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{Files, Source, Tree};
 use purebin_posix::{fd, fs, mem, process, thread};
@@ -18,7 +18,7 @@ purebin_machine::entry!(setup);
 
 const COPY: &[u8] = purebin_machine::include_aligned!("../../cache-hits/bin/copy");
 
-fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
     let v0 = Tree::empty()
         .file("/in.txt", b"in\n")
         .file("/other.txt", b"other\n");

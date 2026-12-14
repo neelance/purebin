@@ -13,7 +13,7 @@ use alloc::string::String;
 
 use purebin_fetch::download::Downloads;
 use purebin_graph::{ExitCode, Node};
-use purebin_machine::{Bytes, Kernel, print, println};
+use purebin_machine::{Bytes, Failure, Kernel, print, println};
 use purebin_net::{Net, Sockets};
 use purebin_posix::fs::{Source, Tree, Var};
 use purebin_posix::{fd, fs, process};
@@ -22,7 +22,7 @@ use purebin_run::{Run, Tool};
 
 purebin_machine::entry!(setup);
 
-fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
     // The app's versions, each a tree made from the last one by one edit,
     // labelled with what changed and what should happen.
     let v0 = Tree::empty()
@@ -130,7 +130,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
             // The client's and npm's codes, again until the server serves
             // and said so (the server is a goal for good: `k.serve`).
             loop {
-                purebin_run::first_failure(&[get, s.npm]).await;
+                let _ = purebin_run::first_failure(&[get, s.npm]).await; // read below
                 let terminal = s.server.last_execution().terminal;
                 let said = terminal.windows(LISTENING.len()).any(|w| w == LISTENING);
                 if serving.ready() && said && s.npm.status().is_some() {

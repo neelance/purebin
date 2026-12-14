@@ -92,7 +92,7 @@ pub trait Node: Any {
 
 /// The exit code of what's behind a failure ([`Node::failed`]) and has no
 /// code of its own: a run that never executed. The machine's
-/// `EXIT_BEHIND_FAILURE`.
+/// `Failure::BEHIND_FAILURE`.
 pub const BEHIND_FAILURE: u32 = 105;
 
 /// What a node's [`advance`](Node::advance) did.

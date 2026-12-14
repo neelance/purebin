@@ -24,7 +24,7 @@ use core::{iter, str};
 use purebin_fetch::download::Downloads;
 use purebin_git::syscalls;
 use purebin_machine::syscall::Errno;
-use purebin_machine::{Bytes, Kernel, Process, print, println};
+use purebin_machine::{Bytes, Failure, Kernel, Process, print, println};
 use purebin_net::{Net, Sockets};
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{Dev, Files, Tree, Var};
@@ -47,7 +47,7 @@ const GETTEXT: &str = purebin_fetch::pin!(aarch64: "/nix/store/p48i8r1f56nis1a60
 /// Mozilla's CA bundle (nixpkgs' cacert 3.131.1).
 const CACERT: &str = purebin_fetch::pin!(aarch64: "/nix/store/7vkkfpyfh7h96xapfqsnk3m6g998q17c-nss-cacert-3.131.1", x86_64: "/nix/store/59xjwn1gim9ig7vq4fsad01rkmz31ry2-nss-cacert-3.131.1");
 
-fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
     let net = Net::new();
     let cache = purebin_cache::open(k, net, purebin_cache::host_cache!());
     // One network: the downloads' and git-remote-https' connections.
@@ -260,10 +260,10 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     async move {
         let mut status = 0;
         for (n, &run) in runs.iter().enumerate() {
-            status = purebin_run::wait(run).await;
+            status = purebin_machine::exit::code(purebin_run::wait(run).await);
             report(run, n, status);
         }
-        status
+        purebin_machine::exit::status(status)
     }
 }
 

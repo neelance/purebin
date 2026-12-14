@@ -15,7 +15,7 @@ use alloc::vec::Vec;
 use core::cell::Cell;
 
 use purebin_graph::{ExitCode, Node, Step};
-use purebin_machine::{Kernel, Subsystem, println};
+use purebin_machine::{Failure, Kernel, Subsystem, println};
 
 purebin_machine::entry!(setup);
 
@@ -80,7 +80,7 @@ impl ExitCode for Ask {
     }
 }
 
-fn setup(_k: &mut Kernel) -> impl IntoFuture<Output = u32> {
+fn setup(_k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
     purebin_machine::register_subsystem(&OUTSIDE);
     let asks: Vec<&'static Ask> = (0..ASKS)
         .map(|i| {
@@ -95,8 +95,9 @@ fn setup(_k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     async move {
         let status = all.await;
         println!(
-            "{ASKS} asks answered in {} round(s); exit {status}",
-            OUTSIDE.rounds.get()
+            "{ASKS} asks answered in {} round(s); exit {}",
+            OUTSIDE.rounds.get(),
+            purebin_machine::exit::code(status)
         );
         status
     }

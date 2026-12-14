@@ -18,7 +18,7 @@ use alloc::vec::Vec;
 use core::str;
 
 use purebin_graph::ExitCode;
-use purebin_machine::{Kernel, Process, println};
+use purebin_machine::{Failure, Kernel, Process, println};
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{Files, Item, Source, Tree, Var};
 use purebin_posix::{fd, process};
@@ -42,7 +42,7 @@ fn show(name: &str, tree: &Tree) {
     }
 }
 
-fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
     let first = Tree::empty()
         .file("/a.txt", b"a\n")
         .file("/b.txt", b"b\n")

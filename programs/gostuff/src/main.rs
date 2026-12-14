@@ -16,7 +16,7 @@ use alloc::vec::Vec;
 
 use purebin_fetch::download::Downloads;
 use purebin_machine::syscall::{Ctx, Errno, SysResult};
-use purebin_machine::{Kernel, Process};
+use purebin_machine::{Failure, Kernel, Process};
 use purebin_net::Net;
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{Dev, Files, Source, Tree};
@@ -53,7 +53,7 @@ const ENV: &[&str] = &[
     "PATH=/usr/bin",
 ];
 
-fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
     let net = Net::new();
     let cache = purebin_cache::open(k, net, purebin_cache::host_cache!());
     cache.use_for_runs(); // the build answered from the cache when it can be

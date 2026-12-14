@@ -88,7 +88,7 @@ impl Subsystem for Graph {
 }
 
 const _: () =
-    assert!(purebin_graph::BEHIND_FAILURE == purebin_machine::thread::EXIT_BEHIND_FAILURE);
+    assert!(purebin_graph::BEHIND_FAILURE == purebin_machine::Failure::BEHIND_FAILURE.get());
 
 /// The longest (ns) one call of the scheduler takes, past the node it is
 /// at. The kernel acts in batches of calls while no thread can run, and

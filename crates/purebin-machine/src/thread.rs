@@ -35,9 +35,9 @@
 //! expects work from outside
 //! ([`Subsystem::keeps_alive`](crate::Subsystem::keeps_alive)). Otherwise
 //! it exits if no thread is left, else reports a deadlock and exits with
-//! [`EXIT_DEADLOCK`]. With no thread left and the exit code unknown because
+//! [`Failure::DEADLOCK`]. With no thread left and the exit code unknown because
 //! what it needs waits behind a failure, it names the failures and exits
-//! with [`EXIT_BEHIND_FAILURE`]. `pick` is the one place this is decided.
+//! with [`Failure::BEHIND_FAILURE`]. `pick` is the one place this is decided.
 //!
 //! A process's main thread has its pid as thread id. Single-threaded
 //! programs take the same path, the timer included: most kernels run more
@@ -72,7 +72,7 @@
 //! - A future that waits for the host says so, so the kernel polls the
 //!   devices; one that doesn't counts as nothing to move. A future that
 //!   does depend on the program (on the thread a snapshot stopped) is then
-//!   reported as a deadlock ([`EXIT_DEADLOCK`]), naming it.
+//!   reported as a deadlock ([`Failure::DEADLOCK`]), naming it.
 //!
 //! **For another program, or a descriptor** (a pipe, a socket, also one to
 //! the Mac, a futex, a child): the handler blocks on a `u64` key
@@ -107,19 +107,12 @@ use crate::process::{Label, LabelOf, Process};
 use crate::syscall::Errno;
 use crate::trap::TrapFrame;
 use crate::mmu::UserAddr;
+use crate::exit::Failure;
 use crate::{clock, goals, irq, klog, mmu, nr, process, signal, simd, subsystem, syscall};
 
 /// Thread slots the table starts with, in the kernel image; it grows
 /// beyond in memory from the page allocator ([`Slots::grow`]).
 const FIRST_SLOTS: usize = 256;
-/// Exit code when every thread is blocked and nothing can wake any of them.
-pub const EXIT_DEADLOCK: u32 = 103;
-/// Exit code of what is behind a failure: a run whose input failed (a
-/// program mounting a failed run's output) never executes, and this is its
-/// code (`purebin_graph::BEHIND_FAILURE`). Also the kernel's when nothing
-/// can run and the exit code waits behind a failure. The failures are
-/// reported first ([`Subsystem::failed`](crate::Subsystem::failed)).
-pub const EXIT_BEHIND_FAILURE: u32 = 105;
 /// How long (ns) a thread runs before giving way to another runnable one.
 pub const SLICE_NS: u64 = 10_000_000;
 
@@ -1630,10 +1623,10 @@ fn finish() -> ! {
                 "STOPPED behind a failure: no thread is left, and the exit code waits; what failed:"
             );
             goals::failures(&mut |why| klog!("  {why}"));
-            crate::exit(EXIT_BEHIND_FAILURE)
+            crate::exit(Failure::BEHIND_FAILURE.get())
         }
         klog!("DEADLOCK: no thread is left, and the exit code isn't known");
-        crate::exit(EXIT_DEADLOCK)
+        crate::exit(Failure::DEADLOCK.get())
     }
     deadlock()
 }
@@ -1661,7 +1654,7 @@ fn deadlock() -> ! {
             klog!("  {Label}thread {tid}: {name} waiting on {:#x}, at {at}", w.key);
         }
     }
-    crate::exit(EXIT_DEADLOCK)
+    crate::exit(Failure::DEADLOCK.get())
 }
 
 /// True if the calling core holds the thread table's lock.

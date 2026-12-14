@@ -514,7 +514,7 @@ fn kernel_interrupt(v: u64) {
 /// waiting for one it holds would hang instead of reporting.
 fn fatal_trap(frame: &TrapFrame) -> ! {
     report_fault("KERNEL FAULT", frame);
-    exit(crate::KERNEL_PANIC_EXIT_CODE)
+    exit(crate::Failure::PANIC.get())
 }
 
 /// A program's exception, syscall or interrupt, under its domain's lock.

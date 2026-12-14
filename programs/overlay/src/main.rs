@@ -7,14 +7,14 @@
 #![no_std]
 #![no_main]
 
-use purebin_machine::{Kernel, println};
+use purebin_machine::{Failure, Kernel, println};
 use purebin_posix::fs::Tree;
 use purebin_posix::{fd, process};
 use purebin_run::Tool;
 
 purebin_machine::entry!(setup);
 
-fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
     let input = Tree::empty()
         .file("/a.txt", b"one\n")
         .file("/b.txt", b"two\n")
@@ -57,7 +57,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let first = tool.run(&[]);
     let again = tool.run(&["again"]);
     async move {
-        purebin_run::wait(first).await;
+        purebin_run::wait(first).await?;
         let code = purebin_run::wait(again).await;
         // What a rename or a truncation keeps of the input is read: a
         // change to it changes the output.

@@ -13,14 +13,14 @@ use core::str;
 
 use purebin_fetch::download::Downloads;
 use purebin_git::Git;
-use purebin_machine::{Kernel, println};
+use purebin_machine::{Failure, Kernel, println};
 use purebin_net::Net;
 
 purebin_machine::entry!(setup);
 
 const URL: &str = "https://github.com/octocat/Hello-World";
 
-fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
     // The revision is an argument, not part of the kernel. It reaches
     // cached runs only through the checkout's tree, a tracked input whose
     // reads are in their records. Hence `tracked`: every commit shares this
@@ -44,7 +44,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     async move {
         let Some(tree) = purebin_run::tree(src).await else {
             println!("{URL}: the checkout failed");
-            return 1;
+            return Err(Failure::code(1));
         };
         println!("{URL} at {}", src.commit().unwrap_or_default());
         for path in tree.files() {
@@ -56,6 +56,6 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
                 println!("    {line}");
             }
         }
-        0
+        Ok(())
     }
 }

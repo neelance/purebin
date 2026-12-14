@@ -1,5 +1,6 @@
 //! The kernel's output: its exit code. The harness's `setup` returns
-//! where it comes from ([`entry!`](crate::entry)): a future of the code,
+//! where it comes from ([`entry!`](crate::entry)): a future of the code
+//! as a result (`Ok(())` or a [`Failure`]),
 //! such as a process (its exit status), a graph's (`purebin_run::wait`),
 //! or an `async` block of steps. The kernel polls it at boot and whenever
 //! its idle work runs, and exits with the code once it's ready and
@@ -9,7 +10,7 @@
 //! p                                                         // p's exit status
 //! purebin_run::wait(tool.mount("/src", src).run(&[]))     // a graph's code
 //! purebin_run::first_failure(&[a, b])                      // 0 once both are; else the first failure in order
-//! async move { /* wait, report, return a code */ }          // steps one after another
+//! async move { /* wait, report, return a result */ }        // steps one after another
 //! ```
 //!
 //! A process and a graph meet only here: a process isn't a node of the
@@ -31,7 +32,8 @@ use alloc::boxed::Box;
 
 use crate::cores::KernelLocked;
 use crate::kernel;
-use crate::process::{self, Process};
+use crate::exit::{self, Failure};
+use crate::process::Process;
 
 /// A future the kernel polls, kept with its code once ready (a future
 /// isn't polled again after that).
@@ -44,7 +46,9 @@ pub(crate) trait Goal {
 }
 
 /// `future` as a goal, kept for good.
-pub(crate) fn goal(future: impl Future<Output = u32> + 'static) -> &'static dyn Goal {
+pub(crate) fn goal(
+    future: impl Future<Output = Result<(), Failure>> + 'static,
+) -> &'static dyn Goal {
     Box::leak(Box::new(Polled {
         future: RefCell::new(future),
         code: Cell::new(None),
@@ -56,7 +60,7 @@ struct Polled<F> {
     code: Cell<Option<u32>>,
 }
 
-impl<F: Future<Output = u32>> Goal for Polled<F> {
+impl<F: Future<Output = Result<(), Failure>>> Goal for Polled<F> {
     fn poll(&self) -> Option<u32> {
         if self.code.get().is_none() {
             // SAFETY: the table ignores the pointer.
@@ -65,8 +69,8 @@ impl<F: Future<Output = u32>> Goal for Polled<F> {
             let mut future = self.future.borrow_mut();
             // SAFETY: it lives for good where `goal` put it, never moved.
             let future = unsafe { Pin::new_unchecked(&mut *future) };
-            if let Poll::Ready(code) = future.poll(&mut cx) {
-                self.code.set(Some(code));
+            if let Poll::Ready(result) = future.poll(&mut cx) {
+                self.code.set(Some(exit::code(result)));
             }
         }
         self.code.get()
@@ -99,7 +103,7 @@ static VTABLE: RawWakerVTable = RawWakerVTable::new(
 /// and nothing more can happen, the kernel exits with it, also while a
 /// server or a run it doesn't depend on still runs or watches.
 #[doc(hidden)]
-pub fn set<F: IntoFuture<Output = u32>>(code: F)
+pub fn set<F: IntoFuture<Output = Result<(), Failure>>>(code: F)
 where
     F::IntoFuture: 'static,
 {
@@ -121,11 +125,10 @@ pub(crate) fn known() -> Option<u32> {
 /// What setup returned.
 static RESULT: KernelLocked<Cell<Option<&'static dyn Goal>>> = KernelLocked::new(Cell::new(None));
 
-/// A process's exit status, or
-/// [`EXIT_ABORTED`](crate::process::EXIT_ABORTED) for an aborted run; it
-/// starts when first polled.
+/// A process's exit status as a result ([`exit::status`]), or
+/// [`Failure::ABORTED`] for an aborted run; it starts when first polled.
 impl IntoFuture for &'static Process {
-    type Output = u32;
+    type Output = Result<(), Failure>;
     type IntoFuture = Status;
     fn into_future(self) -> Status {
         Status {
@@ -142,14 +145,14 @@ pub struct Status {
 }
 
 impl Future for Status {
-    type Output = u32;
-    fn poll(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<u32> {
+    type Output = Result<(), Failure>;
+    fn poll(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Result<(), Failure>> {
         if !self.started {
             self.started = true;
             self.process.start();
         }
         match self.process.ended() {
-            Some(e) => Poll::Ready(e.status().unwrap_or(process::EXIT_ABORTED)),
+            Some(e) => Poll::Ready(e.status().map_or(Err(Failure::ABORTED), exit::status)),
             None => Poll::Pending,
         }
     }

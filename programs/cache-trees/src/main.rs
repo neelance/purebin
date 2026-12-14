@@ -25,7 +25,7 @@ use core::task::Poll;
 
 use purebin_cache::{Cache, Lookup};
 use purebin_graph::{ExitCode, Node, Step};
-use purebin_machine::{Bytes, Kernel, Process, hash, println};
+use purebin_machine::{Bytes, Failure, Kernel, Process, hash, println};
 use purebin_net::Net;
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{Files, Tree, TreeBuilder, Var};
@@ -34,7 +34,7 @@ use purebin_run::{Engine, Tool};
 
 purebin_machine::entry!(setup);
 
-fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
     let net = Net::new();
     let cache = purebin_cache::open(k, net, purebin_cache::host_cache!());
     let big = tree();
@@ -112,23 +112,24 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     // once both have: their answers come in either order.
     let forged = forged(cache);
     async move {
-        purebin_run::first_failure(&read).await;
+        let _ = purebin_run::first_failure(&read).await; // each says its own
         read.iter().for_each(|r| r.say());
-        purebin_run::wait(again).await;
+        let _ = purebin_run::wait(again).await;
         again.say();
-        purebin_run::wait(part).await;
+        let _ = purebin_run::wait(part).await;
         part.say();
         let code = purebin_run::wait(wrote).await;
         let out = wrote.outcome().map_or_else(Tree::empty, |(_, t)| t);
         let same = Tree::overlay(&[again.tree.clone(), out.at("/in")]).hash() == expected;
         println!(
-            "a file written, overlaid on unwritten ones (exit {code}): the rest {}",
+            "a file written, overlaid on unwritten ones (exit {}): the rest {}",
+            purebin_machine::exit::code(code),
             if same { "kept as they were" } else { "changed" }
         );
         let code = purebin_run::wait(sum).await;
         // Last, as a blob found damaged is lost for the boot: a manifest
         // whose `p` line puts a file where its bytes aren't.
-        purebin_run::wait(forged).await;
+        let _ = purebin_run::wait(forged).await;
         forged.say();
         code
     }

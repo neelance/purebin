@@ -19,7 +19,7 @@ use core::task::Poll;
 use futures_channel::oneshot;
 use futures_util::FutureExt;
 use purebin_machine::syscall::{Ctx, Errno, SysResult};
-use purebin_machine::{Bytes, Kernel, Process, hash, println};
+use purebin_machine::{Bytes, Failure, Kernel, Process, hash, println};
 use purebin_posix::fd::{Fds, S_IFDIR, S_IFLNK};
 use purebin_posix::fs::{
     Access, FileSystem, Files, Item, Listed, Listing, Load, Lost, Source, Tree,
@@ -29,7 +29,7 @@ use purebin_posix::{fd, mem, process};
 
 purebin_machine::entry!(setup);
 
-fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
     let t1 = Tree::empty()
         .file("/src/a.txt", b"alpha\n")
         .file("/doc/readme", b"read me\n");

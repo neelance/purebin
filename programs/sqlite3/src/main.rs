@@ -9,7 +9,7 @@
 
 use purebin_fetch::download::Downloads;
 use purebin_fetch::nix::Closure;
-use purebin_machine::Kernel;
+use purebin_machine::{Failure, Kernel};
 use purebin_net::Net;
 use purebin_posix::fs::Tree;
 use purebin_posix::{fs, mem, process, random, signal, time};
@@ -21,7 +21,7 @@ const SQLITE: &str = purebin_fetch::pin!(aarch64: "/nix/store/i6fk2nqxjy27jdsbz6
 
 purebin_machine::entry!(setup);
 
-fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
     let net = Net::new();
     let cache = purebin_cache::open(k, net, purebin_cache::host_cache!());
     let downloads = Downloads::new(k, cache, net);
@@ -44,7 +44,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     );
     // The second starts once the first ended.
     async move {
-        purebin_run::wait(read).await;
+        purebin_run::wait(read).await?;
         purebin_run::wait(write).await
     }
 }

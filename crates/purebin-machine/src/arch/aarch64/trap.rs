@@ -310,7 +310,7 @@ fn fatal_trap(kind: u64, esr: u64, far: u64, frame: &mut TrapFrame) -> ! {
             KIND_NAMES[kind as usize & 15]
         );
     }
-    exit(crate::KERNEL_PANIC_EXIT_CODE)
+    exit(crate::Failure::PANIC.get())
 }
 
 /// A program's synchronous exception (8: a syscall, a fault) or interrupt

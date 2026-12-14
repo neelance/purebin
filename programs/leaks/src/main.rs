@@ -12,7 +12,7 @@ use alloc::boxed::Box;
 use core::cell::Cell;
 
 use purebin_machine::syscall::{Ctx, Errno, SysResult};
-use purebin_machine::{Kernel, heap, mmu, println};
+use purebin_machine::{Failure, Kernel, heap, mmu, println};
 use purebin_posix::fs::Tree;
 use purebin_posix::spawn::Processes;
 use purebin_posix::{fd, mem, process, signal};
@@ -24,7 +24,7 @@ fn in_use() -> (usize, usize) {
     (heap::stats().in_use, mmu::RAM_SIZE - mmu::free_memory())
 }
 
-fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
     let procs = Processes::new();
     let elf = purebin_machine::include_aligned!("../bin/spawner");
     let child = procs.program(k, "child", elf, |p, _fds, _files| {

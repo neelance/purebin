@@ -7,14 +7,14 @@
 #![no_main]
 
 use purebin_fetch::download::Downloads;
-use purebin_machine::Kernel;
+use purebin_machine::{Failure, Kernel};
 use purebin_net::Net;
 use purebin_node::Node;
 use purebin_posix::fs::Tree;
 
 purebin_machine::entry!(setup);
 
-fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
     let net = Net::new();
     let cache = purebin_cache::open(k, net, purebin_cache::host_cache!());
     let downloads = Downloads::new(k, cache, net);
@@ -29,7 +29,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
     let jit = tool.run(&["/bench/bench.js"]);
     let jitless = tool.run(&["--jitless", "/bench/bench.js"]);
     async move {
-        purebin_run::wait(jit).await;
+        purebin_run::wait(jit).await?;
         purebin_run::wait(jitless).await
     }
 }

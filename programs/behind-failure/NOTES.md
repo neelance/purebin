@@ -5,7 +5,7 @@ A program behind a failed run. The tool "fail" (`user/fail.rs`) writes
 that run's output at `/made` and would print it. A run's output is ready
 only after a success (`Run::output`), so `show`'s run is behind a failure
 (`Node::failed`, computed from its input): it never executes, and its
-status, the kernel's exit code, is 105 (`EXIT_BEHIND_FAILURE`), telling
+status, the kernel's exit code, is 105 (`Failure::BEHIND_FAILURE`), telling
 it apart from a deadlock (103). The kernel names what failed first
 (`Node::why_failed`: "`fail` (fail) failed (exit 2)"). It uses the action
 cache: its proxy, a helper process (`Process::helper`), waits for the

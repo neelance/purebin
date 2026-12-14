@@ -6,7 +6,7 @@
 
 use core::str;
 
-use purebin_machine::{Kernel, println};
+use purebin_machine::{Failure, Kernel, println};
 use purebin_map::Map;
 use purebin_net::Net;
 use purebin_posix::fs::{Source, Tree};
@@ -15,7 +15,7 @@ use purebin_run::Tool;
 
 purebin_machine::entry!(setup);
 
-fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
     let input = Source::new();
     input
         .file("/a.txt", b"from a\n")
@@ -69,6 +69,6 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
                 .trim_end()
         );
         println!("slowcopy ran {}x", copy.runs());
-        status
+        purebin_machine::exit::status(status)
     }
 }

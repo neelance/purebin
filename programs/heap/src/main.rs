@@ -14,11 +14,11 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::alloc::Layout;
 
-use purebin_machine::{Kernel, heap, println};
+use purebin_machine::{Failure, Kernel, heap, println};
 
 purebin_machine::entry!(setup);
 
-fn setup(_k: &mut Kernel) -> impl IntoFuture<Output = u32> {
+fn setup(_k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
     let base = heap::stats().in_use;
 
     // Box, String, formatting.
@@ -98,5 +98,5 @@ fn setup(_k: &mut Kernel) -> impl IntoFuture<Output = u32> {
         st.in_use,
         st.reserved >> 10
     );
-    core::future::ready(0)
+    core::future::ready(Ok(()))
 }

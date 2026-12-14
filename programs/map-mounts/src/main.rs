@@ -15,7 +15,7 @@ use core::cell::Cell;
 use core::str;
 
 use purebin_machine::syscall::{Ctx, Errno, SysResult};
-use purebin_machine::{Kernel, println};
+use purebin_machine::{Failure, Kernel, println};
 use purebin_map::Map;
 use purebin_net::Net;
 use purebin_posix::fs::{Source, Tree};
@@ -24,7 +24,7 @@ use purebin_run::Tool;
 
 purebin_machine::entry!(setup);
 
-fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
     let input = Source::new();
     input.file("/a.def", b"struct alpha\ninclude config/x.inc\n");
     // Two versions of the config: field one, then field two.
@@ -98,7 +98,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
                 println!("  {line}");
             }
             let Some((label, tree)) = edits.next() else {
-                return status;
+                return purebin_machine::exit::status(status);
             };
             config.set(tree);
             println!("-- {label}");

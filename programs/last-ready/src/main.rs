@@ -13,7 +13,7 @@ extern crate alloc;
 use alloc::string::String;
 
 use purebin_graph::ExitCode;
-use purebin_machine::{Kernel, Process, println};
+use purebin_machine::{Failure, Kernel, Process, println};
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{Files, Source, Tree, Var};
 use purebin_posix::{fd, fs, mem, process};
@@ -36,7 +36,7 @@ fn show(name: &str, run: &'static Run) {
     );
 }
 
-fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
     let v0 = Tree::empty().file("/in.txt", b"one\n");
     let input = Source::new();
     input.set(v0.clone());

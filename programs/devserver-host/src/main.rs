@@ -22,13 +22,13 @@
 
 use purebin_fetch::download::Downloads;
 use purebin_host::Host;
-use purebin_machine::Kernel;
+use purebin_machine::{Failure, Kernel};
 use purebin_net::Net;
 use purebin_node::Node;
 
 purebin_machine::entry!(setup);
 
-fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
+fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
     let net = Net::new();
     let cache = purebin_cache::open(k, net, purebin_cache::host_cache!());
 

@@ -83,7 +83,7 @@
 //! ```ignore
 //! purebin_machine::entry!(setup);
 //!
-//! fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32> {
+//! fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
 //!     let p = k.process(purebin_machine::include_aligned!("../bin/hello"), &["hello"]);
 //!     purebin_machine::syscalls!(p, {
 //!         WRITE      => purebin_posix::console::write,
@@ -121,6 +121,7 @@ pub mod clock;
 pub mod console;
 pub mod cores;
 pub mod domain;
+pub mod exit;
 pub mod exit_code;
 pub mod goals;
 pub mod hash;
@@ -152,6 +153,7 @@ use core::panic::PanicInfo;
 
 pub use args::{CHUNK, FdNum, Plain, UserPtr};
 pub use bytes::Bytes;
+pub use exit::Failure;
 pub use exit_code::Status;
 pub use cores::KernelLocked;
 pub use kernel::Kernel;
@@ -160,29 +162,11 @@ pub use program::Program;
 pub use subsystem::{Subsystem, register_subsystem};
 pub use syscall::{Ctx, Errno, Handler, HandlerFn, SysResult};
 
-/// Exit code used when the kernel itself panics or faults.
-pub const KERNEL_PANIC_EXIT_CODE: u32 = 101;
-
 /// Stops the machine, printing the syscall summary first. xtask exits with
 /// `code` ([`console::exit`] hands it over).
 ///
 /// The code is that of what `setup` returned ([`entry!`]), unless the
-/// kernel stops for one of its own reasons:
-/// - 101, [`KERNEL_PANIC_EXIT_CODE`]: the kernel panicked or faulted.
-/// - 102, [`EXIT_UNIMPLEMENTED`](syscall::EXIT_UNIMPLEMENTED): a program
-///   made a syscall its table doesn't have.
-/// - 103, [`EXIT_DEADLOCK`](thread::EXIT_DEADLOCK): every thread is
-///   blocked and nothing can wake one.
-/// - 104, [`EXIT_ABORTED`](process::EXIT_ABORTED): the exit code's process
-///   was aborted, the kernel couldn't give it an input.
-/// - 105, [`EXIT_BEHIND_FAILURE`](thread::EXIT_BEHIND_FAILURE): the exit
-///   code is behind a failure (a run whose input failed), which is named
-///   first.
-///
-/// A process killed by signal n has the status 128 + n, as a shell reports
-/// it ([`Ended`]); a program's fault kills its process with the signal
-/// Linux would send (139 for `SIGSEGV`), and the kernel exits with that
-/// only if the process's status is its exit code.
+/// kernel stops for one of its own reasons ([`exit`](mod@exit) lists them).
 pub fn exit(code: u32) -> ! {
     use core::sync::atomic::{AtomicUsize, Ordering};
     /// The core that exits, plus one.
@@ -239,13 +223,12 @@ macro_rules! include_aligned {
 }
 
 /// Declares the program kernel's setup function,
-/// `fn setup(k: &mut Kernel) -> impl IntoFuture<Output = u32>`. It runs
-/// after boot, and what it returns is the kernel's exit code
-/// ([`exit_code`]): a process (`p`), a graph's code
+/// `fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>>`.
+/// It runs after boot, and what it returns is the kernel's exit code
+/// ([`exit_code`], [`exit`](mod@exit)): a process (`p`), a graph's code
 /// (`purebin_run::wait(run)`), the harness's steps (an `async` block),
-/// `core::future::ready(0)` for a kernel that
-/// checks things in setup, `core::future::pending()` for one that only
-/// serves.
+/// `core::future::ready(Ok(()))` for a kernel that checks things in setup,
+/// `core::future::pending()` for one that only serves.
 #[macro_export]
 macro_rules! entry {
     ($setup:path) => {
@@ -259,7 +242,7 @@ macro_rules! entry {
 #[panic_handler]
 fn panic(info: &PanicInfo<'_>) -> ! {
     klog!("KERNEL PANIC: {info}");
-    exit(KERNEL_PANIC_EXIT_CODE)
+    exit(Failure::PANIC.get())
 }
 
 /// `v`'s bytes, kept for the rest of the kernel's life.
