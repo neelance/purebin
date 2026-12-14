@@ -112,22 +112,39 @@ pub fn first_failure(
 ) -> impl Future<Output = Result<(), Failure>> + use<> {
     let runs: Box<[&'static Run]> = runs.into();
     let nodes = runs.iter().map(|&r| r as &'static dyn Node).collect();
-    until(nodes, move || {
-        let mut first = Ok(());
-        let mut behind = None;
-        for &run in runs.iter() {
-            let code = code_of(run)?;
-            if first.is_ok() && code.is_err() {
-                first = code;
-                behind = Some(run);
-            }
+    until(nodes, move || first_failure_now(&runs))
+}
+
+/// What [`first_failure`] answers, read now; `None` while a code isn't
+/// known. For the reading of an [`until`] that waits for runs and more
+/// at once, read in one pass:
+///
+/// ```ignore
+/// let nodes = runs.iter().map(|&r| r as &'static dyn Node).chain([var as _]).collect();
+/// purebin_run::until(nodes, move || {
+///     let code = purebin_run::first_failure_now(&runs)?;
+///     let tree = purebin_run::tree_now(var)?;
+///     Some(code.and(tree.map(drop)))
+/// })
+/// ```
+///
+/// A failure behind another is kept for the kernel's report, which names
+/// what failed if it exits with that code.
+pub fn first_failure_now(runs: &[&'static Run]) -> Option<Result<(), Failure>> {
+    let mut first = Ok(());
+    let mut behind = None;
+    for &run in runs {
+        let code = code_of(run)?;
+        if first.is_ok() && code.is_err() {
+            first = code;
+            behind = Some(run);
         }
-        if first == Err(Failure::BEHIND_FAILURE) {
-            // The goals end here: why, while they reach it.
-            graph::behind(behind.expect("a code behind a failure"));
-        }
-        Some(first)
-    })
+    }
+    if first == Err(Failure::BEHIND_FAILURE) {
+        // The goals end with the answer: why, while they reach it.
+        graph::behind(behind.expect("a code behind a failure"));
+    }
+    Some(first)
 }
 
 /// `run`'s code as a wait reads it: its status, or
@@ -169,13 +186,17 @@ pub fn shown(status: Option<Result<(), Failure>>) -> impl fmt::Display {
 /// }
 /// ```
 pub fn tree(var: &'static dyn Var) -> impl Future<Output = Result<Tree, Failure>> + 'static {
-    until(Box::new([var as &'static dyn Node]), move || {
-        if var.ready() {
-            Some(Ok(var.tree()))
-        } else {
-            var.failed().then_some(Err(Failure::BEHIND_FAILURE))
-        }
-    })
+    until(Box::new([var as &'static dyn Node]), move || tree_now(var))
+}
+
+/// What [`tree`] answers, read now; `None` while it isn't known. For the
+/// reading of an [`until`] ([`first_failure_now`] shows one).
+pub fn tree_now(var: &dyn Var) -> Option<Result<Tree, Failure>> {
+    if var.ready() {
+        Some(Ok(var.tree()))
+    } else {
+        var.failed().then_some(Err(Failure::BEHIND_FAILURE))
+    }
 }
 
 /// The nodes a wait waits for, goals while it's pending.
