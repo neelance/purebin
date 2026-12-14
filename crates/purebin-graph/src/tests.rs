@@ -264,7 +264,7 @@ fn evaluation_advances_each_node_once_inputs_first() {
     assert!(d.ready());
 }
 
-/// An exit code for tests: known when set.
+/// A node for tests: ready once set.
 struct Code(Cell<Option<u32>>);
 
 impl Node for Code {
@@ -273,30 +273,8 @@ impl Node for Code {
     }
 }
 
-impl ExitCode for Code {
-    fn status(&self) -> Option<u32> {
-        self.0.get()
-    }
-}
-
 fn code() -> &'static Code {
     Box::leak(Box::new(Code(Cell::new(None))))
-}
-
-#[test]
-fn first_failure_is_the_first_in_order() {
-    assert_eq!(first_failure([Some(0), None]), None); // the second unknown yet
-    assert_eq!(first_failure([Some(0), Some(3)]), Some(3));
-    // Known once every code is: the ones after a failure are waited for...
-    assert_eq!(first_failure([Some(2), None]), None);
-    // ...and one before it may fail too: its code is the one, whichever
-    // failed first.
-    assert_eq!(first_failure([None, Some(2)]), None);
-    assert_eq!(first_failure([Some(1), Some(2)]), Some(1));
-    assert_eq!(first_failure([Some(0), Some(2), Some(1)]), Some(2));
-    // All 0, or none: 0.
-    assert_eq!(first_failure([Some(0), Some(0)]), Some(0));
-    assert_eq!(first_failure([]), Some(0));
 }
 
 #[test]
@@ -310,25 +288,6 @@ fn failures_names_what_failed() {
     let mut said: Vec<String> = Vec::new();
     failures(&list, &mut |why| said.push(why.to_string()));
     assert_eq!(said, ["a failed"]);
-}
-
-/// An exit code that waits for a node, without a code of its own (a run
-/// whose input is that node, never executed).
-struct After(&'static T);
-
-impl Node for After {
-    fn ready(&self) -> bool {
-        false
-    }
-    fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
-        each(self.0);
-    }
-}
-
-impl ExitCode for After {
-    fn status(&self) -> Option<u32> {
-        None
-    }
 }
 
 #[test]
@@ -370,24 +329,6 @@ fn a_failed_node_is_not_advanced() {
     a.fails.set(false);
     assert_eq!(e.step(), Step::Moved);
     assert_eq!(*l.borrow(), ["a"]);
-}
-
-#[test]
-fn an_exit_code_behind_a_failure_is_known() {
-    let l = log();
-    let a = node("a", l, &[]);
-    a.fails.set(true);
-    let behind: &'static After = Box::leak(Box::new(After(a)));
-    let ok = code();
-    ok.0.set(Some(0));
-    assert_eq!(status_of(behind), Some(BEHIND_FAILURE));
-    assert_eq!(
-        first_failure([status_of(ok), status_of(behind)]),
-        Some(BEHIND_FAILURE)
-    );
-    // Not behind anything once a is ready.
-    a.ready.set(true);
-    assert_eq!(status_of(behind), None);
 }
 
 #[test]

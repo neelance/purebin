@@ -17,12 +17,11 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::str;
 
-use purebin_graph::ExitCode;
 use purebin_machine::{Failure, Kernel, Process, println};
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{Files, Item, Source, Tree, Var};
 use purebin_posix::{fd, process};
-use purebin_run::Tool;
+use purebin_run::{ExitCode, Tool};
 
 purebin_machine::entry!(setup);
 
@@ -70,7 +69,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
             let overlaid = Tree::overlay(&[input.tree(), run.output().tree()]);
             if step == 0 {
                 show(
-                    &alloc::format!("its output (status {:?})", run.status()),
+                    &alloc::format!("its output (status {})", purebin_run::shown(run.status())),
                     &run.output().tree(),
                 );
                 println!(

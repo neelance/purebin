@@ -14,11 +14,10 @@
 #![no_std]
 #![no_main]
 
-use purebin_graph::ExitCode;
 use purebin_machine::{Failure, Kernel, clock, println};
 use purebin_posix::fs::Tree;
 use purebin_posix::{fd, mem, process};
-use purebin_run::Tool;
+use purebin_run::{ExitCode, Tool};
 use purebin_run::execution::State;
 
 purebin_machine::entry!(setup);
@@ -83,9 +82,9 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
         );
         let not_retried = matches!(refused.last_execution().state, State::Aborted(a) if !a.retry);
         println!(
-            "refused: executed {}x, aborted not to be retried: {not_retried}; status {:?}",
+            "refused: executed {}x, aborted not to be retried: {not_retried}; status {}",
             refused.executions(),
-            refused.status()
+            purebin_run::shown(refused.status())
         );
         status
     }

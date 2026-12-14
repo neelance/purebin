@@ -11,10 +11,10 @@ a: ran 2x, 0 cache hits; b: ran 2x, 0 cache hits
 b said: two
 a: ran 1x, 0 cache hits; b: ran 1x, 0 cache hits
 == a labelled tool's key
-a (the first): status Some(0), out: one
-b (the same): status Some(0), out: one
-c (another /etc/conf.txt): status Some(0), out: two
-d (another binary): status Some(0), out: v2 one
+a (the first): status ok, out: one
+b (the same): status ok, out: one
+c (another /etc/conf.txt): status ok, out: two
+d (another binary): status ok, out: v2 one
 == a label for a tool's mounts
-e (conf2): status Some(0), out: v2 one
-f (conf, the same label): status Some(0), out: v2 one
+e (conf2): status ok, out: v2 one
+f (conf, the same label): status ok, out: v2 one

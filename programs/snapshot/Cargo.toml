@@ -8,7 +8,6 @@ futures-util = { version = "0.3.34", default-features = false, features = ["allo
 purebin-machine = { path = "../../crates/purebin-machine" }
 purebin-posix = { path = "../../crates/purebin-posix" }
 purebin-run = { path = "../../crates/purebin-run" }
-purebin-graph = { path = "../../crates/purebin-graph" }
 purebin-map = { path = "../../crates/purebin-map" }
 
 [lints]

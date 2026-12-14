@@ -71,15 +71,15 @@ use futures_util::FutureExt;
 
 pub use engine::{Answer, Engine, RunKey, Set, StageKey, use_engine};
 use execution::{Execution, State as ExecutionState, TERMINAL_KEPT};
-use purebin_graph::{ExitCode, Node, Step};
-use purebin_machine::{KernelLocked, clock, hash};
+use purebin_graph::{Node, Step};
+use purebin_machine::{Failure, KernelLocked, clock, hash};
 use purebin_posix::fs;
 use purebin_posix::fs::{
     FileSystem, Held, Hold, Lost, Mounted, Reads, Subtree, Tree, Var,
 };
 use tool::Worker;
 pub use tool::{Tool, mapping};
-pub use wait::{first_failure, tree, wait};
+pub use wait::{ExitCode, first_failure, shown, status_of, tree, wait};
 pub use world::{World, world};
 
 /// The default wait (ms) before an aborted execution is retried. It doubles
@@ -747,7 +747,7 @@ impl Node for Run {
 
     /// True while an input failed, named ones too: it neither executes
     /// nor asks the engine, and its exit code is
-    /// [`BEHIND_FAILURE`](purebin_graph::BEHIND_FAILURE). Cached for the
+    /// [`Failure::BEHIND_FAILURE`] ([`status_of`]). Cached for the
     /// pass, as its readiness is.
     fn failed(&self) -> bool {
         if self.ready() {
@@ -1045,11 +1045,11 @@ impl From<&'static Run> for In {
 /// Its exit status (an aborted execution's is
 /// [`Failure::ABORTED`](purebin_machine::Failure::ABORTED)), known once it
 /// has a result for its inputs as they are. Behind a failure it has none:
-/// [`purebin_graph::status_of`] gives
-/// [`BEHIND_FAILURE`](purebin_graph::BEHIND_FAILURE).
+/// [`status_of`] gives [`Failure::BEHIND_FAILURE`]. Within the run the
+/// status stays the raw code (its state, the action cache).
 impl ExitCode for Run {
-    fn status(&self) -> Option<u32> {
-        self.outcome().map(|(status, _)| status)
+    fn status(&self) -> Option<Result<(), Failure>> {
+        self.outcome().map(|(status, _)| purebin_machine::exit::status(status))
     }
 }
 

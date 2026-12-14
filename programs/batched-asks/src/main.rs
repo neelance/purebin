@@ -14,8 +14,9 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::cell::Cell;
 
-use purebin_graph::{ExitCode, Node, Step};
+use purebin_graph::{Node, Step};
 use purebin_machine::{Failure, Kernel, Subsystem, println};
+use purebin_run::ExitCode;
 
 purebin_machine::entry!(setup);
 
@@ -73,10 +74,10 @@ impl Node for Ask {
     }
 }
 
-/// 0 once answered.
+/// Ok once answered.
 impl ExitCode for Ask {
-    fn status(&self) -> Option<u32> {
-        self.ready().then_some(0)
+    fn status(&self) -> Option<Result<(), Failure>> {
+        self.ready().then_some(Ok(()))
     }
 }
 

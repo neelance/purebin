@@ -15,6 +15,16 @@ exiting.
 A harness that wants the failure's own status as its exit code says so:
 `first_failure(&[made, p])`.
 
+Before that wait, the harness checks how codes combine
+(`purebin_run::first_failure`, `status_of`), with two codes of its own
+(`Known`: ok, or 3) and one never known (`Never`, waiting for the
+outside): the first failure in the given order (`made, shown`: exit 2;
+`shown, made`: 105), ok only if every code is, and known only once every
+code is, so `first_failure(&[3, never])` doesn't answer: raced against a
+wait for `made` alone, the latter answers first and the former is
+dropped. `shown`'s own status stays unknown while `status_of` gives it
+105. Printed with `purebin_run::shown`.
+
 `expected_log` pins the stop's report: it names `fail`, what failed. The
 wait that answered 105 ended its goal, so the report uses what the wait
 kept when it answered (`graph::behind`), not the goals left at exit.

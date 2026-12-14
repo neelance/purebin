@@ -1,0 +1,6 @@
+made, shown: exit 2
+shown, made: exit 105 (behind a failure)
+ok, 3, made: exit 3
+ok: ok
+first to answer: made alone
+made: exit 2; shown: unknown, status_of exit 105 (behind a failure)

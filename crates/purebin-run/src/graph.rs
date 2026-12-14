@@ -1,5 +1,5 @@
-//! The graph a kernel evaluates, glued to the machine (its types, `Node`,
-//! `Step`, `ExitCode`, are `purebin_graph`'s, named there): one evaluator
+//! The graph a kernel evaluates, glued to the machine (its types, `Node`
+//! and `Step`, are `purebin_graph`'s, named there): one evaluator
 //! per kernel, a [`Subsystem`] that takes a step whenever the kernel is
 //! idle, over the nodes the futures that wait for them make goals
 //! ([`wait`](crate::wait)) and what they need.
@@ -32,7 +32,8 @@ use purebin_machine::{KernelLocked, Subsystem, clock, cores, subsystem};
 /// The kernel's evaluator: the goals, and the scheduler's state between
 /// steps; how many steps moved nothing, which a wait counts; and what
 /// failed behind the last wait that answered
-/// [`BEHIND_FAILURE`](purebin_graph::BEHIND_FAILURE) ([`behind`]).
+/// [`Failure::BEHIND_FAILURE`](purebin_machine::Failure::BEHIND_FAILURE)
+/// ([`behind`]).
 struct Graph(Evaluator, Cell<u64>, RefCell<Vec<String>>);
 
 /// One step of the scheduler over what the goals need: the first needed
@@ -86,9 +87,6 @@ impl Subsystem for Graph {
         }
     }
 }
-
-const _: () =
-    assert!(purebin_graph::BEHIND_FAILURE == purebin_machine::Failure::BEHIND_FAILURE.get());
 
 /// The longest (ns) one call of the scheduler takes, past the node it is
 /// at. The kernel acts in batches of calls while no thread can run, and

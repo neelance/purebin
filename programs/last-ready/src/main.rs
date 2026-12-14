@@ -12,12 +12,11 @@ extern crate alloc;
 
 use alloc::string::String;
 
-use purebin_graph::ExitCode;
 use purebin_machine::{Failure, Kernel, Process, println};
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{Files, Source, Tree, Var};
 use purebin_posix::{fd, fs, mem, process};
-use purebin_run::{Run, Tool};
+use purebin_run::{ExitCode, Run, Tool};
 
 purebin_machine::entry!(setup);
 
@@ -30,8 +29,8 @@ fn show(name: &str, run: &'static Run) {
         .map(|b| String::from_utf8_lossy(&b[..]).trim_end().into())
         .unwrap_or(String::from("-"));
     println!(
-        "   {name}: status {:?}, executed {}x, output {out}",
-        run.status(),
+        "   {name}: status {}, executed {}x, output {out}",
+        purebin_run::shown(run.status()),
         run.executions()
     );
 }

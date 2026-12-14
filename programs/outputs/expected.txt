@@ -1,4 +1,4 @@
-its output (status Some(0)):
+its output (status ok):
   /a.txt: "a\nand more\n"
   /empty/
   /out/

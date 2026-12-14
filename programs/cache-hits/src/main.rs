@@ -35,14 +35,13 @@ use alloc::string::String;
 use core::future::Future;
 use core::str;
 
-use purebin_graph::ExitCode;
 use purebin_machine::{Failure, Kernel, Process, println};
 use purebin_net::Net;
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{Files, Source, Tree, Var};
 use purebin_posix::{fd, mem, process, thread};
 use purebin_run::wait::Wait;
-use purebin_run::{Run, Tool, first_failure, wait};
+use purebin_run::{ExitCode, Run, Tool, first_failure, shown, wait};
 
 purebin_machine::entry!(setup);
 
@@ -68,7 +67,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
         let (e, f) = mounts_labelled(k_mounts);
         let status = status.and(wait(e).await).and(wait(f).await);
         for (name, run, what) in [("e", e, "conf2"), ("f", f, "conf, the same label")] {
-            println!("{name} ({what}): status {:?}, out: {}", run.status(), conf_out(run));
+            println!("{name} ({what}): status {}, out: {}", shown(run.status()), conf_out(run));
         }
         status
     }
@@ -166,7 +165,7 @@ fn labelled(k: &mut Kernel) -> (Wait, impl Fn() + use<>) {
             ("c", c, "another /etc/conf.txt"),
             ("d", d, "another binary"),
         ] {
-            println!("{name} ({what}): status {:?}, out: {}", run.status(), conf_out(run));
+            println!("{name} ({what}): status {}, out: {}", shown(run.status()), conf_out(run));
         }
     })
 }

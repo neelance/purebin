@@ -1,7 +1,8 @@
 //! The graph a purebin kernel evaluates, and its scheduler's step: nodes
-//! ([`Node`], [`Step`]), nodes with an exit code ([`ExitCode`], combined by
-//! [`first_failure`]), the nodes the goals need ([`walk`]), and the goals
-//! with the scheduler's state between its steps ([`Evaluator`]).
+//! ([`Node`], [`Step`]), the nodes the goals need ([`walk`]), and the
+//! goals with the scheduler's state between its steps ([`Evaluator`]).
+//! Exit codes are `purebin_run`'s (`ExitCode`): the graph has only
+//! failures ([`Node::failed`]).
 //!
 //! There are no processes and no memory management here. `purebin-run`
 //! keeps the kernel's [`Evaluator`] (`purebin_run::graph`), a subsystem
@@ -71,9 +72,9 @@ pub trait Node: Any {
     /// the node says so; else it's behind one: not ready while an input
     /// failed (the default). A failed node is settled: it never advances
     /// (the step skips it, even with its inputs ready), what takes failures as results
-    /// stops listing it (a map's runs), and its exit code is
-    /// [`BEHIND_FAILURE`] ([`status_of`]). Never true while it's ready:
-    /// it's asked of ready nodes too (a map of each layer it lists), and
+    /// stops listing it (a map's runs), and a node with an exit code gets
+    /// 105, behind a failure, from `purebin_run::status_of`. Never true
+    /// while it's ready: it's asked of ready nodes too (a map of each layer it lists), and
     /// a ready node isn't failed. Mostly asked where a node isn't ready, so
     /// it costs little where things go well.
     fn failed(&self) -> bool {
@@ -89,11 +90,6 @@ pub trait Node: Any {
         None
     }
 }
-
-/// The exit code of what's behind a failure ([`Node::failed`]) and has no
-/// code of its own: a run that never executed. The machine's
-/// `Failure::BEHIND_FAILURE`.
-pub const BEHIND_FAILURE: u32 = 105;
 
 /// What a node's [`advance`](Node::advance) did.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -120,33 +116,6 @@ pub enum Step {
     /// else moves instead of reporting a deadlock. Like [`Step::Waits`], it
     /// changed nothing another node's readiness sees.
     WaitsOutside,
-}
-
-/// A node with an exit code, known once it's done: a tool's run once it
-/// has its result, or several combined. `purebin_run::wait` makes one
-/// the kernel's exit code.
-pub trait ExitCode: Node {
-    /// The code, once known.
-    fn status(&self) -> Option<u32>;
-}
-
-/// 0 once every one of `codes` is 0; else the first one's code, in order,
-/// that isn't, known once every code is. So the code doesn't depend on
-/// which finished first, and once known it stays; the codes after a
-/// failure are waited for too, so independent runs finish (reported,
-/// cached) rather than being left. One behind the failure is known at once
-/// ([`status_of`]: [`BEHIND_FAILURE`]), so that wait costs nothing.
-/// `purebin_run`'s `first_failure` waits for several nodes' codes and
-/// combines them with this.
-pub fn first_failure(codes: impl IntoIterator<Item = Option<u32>>) -> Option<u32> {
-    let mut first = 0;
-    for code in codes {
-        let code = code?;
-        if first == 0 {
-            first = code;
-        }
-    }
-    Some(first)
 }
 
 /// Where [`walk`] puts the nodes it finds, a slice of them, indexed by
@@ -338,13 +307,6 @@ pub fn inputs_failed(node: &(impl Node + ?Sized)) -> bool {
     let mut any = false;
     node.inputs(&mut |i| any = any || i.failed());
     any
-}
-
-/// `code`'s status, or [`BEHIND_FAILURE`] once it's behind a failure
-/// without a code of its own.
-pub fn status_of(code: &dyn ExitCode) -> Option<u32> {
-    code.status()
-        .or_else(|| code.failed().then_some(BEHIND_FAILURE))
 }
 
 /// The pass under way, if any: an [`Evaluator`]'s step's, which starts

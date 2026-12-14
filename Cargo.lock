@@ -13,7 +13,6 @@ name = "as-one-hit"
 version = "0.1.0"
 dependencies = [
  "purebin-cache",
- "purebin-graph",
  "purebin-machine",
  "purebin-net",
  "purebin-posix",
@@ -35,6 +34,7 @@ name = "behind-failure"
 version = "0.1.0"
 dependencies = [
  "purebin-cache",
+ "purebin-graph",
  "purebin-machine",
  "purebin-net",
  "purebin-posix",
@@ -128,7 +128,6 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 name = "cache-as-one"
 version = "0.1.0"
 dependencies = [
- "purebin-graph",
  "purebin-machine",
  "purebin-posix",
  "purebin-run",
@@ -139,7 +138,6 @@ name = "cache-hits"
 version = "0.1.0"
 dependencies = [
  "purebin-cache",
- "purebin-graph",
  "purebin-machine",
  "purebin-net",
  "purebin-posix",
@@ -581,7 +579,6 @@ dependencies = [
 name = "last-ready"
 version = "0.1.0"
 dependencies = [
- "purebin-graph",
  "purebin-machine",
  "purebin-posix",
  "purebin-run",
@@ -661,7 +658,6 @@ name = "lost-blob"
 version = "0.1.0"
 dependencies = [
  "purebin-cache",
- "purebin-graph",
  "purebin-machine",
  "purebin-net",
  "purebin-posix",
@@ -809,7 +805,6 @@ dependencies = [
 name = "outputs"
 version = "0.1.0"
 dependencies = [
- "purebin-graph",
  "purebin-machine",
  "purebin-posix",
  "purebin-run",
@@ -1057,7 +1052,6 @@ dependencies = [
 name = "retry-run"
 version = "0.1.0"
 dependencies = [
- "purebin-graph",
  "purebin-machine",
  "purebin-posix",
  "purebin-run",
@@ -1067,7 +1061,6 @@ dependencies = [
 name = "run-limit"
 version = "0.1.0"
 dependencies = [
- "purebin-graph",
  "purebin-machine",
  "purebin-posix",
  "purebin-run",
@@ -1188,7 +1181,6 @@ name = "snapshot"
 version = "0.1.0"
 dependencies = [
  "futures-util",
- "purebin-graph",
  "purebin-machine",
  "purebin-map",
  "purebin-posix",

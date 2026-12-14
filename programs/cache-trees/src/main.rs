@@ -24,13 +24,13 @@ use core::cell::RefCell;
 use core::task::Poll;
 
 use purebin_cache::{Cache, Lookup};
-use purebin_graph::{ExitCode, Node, Step};
+use purebin_graph::{Node, Step};
 use purebin_machine::{Bytes, Failure, Kernel, Process, hash, println};
 use purebin_net::Net;
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{Files, Tree, TreeBuilder, Var};
 use purebin_posix::{fd, mem, process};
-use purebin_run::{Engine, Tool};
+use purebin_run::{Engine, ExitCode, Tool};
 
 purebin_machine::entry!(setup);
 
@@ -291,8 +291,8 @@ impl Node for ReadBack {
 }
 
 impl ExitCode for ReadBack {
-    fn status(&self) -> Option<u32> {
-        *self.status.borrow()
+    fn status(&self) -> Option<Result<(), Failure>> {
+        self.status.borrow().map(purebin_machine::exit::status)
     }
 }
 

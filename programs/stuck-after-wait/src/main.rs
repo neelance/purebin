@@ -14,12 +14,12 @@ use alloc::boxed::Box;
 use core::future::Future;
 use core::task::Poll;
 
-use purebin_graph::{ExitCode, Node, Step};
+use purebin_graph::{Node, Step};
 use purebin_machine::{Failure, Kernel};
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{Files, Tree};
 use purebin_posix::{fd, process};
-use purebin_run::wait;
+use purebin_run::{ExitCode, wait};
 
 purebin_machine::entry!(setup);
 
@@ -34,8 +34,8 @@ impl Node for Failed {
 }
 
 impl ExitCode for Failed {
-    fn status(&self) -> Option<u32> {
-        Some(1)
+    fn status(&self) -> Option<Result<(), Failure>> {
+        Some(Err(Failure::code(1)))
     }
 }
 
@@ -53,7 +53,7 @@ impl Node for Outside {
 }
 
 impl ExitCode for Outside {
-    fn status(&self) -> Option<u32> {
+    fn status(&self) -> Option<Result<(), Failure>> {
         None
     }
 }
