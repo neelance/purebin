@@ -17,10 +17,11 @@
 use alloc::boxed::Box;
 use alloc::rc::Rc;
 use alloc::vec::Vec;
-use core::cell::RefCell;
+use core::cell::{OnceCell, RefCell};
 
 use purebin_graph::Node;
 use purebin_machine::Bytes;
+use purebin_machine::hash::sha256;
 use purebin_machine::syscall::Errno;
 
 use super::{Access, Fetch, FileSystem, Tree};
@@ -127,6 +128,9 @@ impl Drop for Hold {
 struct Shown {
     tree: Tree,
     fs: Box<super::TreeFs>,
+    /// The SHA-256 of its tree's identity, once asked: a mount cached as
+    /// one records it at every read ([`Shows::identity_digest`]).
+    digest: OnceCell<[u8; 32]>,
 }
 
 impl Shown {
@@ -134,6 +138,7 @@ impl Shown {
         Shown {
             fs: Box::new(tree.view()),
             tree,
+            digest: OnceCell::new(),
         }
     }
 
@@ -211,6 +216,19 @@ impl Shows {
             return None;
         }
         self.shown.borrow().as_ref().map(|s| s.tree.clone())
+    }
+
+    /// The SHA-256 of the identity of the tree it shows (as
+    /// [`tree`](Self::tree)), computed once per tree shown.
+    pub(super) fn identity_digest(&self) -> [u8; 32] {
+        if self.live || self.shown.borrow().is_none() {
+            self.bind();
+        }
+        let shown = self.shown.borrow();
+        let shown = shown.as_ref().expect("shown");
+        *shown
+            .digest
+            .get_or_init(|| sha256(shown.tree.identity().as_bytes()))
     }
 
     /// The tree it shows, bound now if nothing is yet (as [`get`](Self::get)).

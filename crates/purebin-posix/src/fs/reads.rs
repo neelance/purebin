@@ -226,7 +226,7 @@ impl Reads {
         if !self.var.is_some_and(|v| v.as_one()) {
             return false;
         }
-        let digest = self.shows.map_or([0; 32], |s| identity_digest(&s.tree()));
+        let digest = self.shows.map_or([0; 32], |s| s.identity_digest());
         self.note(b"", digest, |s| &mut s.whole);
         true
     }
