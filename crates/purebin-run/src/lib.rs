@@ -1075,14 +1075,26 @@ impl Run {
     /// not retried), known once it has a result for its inputs as they
     /// are: none while it's retried ([`retrying`](Self::retrying)). Behind
     /// a failure (an input failed, so it won't run) it's
-    /// [`Failure::BEHIND_FAILURE`]. A startup holding where it stopped
+    /// [`Failure::BEHIND_FAILURE`], about this run
+    /// ([`Failure::behind`]): the kernel's report, if it exits with it,
+    /// names what failed. A startup holding where it stopped
     /// (`Tool::start`) has none: it doesn't end, its runs continue it.
-    pub fn status(&self) -> Option<Result<(), Failure>> {
+    pub fn status(&'static self) -> Option<Result<(), Failure>> {
         match self.outcome() {
             Some((status, _)) => Some(status),
-            None if self.failed() => Some(Err(Failure::BEHIND_FAILURE)),
+            None if self.failed() => Some(Err(Failure::behind(self))),
             None => None,
         }
+    }
+}
+
+/// A run behind a failure says what failed: where the failures it's
+/// behind start ([`Node::why_failed`]).
+impl purebin_machine::exit::Cause for Run {
+    fn why(&'static self, each: &mut dyn FnMut(fmt::Arguments<'_>)) {
+        let mut list = purebin_graph::List::new();
+        purebin_graph::walk(&[self], &mut list);
+        purebin_graph::failures(&list, each);
     }
 }
 

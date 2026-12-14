@@ -235,9 +235,9 @@ extern "C" fn __purebin_kmain() -> ! {
     kernel::freeze();
     if k.processes.get(0).is_none()
         && k.subsystems.get(0).is_none()
-        && let Some(code) = exit_code::code()
+        && let Some(result) = exit_code::code()
     {
-        crate::exit(code);
+        crate::exit(crate::exit::code(result));
     }
     goals::begin();
     start_cores();

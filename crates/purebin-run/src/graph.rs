@@ -21,7 +21,6 @@
 //! goals are, so that answer is always about the goals there are.
 
 use alloc::boxed::Box;
-use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 use core::fmt;
@@ -37,10 +36,6 @@ struct Graph {
     evaluator: Evaluator,
     /// How many steps moved nothing, which a wait counts.
     still: Cell<u64>,
-    /// What failed behind the last wait that answered
-    /// [`Failure::BEHIND_FAILURE`](purebin_machine::Failure::BEHIND_FAILURE)
-    /// ([`behind`]).
-    behind: RefCell<Vec<String>>,
     /// Runs whose aborted execution is retried, and when (ms since boot):
     /// the timer of their backoff ([`retry_at`]).
     retries: RefCell<Vec<(u64, &'static Run)>>,
@@ -103,13 +98,9 @@ impl Subsystem for Graph {
         self.evaluator.waits_outside()
     }
     /// Why each node the goals need failed, where a failure starts
-    /// ([`Node::why_failed`]), and what failed behind the last wait that
-    /// answered with a failure ([`behind`]).
+    /// ([`Node::why_failed`]).
     fn failed(&self, report: &mut dyn FnMut(fmt::Arguments<'_>)) {
         self.evaluator.failures(report);
-        for why in self.behind.borrow().iter() {
-            report(format_args!("{why}"));
-        }
     }
 }
 
@@ -145,7 +136,6 @@ pub(crate) fn graph() -> &'static Evaluator {
     let g: &'static Graph = Box::leak(Box::new(Graph {
         evaluator: Evaluator::new(),
         still: Cell::new(0),
-        behind: RefCell::default(),
         retries: RefCell::default(),
     }));
     purebin_machine::register_subsystem(g);
@@ -164,20 +154,6 @@ pub(crate) fn retry_at(due_ms: u64, run: &'static Run) {
     graph();
     let g = GRAPH.get().expect("the graph is made");
     g.retries.borrow_mut().push((due_ms, run));
-}
-
-/// `code`, a wait's node, is known as behind a failure: keeps why, for
-/// the kernel's report if it exits with that code. The wait's answer
-/// ends its goal, so the goals no longer reach what failed by then.
-pub(crate) fn behind(code: &'static dyn Node) {
-    let Some(g) = GRAPH.get() else {
-        return;
-    };
-    let mut list = purebin_graph::List::new();
-    purebin_graph::walk(&[code], &mut list);
-    let mut why = Vec::new();
-    purebin_graph::failures(&list, &mut |line| why.push(alloc::format!("{line}")));
-    *g.behind.borrow_mut() = why;
 }
 
 /// How many steps moved nothing so far: a [`wait`](crate::wait) answers

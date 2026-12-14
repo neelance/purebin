@@ -13,7 +13,8 @@
 //! - 104, [`Failure::ABORTED`]: the exit code's process was aborted, the
 //!   kernel couldn't give it an input.
 //! - 105, [`Failure::BEHIND_FAILURE`]: the exit code is behind a failure
-//!   (a run whose input failed), which is named first.
+//!   (a run whose input failed), which is named first: the failure's
+//!   [`Cause`] says what failed.
 //!
 //! A process killed by signal n has the status 128 + n, as a shell reports
 //! it ([`Failure::signal`]); a program's fault kills its process with the
@@ -33,9 +34,36 @@
 use core::fmt;
 use core::num::NonZeroU32;
 
-/// A failure: a nonzero exit code, a program's own or the kernel's.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct Failure(NonZeroU32);
+/// A failure: a nonzero exit code, a program's own or the kernel's, and
+/// what it's about when that explains it ([`Cause`]: a run behind a
+/// failure). Failures are equal when their codes are.
+#[derive(Clone, Copy)]
+pub struct Failure {
+    code: NonZeroU32,
+    cause: Option<&'static dyn Cause>,
+}
+
+/// What a failure is about, which can say why it failed: a run behind a
+/// failure names what failed. Asked when the kernel exits with the
+/// failure, as things are then.
+pub trait Cause {
+    /// Tells `each` what failed, a line each.
+    fn why(&'static self, each: &mut dyn FnMut(fmt::Arguments<'_>));
+}
+
+impl PartialEq for Failure {
+    fn eq(&self, other: &Failure) -> bool {
+        self.code == other.code
+    }
+}
+
+impl Eq for Failure {}
+
+impl fmt::Debug for Failure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Failure({})", self.code)
+    }
+}
 
 impl Failure {
     /// The kernel panicked or faulted.
@@ -62,9 +90,23 @@ impl Failure {
     /// result.
     pub const fn code(code: u32) -> Failure {
         match NonZeroU32::new(code) {
-            Some(code) => Failure(code),
+            Some(code) => Failure { code, cause: None },
             None => panic!("exit code 0 is no failure"),
         }
+    }
+
+    /// [`BEHIND_FAILURE`](Self::BEHIND_FAILURE), about `cause`: what is
+    /// behind the failure, which names what failed.
+    pub const fn behind(cause: &'static dyn Cause) -> Failure {
+        Failure {
+            cause: Some(cause),
+            ..Failure::BEHIND_FAILURE
+        }
+    }
+
+    /// What it's about, if it says ([`behind`](Self::behind)).
+    pub fn cause(self) -> Option<&'static dyn Cause> {
+        self.cause
     }
 
     /// A process killed by `signal`: 128 + it, as a shell reports it.
@@ -74,14 +116,14 @@ impl Failure {
 
     /// Its exit code.
     pub const fn get(self) -> u32 {
-        self.0.get()
+        self.code.get()
     }
 }
 
 /// An exit status as a result: 0 is `Ok(())`.
 pub const fn status(code: u32) -> Result<(), Failure> {
     match NonZeroU32::new(code) {
-        Some(code) => Err(Failure(code)),
+        Some(code) => Err(Failure { code, cause: None }),
         None => Ok(()),
     }
 }
@@ -106,13 +148,13 @@ impl fmt::Display for Failure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let code = self.get();
         write!(f, "exit {code}")?;
-        match *self {
-            Failure::PANIC => f.write_str(" (kernel panic)"),
-            Failure::UNIMPLEMENTED => f.write_str(" (unimplemented syscall)"),
-            Failure::DEADLOCK => f.write_str(" (deadlock)"),
-            Failure::ABORTED => f.write_str(" (aborted)"),
-            Failure::BEHIND_FAILURE => f.write_str(" (behind a failure)"),
-            _ if code > 128 && code < 128 + 65 => write!(f, " (signal {})", code - 128),
+        match code {
+            101 => f.write_str(" (kernel panic)"),
+            102 => f.write_str(" (unimplemented syscall)"),
+            103 => f.write_str(" (deadlock)"),
+            104 => f.write_str(" (aborted)"),
+            105 => f.write_str(" (behind a failure)"),
+            129..193 => write!(f, " (signal {})", code - 128),
             _ => Ok(()),
         }
     }

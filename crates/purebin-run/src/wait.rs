@@ -97,21 +97,16 @@ pub async fn wait(run: &'static Run) -> Result<(), Failure> {
 /// async move { purebin_run::first_failure(&runs).await }
 /// ```
 ///
-/// A failure behind another is kept for the kernel's report, which names
-/// what failed if it exits with that code.
+/// A failure behind another is about its run
+/// ([`Failure::behind`](purebin_machine::Failure::behind)): the kernel's
+/// report names what failed if it exits with it.
 pub async fn first_failure(runs: &[&'static Run]) -> Result<(), Failure> {
     until(runs.iter().map(|&r| r as &'static dyn Node).collect()).await;
     for &run in runs {
         // Settled, so it ended or is behind a failure: only a startup's
         // run, held where it stopped, has no status, and harnesses can't
         // get one (`Tool::startup`).
-        let status = run.status().expect("first_failure: a run without a status");
-        if let Err(failure) = status {
-            if run.failed() {
-                graph::behind(run); // why, for the kernel's report
-            }
-            return Err(failure);
-        }
+        run.status().expect("first_failure: a run without a status")?;
     }
     Ok(())
 }

@@ -38,11 +38,11 @@ use crate::process::Process;
 /// A future the kernel polls, kept with its code once ready (a future
 /// isn't polled again after that).
 pub(crate) trait Goal {
-    /// Its code, once known; polls it until then. A future that made
+    /// Its result, once known; polls it until then. A future that made
     /// progress wakes itself ([`woken`]): the idle work goes on at once.
-    fn poll(&self) -> Option<u32>;
-    /// Its code, if known, without polling it.
-    fn code(&self) -> Option<u32>;
+    fn poll(&self) -> Option<Result<(), Failure>>;
+    /// Its result, if known, without polling it.
+    fn code(&self) -> Option<Result<(), Failure>>;
 }
 
 /// `future` as a goal, kept for good.
@@ -57,11 +57,11 @@ pub(crate) fn goal(
 
 struct Polled<F> {
     future: RefCell<F>,
-    code: Cell<Option<u32>>,
+    code: Cell<Option<Result<(), Failure>>>,
 }
 
 impl<F: Future<Output = Result<(), Failure>>> Goal for Polled<F> {
-    fn poll(&self) -> Option<u32> {
+    fn poll(&self) -> Option<Result<(), Failure>> {
         if self.code.get().is_none() {
             // SAFETY: the table ignores the pointer.
             let waker = unsafe { Waker::new(ptr::null(), &VTABLE) };
@@ -70,12 +70,12 @@ impl<F: Future<Output = Result<(), Failure>>> Goal for Polled<F> {
             // SAFETY: it lives for good where `goal` put it, never moved.
             let future = unsafe { Pin::new_unchecked(&mut *future) };
             if let Poll::Ready(result) = future.poll(&mut cx) {
-                self.code.set(Some(exit::code(result)));
+                self.code.set(Some(result));
             }
         }
         self.code.get()
     }
-    fn code(&self) -> Option<u32> {
+    fn code(&self) -> Option<Result<(), Failure>> {
         self.code.get()
     }
 }
@@ -112,13 +112,13 @@ where
     RESULT.set(Some(goal));
 }
 
-/// The exit code, once known; polls it until then.
-pub(crate) fn code() -> Option<u32> {
+/// What setup's future gave, once known; polls it until then.
+pub(crate) fn code() -> Option<Result<(), Failure>> {
     RESULT.get().expect("setup returned the exit code").poll()
 }
 
-/// The exit code, if known when it was last polled.
-pub(crate) fn known() -> Option<u32> {
+/// What setup's future gave, if known when it was last polled.
+pub(crate) fn known() -> Option<Result<(), Failure>> {
     RESULT.get().expect("setup returned the exit code").code()
 }
 

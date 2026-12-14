@@ -110,9 +110,9 @@ extern "C" fn __purebin_kmain() -> ! {
     // subsystems make (Program::spawn, e.g. purebin_map).
     if k.processes.get(0).is_none()
         && k.subsystems.get(0).is_none()
-        && let Some(code) = exit_code::code()
+        && let Some(result) = exit_code::code()
     {
-        crate::exit(code);
+        crate::exit(crate::exit::code(result));
     }
     // The harness's goals begin: its processes start, and its waits make
     // their nodes goals, which the evaluator steps toward in the idle loop.

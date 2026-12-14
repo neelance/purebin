@@ -11,6 +11,7 @@ use core::{fmt, ptr};
 use alloc::vec::Vec;
 
 use crate::cores::KernelLocked;
+use crate::exit::Failure;
 use crate::exit_code;
 use crate::kernel::get;
 use crate::subsystem::subsystems;
@@ -24,21 +25,27 @@ pub(crate) fn begin() {
     }
 }
 
-/// The kernel's exit status once nothing can run any more: its exit
-/// code's. `None` if it isn't known (a process never ran).
-pub(crate) fn final_status() -> Option<u32> {
+/// The kernel's result once nothing can run any more: its exit code's.
+/// `None` if it isn't known (a process never ran).
+pub(crate) fn final_status() -> Option<Result<(), Failure>> {
     exit_code::code()
 }
 
-/// Exits with `code`, the exit code's. Behind a failure
-/// ([`Failure::BEHIND_FAILURE`](crate::Failure::BEHIND_FAILURE): a run
-/// whose input failed never executed), it names the failures first.
-pub(crate) fn exit(code: u32) -> ! {
-    if code == crate::exit::Failure::BEHIND_FAILURE.get() {
+/// Exits with `result`, the exit code's. Behind a failure
+/// ([`Failure::BEHIND_FAILURE`]: a run whose input failed never
+/// executed), it names the failures first: its cause's
+/// ([`Failure::behind`]), or else those the subsystems know of.
+pub(crate) fn exit(result: Result<(), Failure>) -> ! {
+    if let Err(failure) = result
+        && failure == Failure::BEHIND_FAILURE
+    {
         crate::klog!("STOPPED behind a failure; what failed:");
-        failures(&mut |why| crate::klog!("  {why}"));
+        match failure.cause() {
+            Some(cause) => cause.why(&mut |why| crate::klog!("  {why}")),
+            None => failures(&mut |why| crate::klog!("  {why}")),
+        }
     }
-    crate::exit(code)
+    crate::exit(crate::exit::code(result))
 }
 
 /// Tells `each` why the subsystems can't reach what they keep ready
@@ -93,10 +100,10 @@ pub fn at_idle(hook: fn()) {
 /// inputs). It waits only while a subsystem holds the exit
 /// ([`Subsystem::holds_exit`]: writes to the host in flight).
 fn exit_code_known() {
-    if let Some(code) = exit_code::known()
+    if let Some(result) = exit_code::known()
         && !subsystems().any(|s| s.holds_exit())
     {
-        exit(code)
+        exit(result)
     }
 }
 
