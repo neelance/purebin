@@ -167,16 +167,16 @@ impl Future for Wait {
     }
 }
 
-/// `var`'s tree once it's ready, `None` once it failed (a map with no
-/// tree for its input, a checkout that can't be had, or behind a
-/// failure): a value made by the graph, waited for as a code is
-/// ([`wait`]), and the tree taken from the step that answers.
+/// `var`'s tree once it's ready, [`Failure::BEHIND_FAILURE`] once it
+/// failed (a map with no tree for its input, a checkout that can't be had,
+/// or behind a failure): the value can't be made because something it
+/// needs failed, as a run behind a failure gets 105 ([`status_of`]). A
+/// value made by the graph, waited for as a code is ([`wait`]), and the
+/// tree taken from the step that answers.
 ///
 /// ```ignore
 /// async move {
-///     let Some(tree) = purebin_run::tree(map.reader()).await else {
-///         return Err(Failure::BEHIND_FAILURE);
-///     };
+///     let tree = purebin_run::tree(map.reader()).await?;
 ///     println!("{} files", tree.files().len());
 ///     Ok(())
 /// }
@@ -196,14 +196,14 @@ pub struct TreeWait {
 }
 
 impl Future for TreeWait {
-    type Output = Option<Tree>;
-    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Tree>> {
+    type Output = Result<Tree, Failure>;
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<Tree, Failure>> {
         let var = self.var;
         self.goals.poll(cx, || {
             if var.ready() {
-                Some(Some(var.tree()))
+                Some(Ok(var.tree()))
             } else {
-                var.failed().then_some(None)
+                var.failed().then_some(Err(Failure::BEHIND_FAILURE))
             }
         })
     }

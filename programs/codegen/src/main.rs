@@ -100,8 +100,8 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
         let mut n = 0;
         loop {
             let out = purebin_run::tree(step.reader()).await;
-            let status = u32::from(out.is_none());
-            let out = out.unwrap_or_else(Tree::empty);
+            let status = out.as_ref().map(drop).map_err(|&e| e);
+            let out = out.unwrap_or_else(|_| Tree::empty());
             println!(
                 "   [gen ran {}x, published {}x]",
                 generate.runs(),
@@ -122,7 +122,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
                 _ => {}
             }
             let Some((label, tree)) = edits.next() else {
-                return purebin_machine::exit::status(status);
+                return status;
             };
             input.set(tree);
             println!("-- {label}");

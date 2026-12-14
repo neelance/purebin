@@ -20,7 +20,8 @@ tool ran and how many of its runs were answered from the action cache:
 - `b.def` made to fail while `a.def` is edited: `b`'s gen fails (exit
   3), so `b`'s size is behind a failure (not run), while `a`'s gen and
   size run beside it; the map's result, once they're done, is no tree
-  (exit 1), naming `b`'s gen only;
+  (exit 105, behind the failure: `purebin_run::tree`), naming `b`'s gen
+  only;
 - `b.def` put back: gen from the cache, its `b.h` the same as before the
   failure, so size's result stands (not even asked); the tree as before;
 - `b.def` removed: the mapping no longer returns `b`'s size, so it lets go

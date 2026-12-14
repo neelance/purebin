@@ -143,10 +143,10 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
             entries.set(tree);
             println!("-- map: {label}");
             let tree = purebin_run::tree(map.reader()).await;
-            if tree.is_none() {
-                status = status.and(Err(Failure::code(1)));
+            if let Err(e) = tree {
+                status = status.and(Err(e));
             }
-            let tree = tree.unwrap_or_else(Tree::empty);
+            let tree = tree.unwrap_or_else(|_| Tree::empty());
             for entry in ["a", "b"] {
                 if let Some(out) = tree.read(&alloc::format!("/out/{entry}")) {
                     println!("{}", str::from_utf8(&out).unwrap_or("?").trim_end());

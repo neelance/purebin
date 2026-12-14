@@ -73,7 +73,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
         purebin_run::wait(warmup).await?;
         let start = clock::uptime_ns();
         let out = purebin_run::tree(map.reader()).await;
-        let code = u32::from(out.is_none());
+        let code = purebin_machine::exit::code(out.as_ref().map(drop).map_err(|&e| e));
         {
             let ms = (clock::uptime_ns() - start) / 1_000_000;
             let pages = out.map_or(0, |t| t.files().len());

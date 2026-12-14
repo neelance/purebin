@@ -86,8 +86,8 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
         let mut edits = edits.into_iter();
         loop {
             let out = purebin_run::tree(step.reader()).await;
-            let status = u32::from(out.is_none());
-            let text = out.and_then(|t| t.read("/a.h"));
+            let status = out.as_ref().map(drop).map_err(|&e| e);
+            let text = out.ok().and_then(|t| t.read("/a.h"));
             let text = text.as_deref().unwrap_or(b"(missing)\n");
             println!(
                 "[gen ran {}x, published {}x] a.h:",
@@ -98,7 +98,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
                 println!("  {line}");
             }
             let Some((label, tree)) = edits.next() else {
-                return purebin_machine::exit::status(status);
+                return status;
             };
             config.set(tree);
             println!("-- {label}");

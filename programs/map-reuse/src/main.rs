@@ -60,8 +60,8 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
     });
     async move {
         let out = purebin_run::tree(step.reader()).await;
-        let status = u32::from(out.is_none());
-        let y = out.and_then(|t| t.read("/y.txt"));
+        let status = out.as_ref().map(drop).map_err(|&e| e);
+        let y = out.ok().and_then(|t| t.read("/y.txt"));
         println!(
             "y.txt: {}",
             y.as_deref()
@@ -69,6 +69,6 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
                 .trim_end()
         );
         println!("slowcopy ran {}x", copy.runs());
-        purebin_machine::exit::status(status)
+        status
     }
 }

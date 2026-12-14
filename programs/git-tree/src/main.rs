@@ -40,11 +40,11 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
     } else {
         git.checkout(URL, git.resolve(URL, rev, purebin_run::world()))
     };
-    // The checkout's tree, once here (1 if it can't be had).
+    // The checkout's tree, once here (105 if it can't be had).
     async move {
-        let Some(tree) = purebin_run::tree(src).await else {
+        let Ok(tree) = purebin_run::tree(src).await else {
             println!("{URL}: the checkout failed");
-            return Err(Failure::code(1));
+            return Err(Failure::BEHIND_FAILURE);
         };
         println!("{URL} at {}", src.commit().unwrap_or_default());
         for path in tree.files() {
