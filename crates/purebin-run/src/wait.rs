@@ -2,8 +2,8 @@
 //! them, `k.serve`), and what a harness's own steps await, written as the
 //! `async` block setup returns. A run's exit code ([`wait`], several
 //! runs' at once: [`first_failure`]) or a value's tree ([`tree`]), as a
-//! result: `Ok`, or a [`Failure`]. All are [`until`]: nodes to evaluate,
-//! and a reading of them once they are.
+//! result: `Ok`, or a [`Failure`]. All are [`until`], nodes evaluated
+//! until each is ready or has failed, then a reading of them.
 //!
 //! ```ignore
 //! async move {                                  // returned by setup
@@ -20,7 +20,7 @@
 //! for (and the library's few for good): a node no step has waited for
 //! yet isn't needed, so it isn't evaluated before (a later step's run). A
 //! wait answers only after a step that moved nothing, taken since it
-//! asked, with what its reading says in a pass: a step that changes an
+//! asked, read in a pass: a step that changes an
 //! input (`Source::set`) and waits again sees the code for the new
 //! version, never an answer from before. Several codes that count
 //! together are one wait ([`first_failure`]): read in one pass, they
@@ -41,43 +41,33 @@ use purebin_posix::fs::{Tree, Var};
 
 use crate::{Run, graph};
 
-/// `nodes` evaluated, then read: the answer of `read` once a step that
-/// moved nothing was taken since the first poll and `read`, asked in a
-/// graph pass, has one. The nodes are goals from the first poll until the
-/// answer, or until the future is dropped. For a harness's own nodes
-/// (anything that isn't a run or a variable), with its own reading:
+/// Done once every one of `nodes` is ready or has failed
+/// ([`Node::failed`]), at a step that moved nothing taken since the first
+/// poll. The nodes are goals from the first poll until then, or until the
+/// future is dropped. Read them after the `.await`: it goes on in the
+/// same poll, with no step in between, so what they say is the state that
+/// answered (read in [`graph::in_pass`], each node answers once). For a
+/// harness's own nodes (anything that isn't a run or a variable):
 ///
 /// ```ignore
-/// let asks: Box<[&'static dyn Node]> = ...;
-/// let all = purebin_run::until(asks.clone(), move || {
-///     asks.iter().all(|a| a.ready()).then_some(())
-/// });
+/// purebin_run::until(asks).await;
+/// println!("{} answered", asks.len());
 /// ```
 ///
 /// Made in setup, which makes the kernel's evaluator, or after it: a tool
 /// or a node of the graph made there does ([`Tool::new`](crate::Tool::new)),
 /// and so does an `until`.
-pub fn until<T>(
-    nodes: Box<[&'static dyn Node]>,
-    read: impl FnMut() -> Option<T> + Unpin + 'static,
-) -> impl Future<Output = T> + 'static {
+pub fn until(nodes: Box<[&'static dyn Node]>) -> impl Future<Output = ()> + 'static {
     graph::graph();
-    Until {
-        goals: Goals::new(nodes),
-        read,
-    }
+    Until(Goals::new(nodes))
 }
 
-struct Until<F> {
-    goals: Goals,
-    read: F,
-}
+struct Until(Goals);
 
-impl<T, F: FnMut() -> Option<T> + Unpin> Future for Until<F> {
-    type Output = T;
-    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<T> {
-        let Until { goals, read } = self.get_mut();
-        goals.poll(cx, read)
+impl Future for Until {
+    type Output = ();
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        self.get_mut().0.poll(cx)
     }
 }
 
@@ -107,52 +97,42 @@ pub fn wait(run: &'static Run) -> impl Future<Output = Result<(), Failure>> + 's
 ///     result
 /// }
 /// ```
+///
+/// A failure behind another is kept for the kernel's report, which names
+/// what failed if it exits with that code.
 pub fn first_failure(
     runs: &[&'static Run],
 ) -> impl Future<Output = Result<(), Failure>> + use<> {
     let runs: Box<[&'static Run]> = runs.into();
-    let nodes = runs.iter().map(|&r| r as &'static dyn Node).collect();
-    until(nodes, move || first_failure_now(&runs))
+    let done = until(runs.iter().map(|&r| r as &'static dyn Node).collect());
+    async move {
+        done.await;
+        graph::in_pass(|| {
+            let mut first = Ok(());
+            for &run in runs.iter() {
+                let code = code_of(run);
+                if first.is_ok() && code.is_err() {
+                    first = code;
+                    if code == Err(Failure::BEHIND_FAILURE) {
+                        graph::behind(run); // why, for the kernel's report
+                    }
+                }
+            }
+            first
+        })
+    }
 }
 
-/// What [`first_failure`] answers, read now; `None` while a code isn't
-/// known. For the reading of an [`until`] that waits for runs and more
-/// at once, read in one pass:
-///
-/// ```ignore
-/// let nodes = runs.iter().map(|&r| r as &'static dyn Node).chain([var as _]).collect();
-/// purebin_run::until(nodes, move || {
-///     let code = purebin_run::first_failure_now(&runs)?;
-///     let tree = purebin_run::tree_now(var)?;
-///     Some(code.and(tree.map(drop)))
-/// })
-/// ```
-///
-/// A failure behind another is kept for the kernel's report, which names
-/// what failed if it exits with that code.
-pub fn first_failure_now(runs: &[&'static Run]) -> Option<Result<(), Failure>> {
-    let mut first = Ok(());
-    let mut behind = None;
-    for &run in runs {
-        let code = code_of(run)?;
-        if first.is_ok() && code.is_err() {
-            first = code;
-            behind = Some(run);
-        }
+/// `run`'s code once it's ready or failed: its status, or
+/// [`Failure::BEHIND_FAILURE`] behind a failure ([`Node::failed`]). A
+/// startup holding where it stopped has no code; its runs continue it,
+/// so it counts as ok.
+fn code_of(run: &Run) -> Result<(), Failure> {
+    match run.status() {
+        Some(status) => status,
+        None if run.failed() => Err(Failure::BEHIND_FAILURE),
+        None => Ok(()),
     }
-    if first == Err(Failure::BEHIND_FAILURE) {
-        // The goals end with the answer: why, while they reach it.
-        graph::behind(behind.expect("a code behind a failure"));
-    }
-    Some(first)
-}
-
-/// `run`'s code as a wait reads it: its status, or
-/// [`Failure::BEHIND_FAILURE`] once it's behind a failure
-/// ([`Node::failed`]) without a status of its own.
-fn code_of(run: &Run) -> Option<Result<(), Failure>> {
-    run.status()
-        .or_else(|| run.failed().then_some(Err(Failure::BEHIND_FAILURE)))
 }
 
 /// A status as a harness prints it: "ok", the failure ("exit 3"), or
@@ -174,9 +154,8 @@ pub fn shown(status: Option<Result<(), Failure>>) -> impl fmt::Display {
 /// `var`'s tree once it's ready, [`Failure::BEHIND_FAILURE`] once it
 /// failed (a map with no tree for its input, a checkout that can't be had,
 /// or behind a failure): the value can't be made because something it
-/// needs failed, as a run behind a failure gets 105. A value made by the
-/// graph, waited for as a code is ([`until`]), and the tree taken from
-/// the pass that answers.
+/// needs failed, as a run behind a failure gets 105. [`until`] over it,
+/// then its tree.
 ///
 /// ```ignore
 /// async move {
@@ -186,16 +165,16 @@ pub fn shown(status: Option<Result<(), Failure>>) -> impl fmt::Display {
 /// }
 /// ```
 pub fn tree(var: &'static dyn Var) -> impl Future<Output = Result<Tree, Failure>> + 'static {
-    until(Box::new([var as &'static dyn Node]), move || tree_now(var))
-}
-
-/// What [`tree`] answers, read now; `None` while it isn't known. For the
-/// reading of an [`until`] ([`first_failure_now`] shows one).
-pub fn tree_now(var: &dyn Var) -> Option<Result<Tree, Failure>> {
-    if var.ready() {
-        Some(Ok(var.tree()))
-    } else {
-        var.failed().then_some(Err(Failure::BEHIND_FAILURE))
+    let done = until(Box::new([var as &'static dyn Node]));
+    async move {
+        done.await;
+        graph::in_pass(|| {
+            if var.ready() {
+                Ok(var.tree())
+            } else {
+                Err(Failure::BEHIND_FAILURE)
+            }
+        })
     }
 }
 
@@ -214,11 +193,12 @@ impl Goals {
     }
 
     /// The first poll makes the nodes goals, and wakes the future: the
-    /// kernel goes on to step. A later one answers once a step taken since
-    /// moved nothing and `answer` (asked in a graph pass) has one; the
-    /// nodes are no goals then. The kernel polls its pending goals at
-    /// each round of its idle work, after the evaluator's step.
-    fn poll<T>(&mut self, cx: &mut Context<'_>, answer: impl FnOnce() -> Option<T>) -> Poll<T> {
+    /// kernel goes on to step. A later one is ready once a step taken
+    /// since moved nothing and each node, asked in a graph pass, is ready
+    /// or has failed; the nodes are no goals then. The kernel polls its
+    /// pending goals at each round of its idle work, after the
+    /// evaluator's step.
+    fn poll(&mut self, cx: &mut Context<'_>) -> Poll<()> {
         let Some(asked) = self.asked else {
             for &n in self.nodes.iter() {
                 graph::graph().goal(n);
@@ -230,12 +210,11 @@ impl Goals {
         if graph::still_steps() == asked {
             return Poll::Pending;
         }
-        match graph::in_pass(answer) {
-            Some(answer) => {
-                self.drop_goals();
-                Poll::Ready(answer)
-            }
-            None => Poll::Pending,
+        if graph::in_pass(|| self.nodes.iter().all(|n| n.ready() || n.failed())) {
+            self.drop_goals();
+            Poll::Ready(())
+        } else {
+            Poll::Pending
         }
     }
 

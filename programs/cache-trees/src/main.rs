@@ -293,9 +293,7 @@ impl Node for ReadBack {
 /// `nodes` read back: done once each has found what it found (each says
 /// its own, [`ReadBack::say`]).
 fn read_back(nodes: &[&'static ReadBack]) -> impl Future<Output = ()> + use<> {
-    let nodes: Box<[&'static ReadBack]> = nodes.into();
-    let goals = nodes.iter().map(|&n| n as &'static dyn Node).collect();
-    purebin_run::until(goals, move || nodes.iter().all(|n| n.ready()).then_some(()))
+    purebin_run::until(nodes.iter().map(|&n| n as &'static dyn Node).collect())
 }
 
 /// The tree read back (empty until then), as an input of a run.

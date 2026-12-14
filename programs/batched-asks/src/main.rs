@@ -84,11 +84,10 @@ fn setup(_k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
         })
         .collect();
     // Made in setup: it makes the kernel's evaluator, as a tool would.
-    // Done once every ask is answered.
-    let goals = asks.iter().map(|&a| a as &'static dyn Node).collect();
-    let all = purebin_run::until(goals, move || asks.iter().all(|a| a.ready()).then_some(Ok(())));
+    let all = purebin_run::until(asks.iter().map(|&a| a as &'static dyn Node).collect());
     async move {
-        let status = all.await;
+        all.await; // every ask answered
+        let status = Ok(());
         println!(
             "{ASKS} asks answered in {} round(s); exit {}",
             OUTSIDE.rounds.get(),

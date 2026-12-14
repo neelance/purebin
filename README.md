@@ -386,7 +386,7 @@ Where to read on:
 | a git repository's tree | `purebin_git::Git` | `programs/git-tree`, `programs/checkout-key` |
 | a file pinned by hash | `purebin_fetch::download` | |
 | report once the output is known, steps one after another | setup returning an `async` block (`purebin_run::wait`, `p.await`) | `programs/child-reads`, `programs/nix-hello` |
-| wait for nodes of the harness's own, read its way | `purebin_run::until(nodes, read)` | `programs/batched-asks`, `programs/cache-trees` |
+| wait for nodes of the harness's own, then read them | `purebin_run::until(nodes).await` | `programs/batched-asks`, `programs/cache-trees` |
 | watch it live | `purebin_dashboard`, `purebin_dashboard_files` | `programs/devserver-host` |
 
 Work runs on demand: a value (an output, a map's tree, a checkout, a

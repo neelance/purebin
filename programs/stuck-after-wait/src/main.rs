@@ -23,7 +23,7 @@ use purebin_run::until;
 
 purebin_machine::entry!(setup);
 
-/// A code known from the start: 1. Nodes are told apart by address, and
+/// A node ready from the start, its wait's answer 1. Nodes are told apart by address, and
 /// zero-sized ones leaked share one: hence the field.
 struct Failed(#[allow(dead_code)] u8);
 
@@ -34,7 +34,7 @@ impl Node for Failed {
 }
 
 
-/// A code that never becomes known: it waits for the outside (as a
+/// A node that never becomes ready: it waits for the outside (as a
 /// download waiting for an answer).
 struct Outside(#[allow(dead_code)] u8);
 
@@ -62,12 +62,8 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
         PIPE2  => fds.pipe2(),
     });
     // Made in setup, as the kernel's evaluator is.
-    let failed = until(Box::new([Box::leak(Box::new(Failed(0))) as &'static dyn Node]), || {
-        Some(Err::<(), _>(Failure::code(1)))
-    });
-    let outside = until(Box::new([Box::leak(Box::new(Outside(0))) as &'static dyn Node]), || {
-        None::<Result<(), Failure>>
-    });
+    let failed = until(Box::new([Box::leak(Box::new(Failed(0))) as &'static dyn Node]));
+    let outside = until(Box::new([Box::leak(Box::new(Outside(0))) as &'static dyn Node]));
     async move {
         // Both asked in the same step; the first to answer is taken, and
         // both waits are dropped at the end of the race.
@@ -75,8 +71,8 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
             let mut a = core::pin::pin!(failed);
             let mut b = core::pin::pin!(outside);
             core::future::poll_fn(|cx| match a.as_mut().poll(cx) {
-                Poll::Ready(status) => Poll::Ready(status),
-                Poll::Pending => b.as_mut().poll(cx),
+                Poll::Ready(()) => Poll::Ready(Err(Failure::code(1))),
+                Poll::Pending => b.as_mut().poll(cx).map(|()| Ok(())),
             })
             .await
         };
