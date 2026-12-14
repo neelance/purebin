@@ -1,9 +1,9 @@
 //! Host directories as Merkle trees (`purebin_host::host_dir!`). xtask
 //! hashes each directory a kernel declares and keeps every directory's
 //! listing in memory, by its hash, for the rest of the boot. FSEvents
-//! (through `notify`) says what changes while the kernel runs; xtask
-//! hashes again what changed, keeps the new listings, then publishes the
-//! new root.
+//! (inotify on Linux, through `notify`) says what changes while the
+//! kernel runs; xtask hashes again what changed, keeps the new listings,
+//! then publishes the new root.
 //!
 //! The kernel's end is a virtio console port, whose other end is a Unix
 //! socket in the boot's temporary directory ([`serve`]; the frames are
@@ -175,6 +175,7 @@ fn scan_all(shares: &[Dir], cache_dir: &Path) -> Result<Watched, String> {
             listings: listings.clone(),
             tree: Mutex::new(Node::empty()),
             hashes: hashes.clone(),
+            published: AtomicUsize::new(0),
         });
         // Watching starts before the scan (its events wait for the lock):
         // nothing changed meanwhile is missed.
@@ -237,6 +238,8 @@ struct Share {
     listings: Arc<Listings>,
     tree: Mutex<Node>,
     hashes: Arc<Mutex<Hashes>>,
+    /// How many roots it published: the watcher's work, for tests.
+    published: AtomicUsize,
 }
 
 impl Share {
@@ -246,6 +249,7 @@ impl Share {
         let root = tree.hash(&self.listings);
         let mut kernel = self.kernel.lock().unwrap();
         *self.root.lock().unwrap() = root;
+        self.published.fetch_add(1, Ordering::Relaxed);
         if let Some(k) = kernel.as_mut() {
             // A kernel that went away reads nothing more.
             let _ = k.write_all(&self.root_message(root));
@@ -1008,12 +1012,19 @@ fn unhex(s: &[u8]) -> Option<[u8; 32]> {
 }
 
 /// Watches a share's directory with `notify`: FSEvents on macOS, events
-/// per file, 10 ms of latency. A thread applies its events in batches,
-/// what came meanwhile at once.
+/// per file, 10 ms of latency; inotify on Linux. A thread applies its
+/// events in batches, what came meanwhile at once.
+///
+/// Only changes are events: every event is taken as one ([`Share::changed`]
+/// lists its path again), so an event for a read, which notify's default
+/// reports on Linux (an open), would make the listing's own reads events,
+/// without end.
 fn watch(share: Arc<Share>) -> Result<(notify::RecommendedWatcher, JoinHandle<()>), String> {
     use notify::Watcher;
     let (tx, rx) = mpsc::channel();
-    let config = notify::Config::default().with_fsevent_latency(Duration::from_millis(10));
+    let config = notify::Config::default()
+        .with_fsevent_latency(Duration::from_millis(10))
+        .with_event_kinds(notify::EventKindMask::CORE | notify::EventKindMask::ACCESS_CLOSE);
     let mut watcher = notify::RecommendedWatcher::new(tx, config)
         .map_err(|e| format!("watching {}: {e}", share.dir.display()))?;
     watcher
@@ -1135,6 +1146,40 @@ mod tests {
                 thread::sleep(Duration::from_millis(10));
             }
         }
+        drop(watched);
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// Reading the directory's files publishes nothing: reads aren't
+    /// changes.
+    #[test]
+    fn reads_publish_nothing() {
+        let base = env::temp_dir().join(format!("purebin-host-tree-reads-{}", process::id()));
+        let dir = base.join("d");
+        fs::create_dir_all(dir.join("sub")).unwrap();
+        fs::write(dir.join("a.txt"), "a").unwrap();
+        fs::write(dir.join("sub/b.txt"), "b").unwrap();
+        let dir = dir.canonicalize().unwrap();
+        let (watched, _) = start(
+            &[Dir {
+                path: dir.clone(),
+                tag: "t".into(),
+                lister: None,
+            }],
+            &base.join("cache"),
+            &base.join("tmp"),
+        )
+        .unwrap();
+        let published = || watched.shares[0].published.load(Ordering::Relaxed);
+        thread::sleep(Duration::from_millis(200));
+        let before = published();
+        for _ in 0..3 {
+            fs::read(dir.join("a.txt")).unwrap();
+            fs::read(dir.join("sub/b.txt")).unwrap();
+            fs::read_dir(dir.join("sub")).unwrap().for_each(drop);
+            thread::sleep(Duration::from_millis(100));
+        }
+        assert_eq!(published(), before, "reads published roots");
         drop(watched);
         fs::remove_dir_all(&base).unwrap();
     }
