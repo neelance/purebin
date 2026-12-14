@@ -321,9 +321,8 @@ pub fn inputs_failed(node: &(impl Node + ?Sized)) -> bool {
 ///
 /// A node whose answer depends on more than its inputs' readiness must
 /// keep its first answer for the pass, and a change shows in the next:
-/// a run whose retry comes due reads the clock, and a `last_ready`
-/// variable notes its input's tree when it sees it ready (a tree ready
-/// only between two passes is never seen). Every step begins a pass, so
+/// a `last_ready` variable notes its input's tree when it sees it ready
+/// (a tree ready only between two passes is never seen). Every step begins a pass, so
 /// the next step sees the change.
 pub fn pass() -> Option<u64> {
     passes(|s| (s.depth.get() > 0).then(|| s.pass.get()))

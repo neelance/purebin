@@ -29,12 +29,22 @@ use core::fmt;
 use purebin_graph::{Evaluator, Node, Step};
 use purebin_machine::{KernelLocked, Subsystem, clock, cores, subsystem};
 
-/// The kernel's evaluator: the goals, and the scheduler's state between
-/// steps; how many steps moved nothing, which a wait counts; and what
-/// failed behind the last wait that answered
-/// [`Failure::BEHIND_FAILURE`](purebin_machine::Failure::BEHIND_FAILURE)
-/// ([`behind`]).
-struct Graph(Evaluator, Cell<u64>, RefCell<Vec<String>>);
+use crate::Run;
+
+/// The kernel's evaluator and what its subsystem keeps beside it.
+struct Graph {
+    /// The goals, and the scheduler's state between steps.
+    evaluator: Evaluator,
+    /// How many steps moved nothing, which a wait counts.
+    still: Cell<u64>,
+    /// What failed behind the last wait that answered
+    /// [`Failure::BEHIND_FAILURE`](purebin_machine::Failure::BEHIND_FAILURE)
+    /// ([`behind`]).
+    behind: RefCell<Vec<String>>,
+    /// Runs whose aborted execution is retried, and when (ms since boot):
+    /// the timer of their backoff ([`retry_at`]).
+    retries: RefCell<Vec<(u64, &'static Run)>>,
+}
 
 /// One step of the scheduler over what the goals need: the first needed
 /// node that isn't ready while its inputs are and makes progress (a run
@@ -65,24 +75,39 @@ fn step() -> bool {
 
 impl Subsystem for Graph {
     /// A step ([`step`]): it acted if it moved or was cut short.
+    /// Retries that came due first: each run asks again, a change from
+    /// outside the graph as an edit is ([`subsystem::changed`]).
     fn idle(&self) -> bool {
+        let now = crate::now_ms();
+        let mut due = Vec::new();
+        self.retries.borrow_mut().retain(|&(at, run)| {
+            let keep = at > now;
+            if !keep {
+                due.push(run);
+            }
+            keep
+        });
+        if !due.is_empty() {
+            due.iter().for_each(|run| run.retry());
+            subsystem::changed();
+        }
         let moved = step();
         if !moved {
-            self.1.set(self.1.get() + 1);
+            self.still.set(self.still.get() + 1);
         }
         moved
     }
     /// A needed node waits for something outside (the last step that
     /// moved nothing): a download waiting for DNS, a store path fetched.
     fn keeps_alive(&self) -> bool {
-        self.0.waits_outside()
+        self.evaluator.waits_outside()
     }
     /// Why each node the goals need failed, where a failure starts
     /// ([`Node::why_failed`]), and what failed behind the last wait that
     /// answered with a failure ([`behind`]).
     fn failed(&self, report: &mut dyn FnMut(fmt::Arguments<'_>)) {
-        self.0.failures(report);
-        for why in self.2.borrow().iter() {
+        self.evaluator.failures(report);
+        for why in self.behind.borrow().iter() {
             report(format_args!("{why}"));
         }
     }
@@ -111,20 +136,32 @@ static GRAPH: KernelLocked<Cell<Option<&'static Graph>>> = KernelLocked::new(Cel
 /// `async` block setup returns is made after setup.
 pub(crate) fn graph() -> &'static Evaluator {
     if let Some(g) = GRAPH.get() {
-        return &g.0;
+        return &g.evaluator;
     }
     assert!(
         subsystem::setting_up().is_none(),
         "the graph's first node is made in setup, not in a process's"
     );
-    let g: &'static Graph = Box::leak(Box::new(Graph(
-        Evaluator::new(),
-        Cell::new(0),
-        RefCell::default(),
-    )));
+    let g: &'static Graph = Box::leak(Box::new(Graph {
+        evaluator: Evaluator::new(),
+        still: Cell::new(0),
+        behind: RefCell::default(),
+        retries: RefCell::default(),
+    }));
     purebin_machine::register_subsystem(g);
     GRAPH.set(Some(g));
-    &g.0
+    &g.evaluator
+}
+
+/// `run`, whose execution was aborted to be retried, asks again at
+/// `due_ms` (ms since boot): the graph's subsystem checks at each round of
+/// the kernel's idle work, at least every
+/// `purebin_duty::IDLE_POLL_NS`. Meanwhile the run waits
+/// for the outside, which keeps the kernel up while it's needed.
+pub(crate) fn retry_at(due_ms: u64, run: &'static Run) {
+    graph();
+    let g = GRAPH.get().expect("the graph is made");
+    g.retries.borrow_mut().push((due_ms, run));
 }
 
 /// `code`, a wait's node, is known as behind a failure: keeps why, for
@@ -138,13 +175,13 @@ pub(crate) fn behind(code: &'static dyn Node) {
     purebin_graph::walk(&[code], &mut list);
     let mut why = Vec::new();
     purebin_graph::failures(&list, &mut |line| why.push(alloc::format!("{line}")));
-    *g.2.borrow_mut() = why;
+    *g.behind.borrow_mut() = why;
 }
 
 /// How many steps moved nothing so far: a [`wait`](crate::wait) answers
 /// after one taken since it asked.
 pub(crate) fn still_steps() -> u64 {
-    GRAPH.get().map_or(0, |g| g.1.get())
+    GRAPH.get().map_or(0, |g| g.still.get())
 }
 
 /// Makes `node` a goal for good: it's kept ready whatever the waits need.
@@ -164,7 +201,7 @@ pub fn goal(node: &'static dyn Node) {
 /// [`in_pass`].
 pub fn needed(each: &mut dyn FnMut(&'static dyn Node)) {
     if let Some(g) = GRAPH.get() {
-        g.0.needed(each);
+        g.evaluator.needed(each);
     }
 }
 

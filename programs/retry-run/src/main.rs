@@ -1,10 +1,11 @@
 //! Kernel for a run whose executions the kernel aborts. The tool "writer"
 //! (`programs/waitpid-kill`'s `bin/writer`) writes 1 MiB to `/tmp/big` in
 //! a root (`Tool::mount` at `/`) that may hold 256 KiB, so its execution is
-//! aborted: out of RAM, which isn't a result of its inputs. Its status is
-//! known at once (104), and the run is executed again after the tool's
-//! backoff (50 ms, then 100 ms) without any input changing. The exit code
-//! is the run's status once it was executed three times.
+//! aborted: out of RAM, which isn't a result of its inputs. So the run
+//! has no status yet: it's executed again after the tool's backoff (50 ms,
+//! then 100 ms) without any input changing, and the wait for it goes on.
+//! The tool retries twice: the third abort is the run's result, 104, the
+//! exit code.
 //!
 //! The tool "refused" runs the same writer, but its `openat` is a call the
 //! kernel doesn't serve (`Ctx::unsupported`): its execution is aborted not
@@ -40,7 +41,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
         ),
     )
     .mount("/", Tree::empty().dir("/tmp"))
-    .retry_backoff(50, 1_000);
+    .retry_backoff(50, 1_000, 2);
     let run = tool.run(&[]);
 
     let refused = Tool::new(k, "/bin/writer", |p, fds, _files| {
@@ -58,20 +59,14 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
             purebin_machine::include_aligned!("../../waitpid-kill/bin/writer"),
         ),
     )
-    .retry_backoff(50, 1_000);
+    .retry_backoff(50, 1_000, 2);
     let refused = refused.run(&[]);
     let start = clock::uptime_ns();
     async move {
-        // The writer's status once it was executed three times: until
-        // then each answer is an abort's, and the wait asks again (the
-        // writer executes again after its backoff). Both runs are needed
-        // all along, and both codes known.
-        let status = loop {
-            let status = purebin_run::first_failure(&[run, refused]).await;
-            if run.executions() >= 3 && refused.status().is_some() {
-                break status;
-            }
-        };
+        // Both runs needed all along: the wait goes on through the
+        // writer's retries, and answers with its last abort (the first
+        // failure in order).
+        let status = purebin_run::first_failure(&[run, refused]).await;
         // Two waits, 50 and 100 ms: at least 150 ms in all.
         let waited = (clock::uptime_ns() - start) / 1_000_000 >= 150;
         let aborted = matches!(run.last_execution().state, State::Aborted(_));

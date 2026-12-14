@@ -83,14 +83,17 @@ pub use wait::{first_failure, shown, tree, until, wait};
 pub use world::{World, world};
 
 /// The default wait (ms) before an aborted execution is retried. It doubles
-/// with each abort in a row, up to [`RETRY_MAX_MS`]; a tool can set both
+/// with each abort in a row, up to [`RETRY_MAX_MS`]; a tool can set it
 /// ([`Tool::retry_backoff`]).
 pub const RETRY_FIRST_MS: u64 = 5_000;
 /// The default longest wait (ms) before a retry.
 pub const RETRY_MAX_MS: u64 = 60_000;
+/// The default number of retries after an abort: with the default waits,
+/// the last comes about two minutes after the first abort.
+pub const RETRIES: u32 = 5;
 
 /// The wait (ms) after the `n`th abort in a row, counting from 1.
-fn retry_wait(n: u32, (first, max): (u64, u64)) -> u64 {
+fn retry_wait(n: u32, first: u64, max: u64) -> u64 {
     (first << n.saturating_sub(1).min(8)).min(max)
 }
 
@@ -178,8 +181,12 @@ enum State {
     /// A startup's execution, stopped at its read of descriptor 3: what
     /// its stage's executions continue.
     Stopped(tool::Taken),
+    /// Its execution was aborted and is retried after a backoff
+    /// ([`graph::retry_at`]): no result, waiting for the outside (the time).
+    Backoff,
     /// Exit status (an aborted execution's is
-    /// [`Failure::ABORTED`](purebin_machine::Failure::ABORTED)) and output.
+    /// [`Failure::ABORTED`](purebin_machine::Failure::ABORTED): one not to
+    /// be retried, or the last retry's) and output.
     Ended(u32, Tree),
 }
 
@@ -191,10 +198,13 @@ enum State {
 /// stands. Otherwise it asks the engine again, and the tool executes only
 /// on a miss (named inputs are fetched only then). An execution in flight
 /// is cancelled when something it has read changes. An execution the
-/// kernel aborted is retried after a backoff, except one aborted because
-/// an input lost a file that its producer makes again
-/// ([`Var::lost`]): that run decides again
-/// at once.
+/// kernel aborted is retried after a backoff ([`Tool::retry_backoff`]):
+/// an abort isn't a result of its inputs, so meanwhile it isn't ready and
+/// a wait for it goes on. After the last retry, or for an abort not to be
+/// retried (a call the kernel doesn't serve), the abort is its result
+/// ([`Failure::ABORTED`](purebin_machine::Failure::ABORTED)), until what it
+/// read changes. One aborted because an input lost a file that its
+/// producer makes again ([`Var::lost`]) decides again at once.
 ///
 /// A stage made by [`Tool::start`] has a run of its own, its *startup*:
 /// it executes the stage with `start`'s arguments up to its first read of
@@ -242,9 +252,8 @@ pub struct Run {
     /// The path whose change cancelled the last execution, and when (ms
     /// since boot): the next execution's cause.
     next_cause: RefCell<Option<(Vec<u8>, u64)>>,
-    /// Aborted executions in a row, and when the last ended (ms since
-    /// boot).
-    aborts: Cell<(u32, u64)>,
+    /// Executions aborted to be retried in a row, for these inputs.
+    aborts: Cell<u32>,
     hits: Cell<u32>,
     /// Deciding again because something it read changed (not its first
     /// decision): a hit is logged then, like an execution, so an edit
@@ -306,15 +315,21 @@ impl Run {
         }
     }
 
-    /// Sets its result; an execution aborted to be retried counts toward
-    /// the backoff.
+    /// Sets its result. An execution aborted to be retried has none while
+    /// its tool has retries left: the run waits for its backoff
+    /// ([`State::Backoff`]).
     fn ended(&self, status: u32, out: Tree) {
         let aborted = matches!(self.last.borrow().state, ExecutionState::Aborted(a) if a.retry);
-        self.aborts.set(if aborted {
-            (self.aborts.get().0 + 1, now_ms())
-        } else {
-            (0, 0)
-        });
+        let n = if aborted { self.aborts.get() + 1 } else { 0 };
+        self.aborts.set(n);
+        let (first, max, retries) = self.tool.retry;
+        if aborted && n <= retries {
+            *self.state.borrow_mut() = State::Backoff;
+            self.forget_pass();
+            let me = *self.me.get().expect("a run knows itself");
+            graph::retry_at(now_ms() + retry_wait(n, first, max), me);
+            return;
+        }
         if status == 0 {
             *self.good.borrow_mut() = out.clone();
             self.goods.set(self.goods.get() + 1);
@@ -404,16 +419,20 @@ impl Run {
         self.cancels.get()
     }
 
-    /// True if its result is an aborted execution's. That isn't a result of
-    /// its inputs, so it's retried after a backoff.
-    fn aborted(&self) -> bool {
-        self.aborts.get().0 > 0 && matches!(*self.state.borrow(), State::Ended(..))
+    /// True while its execution was aborted and its retry is to come: it
+    /// has no result meanwhile.
+    pub fn retrying(&self) -> bool {
+        matches!(*self.state.borrow(), State::Backoff)
     }
 
-    /// True if it's aborted and the backoff ([`retry_wait`]) is over.
-    fn retry_due(&self) -> bool {
-        let (n, at) = self.aborts.get();
-        self.aborted() && now_ms() >= at + retry_wait(n, self.tool.retry)
+    /// Its backoff is over ([`graph::retry_at`]): it asks again, if it
+    /// still waits for it (an input changed meanwhile: it asked then).
+    pub(crate) fn retry(&self) {
+        if matches!(*self.state.borrow(), State::Backoff) {
+            purebin_machine::klog!("{}: retrying `{}` (aborted)", self.name(), self.label());
+            *self.state.borrow_mut() = State::Asking;
+            self.forget_pass();
+        }
     }
 
     /// How often it got a good output (exit status 0), executed or from
@@ -740,7 +759,6 @@ impl Node for Run {
         self.ready_in.get(|| {
             matches!(*self.state.borrow(), State::Ended(..) | State::Stopped(_))
                 && self.saw_inputs_as_they_are()
-                && !self.retry_due()
                 && purebin_graph::inputs_ready(self)
         })
     }
@@ -844,14 +862,13 @@ impl Node for Run {
             if stands {
                 return Step::MovedOn;
             }
+            self.aborts.set(0); // new inputs: their own retries
             self.again.set(again);
             self.ask();
             return self.moved();
         }
-        if self.retry_due() {
-            purebin_machine::klog!("{}: retrying `{}` (aborted)", self.name(), self.label());
-            self.ask();
-            return self.moved();
+        if self.retrying() {
+            return Step::WaitsOutside; // its retry comes with the time
         }
         // A wait is over, or (`Fetching`) what it waited for is here.
         if !matches!(*self.state.borrow(), State::Waiting(flight) if flight.ready())
@@ -879,6 +896,7 @@ impl Run {
             | State::Fetching
             | State::Running(_)
             | State::Stopped(_)
+            | State::Backoff
             | State::Ended(..) => Step::MovedOn,
             State::Asking => Step::Moved,
         }
@@ -1044,10 +1062,11 @@ impl From<&'static Run> for In {
 
 impl Run {
     /// Its exit status (an aborted execution's is
-    /// [`Failure::ABORTED`](purebin_machine::Failure::ABORTED)), known
-    /// once it has a result for its inputs as they are. Behind a failure
-    /// it has none; a wait for it answers [`Failure::BEHIND_FAILURE`]
-    /// ([`wait`]). Within the run the status stays the raw code (its
+    /// [`Failure::ABORTED`](purebin_machine::Failure::ABORTED), once it's
+    /// not retried), known once it has a result for its inputs as they
+    /// are: none while it's retried ([`retrying`](Self::retrying)). Behind
+    /// a failure it has none; a wait for it answers
+    /// [`Failure::BEHIND_FAILURE`] ([`wait`]). Within the run the status stays the raw code (its
     /// state, the action cache).
     pub fn status(&self) -> Option<Result<(), Failure>> {
         self.outcome().map(|(status, _)| purebin_machine::exit::status(status))

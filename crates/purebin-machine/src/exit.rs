@@ -45,8 +45,9 @@ impl Failure {
     /// Every thread is blocked and nothing can wake any of them.
     pub const DEADLOCK: Failure = Failure::code(103);
     /// A process's code when its run was aborted
-    /// ([`Process::abort`](crate::Process::abort)) and nothing started it
-    /// again.
+    /// ([`Process::abort`](crate::Process::abort)) and nothing starts it
+    /// again: an abort not to be retried, or a tool's run after its last
+    /// retry (`purebin_run::Tool::retry_backoff`).
     pub const ABORTED: Failure = Failure::code(104);
     /// What is behind a failure: a run whose input failed (a program
     /// mounting a failed run's output) never executes, and this is its

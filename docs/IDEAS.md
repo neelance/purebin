@@ -156,7 +156,11 @@ Reference paths are relative to the upstream repositories:
   instead of spinning (a network kernel would still wake every
   millisecond to poll).
 - **The abort backoff in the scheduler**, for every node kind, instead of
-  `Run`'s own (`RETRY_*`) and the fetchers'.
+  `Run`'s own (`RETRY_*`, timed by the graph's subsystem) and the
+  fetchers'.
+- **Retries on time**: the graph's subsystem notices a retry at a round
+  of idle work, at least every `IDLE_POLL_NS` (100 ms); a deadline the
+  subsystems give the idle duty would wake it at the retry.
 - **Durability** (Salsa's): skip verifying groups of inputs that rarely
   change (the store, embedded files) when only others moved.
 - **Readiness computed by the evaluator**: if a node's `ready()` and
@@ -275,8 +279,7 @@ Reference paths are relative to the upstream repositories:
 - A revision counter instead of passes (Salsa's): one counter, bumped by
   whatever can change readiness, keying every kept answer, in place of
   the passes' state (~40 lines). The count of changes from outside
-  doesn't cover readiness: an aborted run's retry comes due by the clock,
-  `Source::set` from setup's steps or a handler bumps nothing, and
+  doesn't cover readiness: `Source::set` from setup's steps or a handler bumps nothing, and
   `last_ready` notes its input's tree when it sees it. A missed bump
   would be a stale answer until something unrelated bumps it (a run that
   never retries); today a missed one costs only caching, since every step

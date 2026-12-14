@@ -321,7 +321,7 @@ impl Dashboard {
             _ if r.failed() => String::from("input failed"),
             ExecutionState::Waiting => String::from("waiting"),
             ExecutionState::Exited(code) => format!("exited ({code})"),
-            ExecutionState::Aborted(a) if a.retry => format!("aborted: {} (retried)", a.why),
+            ExecutionState::Aborted(a) if r.retrying() => format!("aborted: {} (retrying)", a.why),
             ExecutionState::Aborted(a) => format!("aborted: {}", a.why),
         };
         let mut output = text(&run.terminal);
@@ -433,7 +433,7 @@ struct RunView {
     /// Its arguments, as a command line: what tells a tool's runs apart.
     label: String,
     /// `running`, `waiting`, `input failed` (behind a failure: it doesn't
-    /// execute), `exited (code)` or `aborted: why (retried)` (whether it
+    /// execute), `exited (code)` or `aborted: why (retrying)` (whether it
     /// ran or was restored: [`cached`](Self::cached)).
     status: String,
     executions: u32,

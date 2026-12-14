@@ -133,8 +133,9 @@ pub struct Tool {
     naming: Naming,
     /// The dashboard lists its runs after the others ([`Self::shown_last`]).
     pub(super) last: bool,
-    /// After an aborted execution: the first wait and the longest (ms).
-    pub(super) retry: (u64, u64),
+    /// After an aborted execution: the first wait and the longest (ms),
+    /// and how many retries.
+    pub(super) retry: (u64, u64, u32),
     /// The stages on its chain that limit their executions
     /// ([`max_executions`](Self::max_executions)): its own limits.
     limits: Vec<&'static Tool>,
@@ -401,7 +402,7 @@ impl Tool {
             mounts_covered: 0,
             naming: Naming::Binary,
             last: false,
-            retry: (super::RETRY_FIRST_MS, super::RETRY_MAX_MS),
+            retry: (super::RETRY_FIRST_MS, super::RETRY_MAX_MS, super::RETRIES),
             limits: Vec::new(),
             limit: None,
             executing: Cell::new(0),
@@ -681,20 +682,21 @@ impl Tool {
     }
 
     /// After the kernel aborts an execution (it couldn't give it an input),
-    /// the run executes again `first_ms` later; the wait doubles with each
-    /// abort in a row, up to `max_ms`. Defaults:
-    /// [`RETRY_FIRST_MS`](super::RETRY_FIRST_MS),
-    /// [`RETRY_MAX_MS`](super::RETRY_MAX_MS).
+    /// the run executes again `first_ms` later, at most `retries` times in
+    /// a row; the wait doubles with each abort, up to `max_ms`. Meanwhile
+    /// a wait for the run goes on; after the last retry the abort is its
+    /// result (104). Defaults: [`RETRY_FIRST_MS`](super::RETRY_FIRST_MS),
+    /// [`RETRY_MAX_MS`](super::RETRY_MAX_MS), [`RETRIES`](super::RETRIES).
     #[must_use]
-    pub fn retry_backoff(&'static self, first_ms: u64, max_ms: u64) -> &'static Tool {
+    pub fn retry_backoff(&'static self, first_ms: u64, max_ms: u64, retries: u32) -> &'static Tool {
         assert!(
             first_ms > 0 && first_ms <= max_ms,
             "tool {}: retry backoff of {first_ms} ms up to {max_ms} ms",
             self.shape.name
         );
-        self.child(alloc::format!("retry {first_ms} {max_ms}"), 0, |me| {
+        self.child(alloc::format!("retry {first_ms} {max_ms} {retries}"), 0, |me| {
             let mut t = me.with_shape(me.shape, None);
-            t.retry = (first_ms, max_ms);
+            t.retry = (first_ms, max_ms, retries);
             t
         })
     }
@@ -914,7 +916,7 @@ impl Tool {
             executions: Cell::new(0),
             cancels: Cell::new(0),
             next_cause: RefCell::default(),
-            aborts: Cell::new((0, 0)),
+            aborts: Cell::new(0),
             hits: Cell::new(0),
             again: Cell::new(false),
             goods: Cell::new(0),
@@ -1130,10 +1132,6 @@ impl Subsystem for Shapes {
         }
     }
 
-    fn keeps_alive(&self) -> bool {
-        self.0.family().iter().any(|s| s.keeps_alive())
-    }
-
     /// A worker's process exited: its execution is stored (`Worker::finish`).
     fn process_exited(&self, process: &'static Process) {
         let mine = |w: &&'static Worker| self.0.family().iter().any(|s| ptr::eq(*s, w.shape));
@@ -1192,12 +1190,6 @@ impl Shape {
                 }
             }
         }
-    }
-
-    /// A run of it was aborted: it's tried again after a backoff, so the
-    /// kernel stays up meanwhile.
-    fn keeps_alive(&self) -> bool {
-        self.runs.borrow().iter().any(|r| r.aborted())
     }
 }
 
