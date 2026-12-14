@@ -59,16 +59,7 @@ use crate::{Run, graph};
 /// and so does an `until`.
 pub fn until(nodes: Box<[&'static dyn Node]>) -> impl Future<Output = ()> + 'static {
     graph::graph();
-    Until(Goals::new(nodes))
-}
-
-struct Until(Goals);
-
-impl Future for Until {
-    type Output = ();
-    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
-        self.get_mut().0.poll(cx)
-    }
+    Until { nodes, asked: None }
 }
 
 /// `run`'s exit code, once known: `Ok(())`, its failure, or
@@ -179,7 +170,7 @@ pub fn tree(var: &'static dyn Var) -> impl Future<Output = Result<Tree, Failure>
 }
 
 /// The nodes a wait waits for, goals while it's pending.
-struct Goals {
+struct Until {
     nodes: Box<[&'static dyn Node]>,
     /// While `nodes` are goals (from the first poll until the answer):
     /// how many steps had moved nothing when they became goals
@@ -187,37 +178,37 @@ struct Goals {
     asked: Option<u64>,
 }
 
-impl Goals {
-    fn new(nodes: Box<[&'static dyn Node]>) -> Goals {
-        Goals { nodes, asked: None }
-    }
-
+impl Future for Until {
+    type Output = ();
     /// The first poll makes the nodes goals, and wakes the future: the
     /// kernel goes on to step. A later one is ready once a step taken
     /// since moved nothing and each node, asked in a graph pass, is ready
     /// or has failed; the nodes are no goals then. The kernel polls its
     /// pending goals at each round of its idle work, after the
     /// evaluator's step.
-    fn poll(&mut self, cx: &mut Context<'_>) -> Poll<()> {
-        let Some(asked) = self.asked else {
-            for &n in self.nodes.iter() {
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        let this = self.get_mut();
+        let Some(asked) = this.asked else {
+            for &n in this.nodes.iter() {
                 graph::graph().goal(n);
             }
-            self.asked = Some(graph::still_steps());
+            this.asked = Some(graph::still_steps());
             cx.waker().wake_by_ref();
             return Poll::Pending;
         };
         if graph::still_steps() == asked {
             return Poll::Pending;
         }
-        if graph::in_pass(|| self.nodes.iter().all(|n| n.ready() || n.failed())) {
-            self.drop_goals();
+        if graph::in_pass(|| this.nodes.iter().all(|n| n.ready() || n.failed())) {
+            this.drop_goals();
             Poll::Ready(())
         } else {
             Poll::Pending
         }
     }
+}
 
+impl Until {
     fn drop_goals(&mut self) {
         for &n in self.nodes.iter() {
             graph::graph().drop_goal(n);
@@ -227,7 +218,7 @@ impl Goals {
 }
 
 /// A wait dropped while pending: what it waited for is no goal any more.
-impl Drop for Goals {
+impl Drop for Until {
     fn drop(&mut self) {
         if self.asked.is_some() {
             self.drop_goals();
