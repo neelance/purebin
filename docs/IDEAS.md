@@ -173,9 +173,9 @@ Reference paths are relative to the upstream repositories:
   inputs depend on its layers' failure (it would need "advance me once
   my inputs are settled, failed or not"); questions asked outside a step
   (a file system during a syscall, a tool's slot, `Run::identity`, the
-  dashboard, a wait); and derived variables' trees, still kept per pass
-  (a map's runs share them), so the passes stay unless trees move into
-  the table too.
+  dashboard, a wait); and derived variables' trees, still kept per
+  revision (a map's runs share them), so the revisions stay unless trees
+  move into the table too.
 - **Waiting outside known to the subsystems only**: a node says
   `Step::WaitsOutside`, and the graph's subsystem keeps the kernel up
   while the last step that moved nothing found one. If each subsystem
@@ -276,15 +276,3 @@ Reference paths are relative to the upstream repositories:
   a wake, and the syscall restarts or returns `EINTR` by its kind.
 - PI futexes, `FUTEX_WAKE_OP`, futex hash buckets; VMA trees; dentry trees,
   mounts, permissions; RCU fd tables: built for many processes and cores.
-- A revision counter instead of passes (Salsa's): one counter, bumped by
-  whatever can change readiness, keying every kept answer, in place of
-  the passes' state (~40 lines). The count of changes from outside
-  doesn't cover all of readiness: `last_ready` notes its input's tree
-  when it sees it. A missed bump would be a stale answer until something
-  unrelated bumps it; today a step misses none, since every step begins
-  a pass, and a reading (`in_pass`) reuses a pass only while nothing
-  moved and nothing changed from outside (`Source` edits count).
-  Caching outside steps is already had where it's used:
-  `in_pass` reused the last step's pass for nearly every wait (527 of
-  534 in devserver, all in four other kernels) and 30 of 30 dashboard
-  requests.

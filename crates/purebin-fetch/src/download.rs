@@ -527,7 +527,7 @@ impl Node for Downloads {
     }
 
     /// When a run ended, checks and stores what it fetched. When files are
-    /// missing and a pass asked for no new ones, starts a run. Until then
+    /// missing and a step asked for no new ones, starts a run. Until then
     /// they wait outside the kernel, for DNS (the fetcher's hosts) or for
     /// the fetcher's store paths; or, when more were asked for since the
     /// last step, for a round in which every layer has asked (the store's

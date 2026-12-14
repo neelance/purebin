@@ -35,9 +35,9 @@ impl Source {
         }))
     }
 
-    /// A change from outside the graph ([`subsystem::changed`]): a reading
-    /// after it doesn't go on with a pass from before
-    /// ([`purebin_graph::in_pass`]), and the next step asks again.
+    /// A change from outside the graph ([`subsystem::changed`]): what
+    /// nodes kept from before it doesn't hold
+    /// ([`purebin_graph::revision`]).
     ///
     /// [`subsystem::changed`]: purebin_machine::subsystem::changed
     fn edit(&self, f: impl FnOnce(&Tree) -> Tree) -> &Self {

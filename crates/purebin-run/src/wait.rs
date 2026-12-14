@@ -20,11 +20,11 @@
 //! for (and the library's few for good): a node no step has waited for
 //! yet isn't needed, so it isn't evaluated before (a later step's run). A
 //! wait answers only after a step that moved nothing, taken since it
-//! asked, read in a pass: a step that changes an
+//! asked: a step that changes an
 //! input (`Source::set`) and waits again sees the code for the new
 //! version, never an answer from before. Several codes that count
-//! together are one wait ([`first_failure`]): read in one pass, they
-//! describe the same state.
+//! together are one wait ([`first_failure`]): read at once, after the
+//! same step, they describe the same state.
 //!
 //! A future the block awaits that isn't one of these (a process ending,
 //! `p.await`) is polled whenever the kernel's idle work runs.
@@ -46,7 +46,7 @@ use crate::{Run, graph};
 /// poll. The nodes are goals from the first poll until then, or until the
 /// future is dropped. Read them after the `.await`: it goes on in the
 /// same poll, with no step in between, so what they say is the state that
-/// answered (read in [`graph::in_pass`], each node answers once). For a
+/// answered, kept by the nodes since ([`purebin_graph::revision`]). For a
 /// harness's own nodes (anything that isn't a run or a variable):
 ///
 /// ```ignore
@@ -74,7 +74,7 @@ pub async fn wait(run: &'static Run) -> Result<(), Failure> {
 /// whichever failed first, and the runs after a failure finish too
 /// (reported, cached); those behind it are known at once (105). One wait
 /// for them all: they're goals together, evaluated side by side, and
-/// their codes are read in one pass, so none is from before a change
+/// their codes are read at once, so none is from before a change
 /// another's run made (awaited one after another, each would be needed
 /// only once the one before it had its code, and each would answer at a
 /// step of its own).
@@ -101,19 +101,17 @@ pub async fn wait(run: &'static Run) -> Result<(), Failure> {
 /// what failed if it exits with that code.
 pub async fn first_failure(runs: &[&'static Run]) -> Result<(), Failure> {
     until(runs.iter().map(|&r| r as &'static dyn Node).collect()).await;
-    graph::in_pass(|| {
-        let mut first = Ok(());
-        for &run in runs {
-            let code = code_of(run);
-            if first.is_ok() && code.is_err() {
-                first = code;
-                if code == Err(Failure::BEHIND_FAILURE) {
-                    graph::behind(run); // why, for the kernel's report
-                }
+    let mut first = Ok(());
+    for &run in runs {
+        let code = code_of(run);
+        if first.is_ok() && code.is_err() {
+            first = code;
+            if code == Err(Failure::BEHIND_FAILURE) {
+                graph::behind(run); // why, for the kernel's report
             }
         }
-        first
-    })
+    }
+    first
 }
 
 /// `run`'s code once it's ready or failed: its status, or
@@ -161,13 +159,11 @@ pub fn tree(var: &'static dyn Var) -> impl Future<Output = Result<Tree, Failure>
     let done = until(Box::new([var as &'static dyn Node]));
     async move {
         done.await;
-        graph::in_pass(|| {
-            if var.ready() {
-                Ok(var.tree())
-            } else {
-                Err(Failure::BEHIND_FAILURE)
-            }
-        })
+        if var.ready() {
+            Ok(var.tree())
+        } else {
+            Err(Failure::BEHIND_FAILURE)
+        }
     }
 }
 
@@ -184,7 +180,7 @@ impl Future for Until {
     type Output = ();
     /// The first poll makes the nodes goals, and wakes the future: the
     /// kernel goes on to step. A later one is ready once a step taken
-    /// since moved nothing and each node, asked in a graph pass, is ready
+    /// since moved nothing and each node is ready
     /// or has failed; the nodes are no goals then. The kernel polls its
     /// pending goals at each round of its idle work, after the
     /// evaluator's step.
@@ -201,7 +197,7 @@ impl Future for Until {
         if graph::still_steps() == asked {
             return Poll::Pending;
         }
-        if graph::in_pass(|| this.nodes.iter().all(|n| n.ready() || n.failed())) {
+        if this.nodes.iter().all(|n| n.ready() || n.failed()) {
             this.drop_goals();
             Poll::Ready(())
         } else {

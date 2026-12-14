@@ -62,7 +62,7 @@ pub trait Node: Any {
     fn inputs(&self, _each: &mut dyn FnMut(&'static dyn Node)) {}
     /// Called when a goal needs it, its inputs are ready and it isn't:
     /// makes progress (fetches, decides, runs the producer) and says what
-    /// happened. Called again on each pass until it's ready.
+    /// happened. Called again at each step until it's ready.
     fn advance(&self) -> Step {
         Step::Waits
     }
@@ -98,7 +98,7 @@ pub enum Step {
     /// so the scheduler looks at the graph again.
     Moved,
     /// It moved, and what the walk listed still holds: the step goes on
-    /// past it, asking anew what's ready, and a new pass begins. Either it
+    /// past it, asking anew what's ready, and a new revision begins. Either it
     /// became ready and lists no node it didn't before (a run answered from
     /// the action cache: hits come in batches, and one walk takes them
     /// all), or nothing another node sees changed: it isn't ready, before
@@ -109,7 +109,7 @@ pub enum Step {
     MovedOn,
     /// Nothing to do now: it waits for a thread (a run's execution) or
     /// another node. It changed nothing another node's readiness sees, so
-    /// what the nodes said in the pass still holds ([`pass`]).
+    /// what the nodes said in the revision still holds ([`revision`]).
     Waits,
     /// Nothing to do now: it waits for something outside the kernel (the
     /// network, a DNS answer, the host). The kernel stays up while nothing
@@ -309,216 +309,162 @@ pub fn inputs_failed(node: &(impl Node + ?Sized)) -> bool {
     any
 }
 
-/// The pass under way, if any: an [`Evaluator`]'s step's, which starts
-/// at the walk before the step, or [`in_pass`]'s. Within a pass a node's answers
-/// hold: an advance that changed something starts a new pass (one that
-/// waits changed nothing: [`Step::Waits`]), and so does a change from
-/// outside the graph. So a node whose [`ready`](Node::ready) asks its
-/// inputs (a run) may keep its answer for the pass. In a graph where
-/// nodes share inputs (a chain of runs, each one's input made of the last
-/// one's and its output), each node is then asked once per pass, not once
-/// per path to it.
+/// The revision answers are kept for ([`Kept`]): what a node said holds
+/// while it's the same. A new one begins with each step (at the walk
+/// before it), around each advance (one that waits and moved nothing
+/// gives the one before back: [`Step::Waits`]), after an advance that
+/// changed something, and once the count of changes from outside the
+/// graph moved ([`count_changes_with`]). So a node whose
+/// [`ready`](Node::ready) asks its inputs (a run) may keep its answer,
+/// and a reading after a step (a wait's, the dashboard's) asks nothing
+/// again while nothing changed. In a graph where nodes share inputs (a
+/// chain of runs, each one's input made of the last one's and its
+/// output), each node is asked once per revision, not once per path to
+/// it.
 ///
 /// A node whose answer depends on more than its inputs' readiness must
-/// keep its first answer for the pass, and a change shows in the next:
-/// a `last_ready` variable notes its input's tree when it sees it ready
-/// (a tree ready only between two passes is never seen). Every step begins a pass, so
-/// the next step sees the change.
-pub fn pass() -> Option<u64> {
-    passes(|s| (s.depth.get() > 0).then(|| s.pass.get()))
+/// keep its first answer for the revision, and a change shows in the
+/// next: a `last_ready` variable notes its input's tree when it sees it
+/// ready (a tree ready only between two revisions is never seen). Every
+/// step begins one, so the next step sees the change. A change readiness
+/// depends on that isn't a node's advance must be counted as a change
+/// from outside (a process ending, a device, a harness's edit), or a
+/// reading before the next step keeps the answer from before it.
+pub fn revision() -> u64 {
+    revisions(|s| {
+        // Uncounted, a change could go unseen: nothing is kept.
+        let Some(count) = s.count.get() else {
+            s.start_new();
+            return s.id.get();
+        };
+        let changes = count();
+        if changes != s.changes.get() {
+            s.changes.set(changes);
+            s.start_new();
+        }
+        s.id.get()
+    })
 }
 
-/// `f`, which asks nodes and advances none, in a pass: the nodes keep
-/// their answers as in a step's. An exit code asked outside a step (is it
-/// known yet?) then asks each run once, not once per path to it and per
-/// question about it. `changes` counts what may have changed readiness
-/// from outside the graph, as for [`Evaluator::step_for`]: if neither it
-/// nor any node moved since the last pass ended (a step's or an
-/// `in_pass`'s), the pass is that one, and what its nodes said holds.
-/// Else a new one, which the next `in_pass` goes on with the same way: a
-/// reading cut into several calls asks each node once.
-pub fn in_pass<R>(changes: u64, f: impl FnOnce() -> R) -> R {
-    let _pass = Pass::begin_after(changes);
-    f()
+/// How the count of changes from outside the graph is read ([`revision`]):
+/// the kernel's, set when its evaluator is made. Until then each
+/// [`revision`] is a new one: nothing is kept.
+pub fn count_changes_with(count: fn() -> u64) {
+    revisions(|s| s.count.set(Some(count)));
 }
 
-/// An answer a node keeps for the pass under way ([`pass`]): within a
-/// pass a node's answers hold, so a node whose answer is costly (it asks
+/// An answer a node keeps for the revision ([`revision`]): what it said
+/// holds while that's the same, so a node whose answer is costly (it asks
 /// its inputs, which other nodes share) or depends on more than its
-/// inputs' readiness (the clock) asks once per pass. Outside a pass it
-/// keeps nothing.
-pub struct InPass<T>(RefCell<Option<(u64, T)>>);
+/// inputs' readiness asks once per revision.
+pub struct Kept<T>(RefCell<Option<(u64, T)>>);
 
-impl<T> Default for InPass<T> {
-    fn default() -> InPass<T> {
-        InPass::new()
+impl<T> Default for Kept<T> {
+    fn default() -> Kept<T> {
+        Kept::new()
     }
 }
 
-impl<T> InPass<T> {
-    pub const fn new() -> InPass<T> {
-        InPass(RefCell::new(None))
+impl<T> Kept<T> {
+    pub const fn new() -> Kept<T> {
+        Kept(RefCell::new(None))
     }
-    /// Forgets the kept answer: the node changed within the pass (as its
-    /// own advance).
+    /// Forgets the kept answer: the node changed within the revision (as
+    /// its own advance).
     pub fn forget(&self) {
         *self.0.borrow_mut() = None;
     }
 }
 
-impl<T: Clone> InPass<T> {
-    /// The answer kept in this pass, or `f`'s, kept for the rest of it.
+impl<T: Clone> Kept<T> {
+    /// The answer kept in this revision, or `f`'s, kept for the rest of it.
     pub fn get(&self, f: impl FnOnce() -> T) -> T {
-        let pass = pass();
-        if let Some(p) = pass
-            && let Some((q, v)) = &*self.0.borrow()
-            && *q == p
+        let now = revision();
+        if let Some((r, v)) = &*self.0.borrow()
+            && *r == now
         {
             return v.clone();
         }
         let v = f();
-        if let Some(p) = pass {
-            *self.0.borrow_mut() = Some((p, v.clone()));
-        }
+        *self.0.borrow_mut() = Some((now, v.clone()));
         v
     }
 }
 
-/// The passes' state. The kernel's evaluator runs under its lock, so the
-/// kernel has one; host tests run on several threads at once, so each
-/// thread has its own there ([`passes`]).
-struct Passes {
-    /// The current pass: a new one at each pass's start and end and around
-    /// each advance (from `given`, so none is used twice).
-    pass: Cell<u64>,
-    /// The last pass given out.
+/// The revisions' state. The kernel's evaluator runs under its lock, so
+/// the kernel has one; host tests run on several threads at once, so each
+/// thread has its own there ([`revisions`]).
+struct Revisions {
+    /// The current revision.
+    id: Cell<u64>,
+    /// The last revision given out: none is used twice.
     given: Cell<u64>,
-    /// How many passes are under way (one inside another's advance too).
-    depth: Cell<usize>,
     /// Counts advances that changed something (not [`Step::Waits`] or
     /// [`Step::WaitsOutside`]), nested ones too.
     moves: Cell<u64>,
-    /// The last pass, a step's or [`in_pass`]'s, as it ended: its id, and
-    /// the counts of moves and of changes from outside then. Zero: none.
-    last: Cell<Last>,
+    /// The count of changes from outside when the current revision began
+    /// or last looked at it.
+    changes: Cell<u64>,
+    /// Reads that count ([`count_changes_with`]), once known.
+    count: Cell<Option<fn() -> u64>>,
 }
 
-impl Passes {
-    const fn new() -> Passes {
-        Passes {
-            pass: Cell::new(0),
-            given: Cell::new(0),
-            depth: Cell::new(0),
+impl Revisions {
+    const fn new() -> Revisions {
+        Revisions {
+            id: Cell::new(1),
+            given: Cell::new(1),
             moves: Cell::new(0),
-            last: Cell::new(Last {
-                pass: 0,
-                moves: 0,
-                changes: 0,
-            }),
+            changes: Cell::new(0),
+            count: Cell::new(None),
         }
     }
-}
 
-/// The last pass, as it ended ([`Passes`]).
-#[derive(Clone, Copy)]
-struct Last {
-    pass: u64,
-    moves: u64,
-    changes: u64,
-}
-
-/// `f` with the passes' state.
-#[cfg(not(test))]
-fn passes<R>(f: impl FnOnce(&Passes) -> R) -> R {
-    struct Kernel(Passes);
-    // SAFETY: the graph is evaluated under the kernel lock
-    // (`purebin_run::graph`): never by two cores at once.
-    unsafe impl Sync for Kernel {}
-    static PASSES: Kernel = Kernel(Passes::new());
-    f(&PASSES.0)
-}
-
-/// `f` with this thread's passes' state: tests don't see each other's.
-#[cfg(test)]
-fn passes<R>(f: impl FnOnce(&Passes) -> R) -> R {
-    std::thread_local!(static PASSES: Passes = const { Passes::new() });
-    PASSES.with(f)
-}
-
-/// A pass, under way while it lives. With the count of changes from
-/// outside, if known ([`Evaluator::step_for`], [`in_pass`]): it's then
-/// kept as the last one when it ends ([`in_pass`] may go on with it).
-struct Pass(Option<u64>);
-
-impl Pass {
-    fn begin_with(changes: Option<u64>) -> Pass {
-        Pass::start_new();
-        passes(|s| s.depth.set(s.depth.get() + 1));
-        Pass(changes)
+    /// Begins a revision no node has seen.
+    fn start_new(&self) {
+        self.given.set(self.given.get() + 1);
+        self.id.set(self.given.get());
     }
-    /// The last pass again if nothing moved since it ended and `changes`
-    /// is what it was; else a new one, kept as the last when it ends.
-    fn begin_after(changes: u64) -> Pass {
-        let again = passes(|s| {
-            let last = s.last.get();
-            let again = s.depth.get() == 0
-                && last.pass != 0
-                && last.moves == s.moves.get()
-                && last.changes == changes;
-            if again {
-                s.pass.set(last.pass);
-                s.depth.set(1);
-            }
-            again
-        });
-        if again {
-            Pass(None)
-        } else {
-            Pass::begin_with(Some(changes))
-        }
-    }
-    /// Starts a pass no node has seen.
-    fn start_new() {
-        passes(|s| {
-            s.given.set(s.given.get() + 1);
-            s.pass.set(s.given.get());
-        });
-    }
-    /// Advances `node` in a pass of its own. If it changed nothing (it
-    /// waits), and no step inside it moved anything, the pass before it
-    /// goes on: what the nodes said in it still holds. Else a new one
-    /// begins: what was ready may not be, and the other way.
+
+    /// Advances `node` in a revision of its own. If it changed nothing (it
+    /// waits), and no advance inside it moved anything nor did anything
+    /// change from outside, the revision before it goes on: what the nodes
+    /// said in it still holds. Else a new one begins: what was ready may
+    /// not be, and the other way.
     fn advance(node: &dyn Node) -> Step {
-        let (before, moves) = passes(|s| (s.pass.get(), s.moves.get()));
-        Pass::start_new();
+        let (before, moves, changes) =
+            revisions(|s| (s.id.get(), s.moves.get(), s.changes.get()));
+        revisions(Revisions::start_new);
         let step = node.advance();
         let waited = matches!(step, Step::Waits | Step::WaitsOutside);
-        if waited && passes(|s| s.moves.get()) == moves {
-            passes(|s| s.pass.set(before));
-        } else {
-            passes(|s| s.moves.set(s.moves.get() + 1));
-            Pass::start_new();
-        }
+        revisions(|s| {
+            if waited && s.moves.get() == moves && s.changes.get() == changes {
+                s.id.set(before);
+            } else {
+                s.moves.set(s.moves.get() + 1);
+                s.start_new();
+            }
+        });
         step
     }
 }
 
-impl Drop for Pass {
-    fn drop(&mut self) {
-        passes(|s| {
-            s.depth.set(s.depth.get() - 1);
-            if s.depth.get() == 0
-                && let Some(changes) = self.0
-            {
-                s.last.set(Last {
-                    pass: s.pass.get(),
-                    moves: s.moves.get(),
-                    changes,
-                });
-            }
-        });
-        Pass::start_new();
-    }
+/// `f` with the revisions' state.
+#[cfg(not(test))]
+fn revisions<R>(f: impl FnOnce(&Revisions) -> R) -> R {
+    struct Kernel(Revisions);
+    // SAFETY: the graph is evaluated under the kernel lock
+    // (`purebin_run::graph`): never by two cores at once.
+    unsafe impl Sync for Kernel {}
+    static REVISIONS: Kernel = Kernel(Revisions::new());
+    f(&REVISIONS.0)
+}
+
+/// `f` with this thread's revisions' state: tests don't see each other's.
+#[cfg(test)]
+fn revisions<R>(f: impl FnOnce(&Revisions) -> R) -> R {
+    std::thread_local!(static REVISIONS: Revisions = const { Revisions::new() });
+    REVISIONS.with(f)
 }
 
 /// Tells `each` why each of `needed` that failed did, where a failure
@@ -540,7 +486,7 @@ pub struct Evaluator {
     /// Counts changes to the goals: a round cut short goes on over its
     /// list only if they're the same.
     changed_goals: Cell<u64>,
-    /// Taken out during a pass: a node advancing may make a goal, or walk
+    /// Taken out during a step: a node advancing may make a goal, or walk
     /// again with a list of its own.
     needed: Cell<List>,
     waits_outside: Cell<bool>,
@@ -636,12 +582,12 @@ impl Evaluator {
         }
     }
 
-    /// Walks the goals into the step's reused list and calls `f` with it.
-    /// The walk and `f` are one [`pass`]: a node whose inputs depend on
-    /// readiness (a map's on its runs' outcomes) asks each node once, and
-    /// the step finds those answers kept.
-    fn with_needed<R>(&self, changes: u64, f: impl FnOnce(&[&'static dyn Node]) -> R) -> R {
-        let _pass = Pass::begin_with(Some(changes));
+    /// Walks the goals into the step's reused list and calls `f` with it,
+    /// in a new [`revision`]: a node whose inputs depend on readiness (a
+    /// map's on its runs' outcomes) asks each node once, and the step
+    /// finds those answers kept.
+    fn with_needed<R>(&self, f: impl FnOnce(&[&'static dyn Node]) -> R) -> R {
+        revisions(Revisions::start_new);
         let mut list = self.needed.take();
         self.walk_goals(&mut list);
         let r = f(&list);
@@ -650,18 +596,17 @@ impl Evaluator {
     }
 
     /// Walks the goals into a list of its own, not the step's (a round cut
-    /// short goes on over that), and calls `f` with it, in a pass.
+    /// short goes on over that), and calls `f` with it.
     fn with_walked<R>(&self, f: impl FnOnce(&[&'static dyn Node]) -> R) -> R {
-        let _pass = Pass::begin_with(None);
         let mut list = List::new();
         self.walk_goals(&mut list);
         f(&list)
     }
 
     /// Calls `f` with the list the last walk made, without walking again,
-    /// in a pass of its own.
-    fn with_listed<R>(&self, changes: u64, f: impl FnOnce(&[&'static dyn Node]) -> R) -> R {
-        let _pass = Pass::begin_with(Some(changes));
+    /// in a new [`revision`].
+    fn with_listed<R>(&self, f: impl FnOnce(&[&'static dyn Node]) -> R) -> R {
+        revisions(Revisions::start_new);
         let list = self.needed.take();
         let r = f(&list);
         self.needed.set(list);
@@ -705,9 +650,9 @@ impl Evaluator {
             self.ask(needed, r, out_of_time)
         };
         let step = if cut.is_some_and(|r| r.goals == goals) {
-            self.with_listed(changes, ask)
+            self.with_listed(ask)
         } else {
-            self.with_needed(changes, ask)
+            self.with_needed(ask)
         };
         if let Some(step) = step
             && step != Step::Moved
@@ -735,7 +680,7 @@ impl Evaluator {
             // that moved each time would keep the step from ever moving
             // nothing, which a wait answers after.
             if !node.ready() && inputs_ready(node) && !node.failed() {
-                let step = Pass::advance(node);
+                let step = Revisions::advance(node);
                 match step {
                     Step::Moved => return Some(Step::Moved),
                     Step::MovedOn => {

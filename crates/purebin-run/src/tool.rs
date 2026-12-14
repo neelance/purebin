@@ -904,8 +904,8 @@ impl Tool {
             stopping: Cell::new(None),
             state: RefCell::new(State::Asking),
             seen: RefCell::new(None),
-            ready_in: purebin_graph::InPass::new(),
-            failed_in: purebin_graph::InPass::new(),
+            kept_ready: purebin_graph::Kept::new(),
+            kept_failed: purebin_graph::Kept::new(),
             holds: Cell::new(0),
             inputs_held: RefCell::default(),
             pinned: Cell::new(false),
@@ -1289,8 +1289,7 @@ impl Run {
             stopped,
             worker: w,
         });
-        self.forget_pass();
-        subsystem::changed(); // its runs may start
+        self.forget_kept(); // its runs may start
     }
 }
 

@@ -536,15 +536,15 @@ fn a_dropped_goal_is_not_asked() {
     assert_eq!(*l.borrow(), ["a", "c", "a"]);
 }
 
-/// A node that notes the pass it's asked in, each time.
+/// A node that notes the revision it's asked in, each time.
 struct Seen {
     answer: Cell<Step>,
-    seen: RefCell<Vec<Option<u64>>>,
+    seen: RefCell<Vec<u64>>,
 }
 
 impl Node for Seen {
     fn ready(&self) -> bool {
-        self.seen.borrow_mut().push(pass());
+        self.seen.borrow_mut().push(revision());
         false
     }
     fn advance(&self) -> Step {
@@ -559,28 +559,25 @@ fn seen(answer: Step) -> &'static Seen {
     }))
 }
 
-/// The pass each of `nodes` was last asked in.
-fn last_seen(nodes: &[&Seen]) -> Vec<Option<u64>> {
+/// The revision each of `nodes` was last asked in.
+fn last_seen(nodes: &[&Seen]) -> Vec<u64> {
     nodes
         .iter()
         .map(|n| *n.seen.borrow().last().unwrap())
         .collect()
 }
 
-#[test]
-fn a_pass_is_under_way_in_a_step_and_in_pass_only() {
-    assert_eq!(pass(), None);
-    let a = seen(Step::Waits);
-    let e = evaluator(&[a]);
-    e.step();
-    assert!(last_seen(&[a])[0].is_some());
-    assert!(in_pass(0, pass).is_some());
-    assert_eq!(pass(), None);
+std::thread_local!(static CHANGES: Cell<u64> = const { Cell::new(0) });
+
+/// This thread's count of changes from outside ([`count_changes_with`]).
+fn changes() -> u64 {
+    CHANGES.with(Cell::get)
 }
 
 #[test]
-fn an_advance_that_waits_leaves_the_pass_as_it_was() {
-    // a waits: b, asked after a's advance, sees a's pass. c moves: d,
+fn an_advance_that_waits_leaves_the_revision_as_it_was() {
+    count_changes_with(changes);
+    // a waits: b, asked after a's advance, sees a's revision. c moves: d,
     // after it in the next step, sees another.
     let (a, b) = (seen(Step::Waits), seen(Step::Waits));
     let e = evaluator(&[a, b]);
@@ -599,23 +596,23 @@ fn an_advance_that_waits_leaves_the_pass_as_it_was() {
 }
 
 #[test]
-fn in_pass_goes_on_with_the_last_step_unless_something_changed() {
+fn a_reading_goes_on_with_the_last_step_unless_something_changed() {
+    count_changes_with(changes);
     let a = seen(Step::Waits);
     let e = evaluator(&[a]);
-    assert_eq!(e.step_for(5, &|_| false), Some(Step::Waits));
+    assert_eq!(e.step(), Step::Waits);
     let step = last_seen(&[a])[0];
-    // Nothing moved, no change from outside: the step's pass, its
+    // Nothing moved, no change from outside: the step's revision, its
     // answers kept.
-    assert_eq!(in_pass(5, pass), step);
-    assert_eq!(in_pass(5, pass), step);
-    // A change from outside: a new one.
-    assert_ne!(in_pass(6, pass), step);
-    // A step that moved: a new one too.
-    let b = seen(Step::MovedOn);
-    let e = evaluator(&[b]);
-    assert_eq!(e.step_for(5, &|_| false), Some(Step::Moved));
-    let moved = last_seen(&[b])[0];
-    assert_ne!(in_pass(5, pass), moved);
+    assert_eq!((revision(), revision()), (step, step));
+    // A change from outside: a new one, kept while nothing else changes.
+    CHANGES.with(|c| c.set(c.get() + 1));
+    let after = revision();
+    assert_ne!(after, step);
+    assert_eq!(revision(), after);
+    // A step: a new one too.
+    e.step();
+    assert_ne!(revision(), after);
 }
 
 #[test]
@@ -640,20 +637,29 @@ fn a_goal_made_twice_stays_one_until_dropped_twice() {
 }
 
 #[test]
-fn an_answer_is_kept_for_the_pass_only() {
-    let kept: InPass<u32> = InPass::new();
+fn nothing_is_kept_while_changes_go_uncounted() {
+    let kept: Kept<u32> = Kept::new();
     let asked = Cell::new(0);
     let ask = || {
         asked.set(asked.get() + 1);
         asked.get()
     };
-    // Outside a pass: asked each time.
     assert_eq!((kept.get(ask), kept.get(ask)), (1, 2));
-    in_pass(0, || {
-        assert_eq!((kept.get(ask), kept.get(ask)), (3, 3));
-        kept.forget();
-        assert_eq!(kept.get(ask), 4);
-    });
-    // Another pass: asked again.
-    in_pass(1, || assert_eq!(kept.get(ask), 5));
+}
+
+#[test]
+fn an_answer_is_kept_while_the_revision_is() {
+    count_changes_with(changes);
+    let kept: Kept<u32> = Kept::new();
+    let asked = Cell::new(0);
+    let ask = || {
+        asked.set(asked.get() + 1);
+        asked.get()
+    };
+    assert_eq!((kept.get(ask), kept.get(ask)), (1, 1));
+    kept.forget();
+    assert_eq!(kept.get(ask), 2);
+    // A change from outside: asked again.
+    CHANGES.with(|c| c.set(c.get() + 1));
+    assert_eq!((kept.get(ask), kept.get(ask)), (3, 3));
 }

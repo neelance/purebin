@@ -229,9 +229,9 @@ pub struct Run {
     state: RefCell<State>,
     /// The inputs' hashes its state is for.
     seen: RefCell<Option<Vec<[u8; 32]>>>,
-    /// Its readiness and whether it failed, kept for the graph pass.
-    ready_in: purebin_graph::InPass<bool>,
-    failed_in: purebin_graph::InPass<bool>,
+    /// Its readiness and whether it failed, kept for the revision.
+    kept_ready: purebin_graph::Kept<bool>,
+    kept_failed: purebin_graph::Kept<bool>,
     /// How many holds it has ([`Hold`]): its consumers', a map's whose
     /// layer it is, the harness's. With none, it drops its result and asks
     /// the engine again when asked for again.
@@ -311,7 +311,7 @@ impl Run {
         if matches!(*self.state.borrow(), State::Running(w) if ptr::eq(w, worker)) {
             *self.state.borrow_mut() = State::Asking;
             *self.seen.borrow_mut() = None;
-            self.forget_pass();
+            self.forget_kept();
         }
     }
 
@@ -325,7 +325,7 @@ impl Run {
         let (first, max, retries) = self.tool.retry;
         if aborted && n <= retries {
             *self.state.borrow_mut() = State::Backoff;
-            self.forget_pass();
+            self.forget_kept();
             let me = *self.me.get().expect("a run knows itself");
             graph::retry_at(now_ms() + retry_wait(n, first, max), me);
             return;
@@ -335,17 +335,23 @@ impl Run {
             self.goods.set(self.goods.get() + 1);
         }
         *self.state.borrow_mut() = State::Ended(status, out);
-        self.forget_pass();
+        self.forget_kept();
         if self.holds.get() == 0 {
             // Released while it executed: stored, but nothing keeps it.
             self.drop_result();
         }
     }
 
-    /// Forgets what it kept for the pass: it changed within it.
-    pub(crate) fn forget_pass(&self) {
-        self.ready_in.forget();
-        self.failed_in.forget();
+    /// Its state changed: it forgets what it kept, and counts a change
+    /// from outside the graph, so what its readers kept doesn't hold
+    /// either ([`purebin_graph::revision`]). In an advance that's a move
+    /// anyway; outside one (an execution ends, a result is dropped or
+    /// lost) a reading before the next step would otherwise keep the
+    /// answer from before.
+    pub(crate) fn forget_kept(&self) {
+        self.kept_ready.forget();
+        self.kept_failed.forget();
+        purebin_machine::subsystem::changed();
     }
 
     /// What its result read: one exported set per input, `None` for a
@@ -431,7 +437,7 @@ impl Run {
         if matches!(*self.state.borrow(), State::Backoff) {
             purebin_machine::klog!("{}: retrying `{}` (aborted)", self.name(), self.label());
             *self.state.borrow_mut() = State::Asking;
-            self.forget_pass();
+            self.forget_kept();
         }
     }
 
@@ -546,7 +552,7 @@ impl Run {
             );
             *self.state.borrow_mut() = State::Asking;
             *self.seen.borrow_mut() = None;
-            self.forget_pass();
+            self.forget_kept();
         }
         true
     }
@@ -564,7 +570,7 @@ impl Run {
         if matches!(*self.state.borrow(), State::Ended(..) | State::Stopped(_)) {
             *self.state.borrow_mut() = State::Asking;
             *self.seen.borrow_mut() = None;
-            self.forget_pass();
+            self.forget_kept();
             *self.good.borrow_mut() = Tree::empty();
         }
     }
@@ -646,12 +652,12 @@ impl Run {
                         .contents
                         .get_or_init(|| Box::leak(Box::new(Contents(me)))),
                 );
-                self.forget_pass();
+                self.forget_kept();
                 return;
             }
             Poll::Ready(Err(Lost)) => {
                 *self.state.borrow_mut() = State::Asking;
-                self.forget_pass();
+                self.forget_kept();
                 return;
             }
             Poll::Ready(Ok(())) => {}
@@ -706,7 +712,7 @@ impl Run {
                 State::Fetching
             };
             *self.state.borrow_mut() = state;
-            self.forget_pass();
+            self.forget_kept();
             return;
         }
         let answer = engine::engine().decide(
@@ -748,15 +754,15 @@ impl Run {
             }
         };
         *self.state.borrow_mut() = state;
-        self.forget_pass();
+        self.forget_kept();
     }
 }
 
 impl Node for Run {
-    /// Cached for the graph pass under way ([`purebin_graph::pass`]):
-    /// asking recurses into inputs that other runs share.
+    /// Kept for the revision ([`purebin_graph::revision`]): asking
+    /// recurses into inputs that other runs share.
     fn ready(&self) -> bool {
-        self.ready_in.get(|| {
+        self.kept_ready.get(|| {
             matches!(*self.state.borrow(), State::Ended(..) | State::Stopped(_))
                 && self.saw_inputs_as_they_are()
                 && purebin_graph::inputs_ready(self)
@@ -771,7 +777,7 @@ impl Node for Run {
         if self.ready() {
             return false;
         }
-        self.failed_in.get(|| {
+        self.kept_failed.get(|| {
             self.tool.inputs.iter().any(|In(v)| v.failed())
                 || matches!(*self.state.borrow(), State::Fetching)
                     && self.continues.is_some_and(|s| s.domain_failed() || s.failed())
@@ -846,7 +852,7 @@ impl Node for Run {
             self.cancels.set(self.cancels.get() + 1);
             w.cancel(&self.key);
             *self.seen.borrow_mut() = now;
-            self.forget_pass();
+            self.forget_kept();
             self.again.set(true);
             self.ask();
             return Step::Moved;
@@ -858,7 +864,7 @@ impl Node for Run {
                 && self.still_holds();
             let again = self.seen.borrow().is_some();
             *self.seen.borrow_mut() = now;
-            self.forget_pass();
+            self.forget_kept();
             if stands {
                 return Step::MovedOn;
             }

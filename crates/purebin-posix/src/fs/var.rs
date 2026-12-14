@@ -291,15 +291,15 @@ impl Tree {
     }
 }
 
-/// A derived variable's answers, kept for the graph pass under way
-/// ([`purebin_graph::InPass`]). A map's runs share their inputs, and each
-/// asks them in every pass: they then work their way down to the
-/// variables they derive from once per pass, not once per run (1,600
-/// runs: 1.6 ms a pass).
+/// A derived variable's answers, kept for the revision
+/// ([`purebin_graph::Kept`]). A map's runs share their inputs, and each
+/// asks them in every step: they then work their way down to the
+/// variables they derive from once per revision, not once per run (1,600
+/// runs: 1.6 ms a step).
 #[derive(Default)]
-struct InPass {
-    ready: purebin_graph::InPass<bool>,
-    tree: purebin_graph::InPass<Tree>,
+struct Answers {
+    ready: purebin_graph::Kept<bool>,
+    tree: purebin_graph::Kept<Tree>,
 }
 
 /// A tree made from other trees, kept while they are the same trees
@@ -340,7 +340,7 @@ pub struct LastReady {
     input: &'static dyn Var,
     /// The input's tree when last seen ready.
     last: RefCell<Option<Tree>>,
-    in_pass: InPass,
+    kept: Answers,
 }
 
 /// `input`'s value while it's ready, else the last value it had while
@@ -354,7 +354,7 @@ pub fn last_ready(input: &'static dyn Var) -> &'static LastReady {
     Box::leak(Box::new(LastReady {
         input,
         last: RefCell::new(None),
-        in_pass: InPass::default(),
+        kept: Answers::default(),
     }))
 }
 
@@ -368,7 +368,7 @@ impl LastReady {
 
 impl Node for LastReady {
     fn ready(&self) -> bool {
-        self.in_pass.ready.get(|| {
+        self.kept.ready.get(|| {
             self.refresh();
             self.last.borrow().is_some()
         })
@@ -380,7 +380,7 @@ impl Node for LastReady {
 
 impl Var for LastReady {
     fn tree(&self) -> Tree {
-        self.in_pass.tree.get(|| {
+        self.kept.tree.get(|| {
             self.refresh();
             self.last.borrow().clone().unwrap_or_else(Tree::empty)
         })
@@ -399,7 +399,7 @@ pub struct Subtree {
     path: &'static str,
     /// The tree at `path` of the tree `var` held last.
     last: Derived,
-    in_pass: InPass,
+    kept: Answers,
 }
 
 /// The tree at `path` (absolute) of what `var` holds ([`Tree::at`]), as a
@@ -411,13 +411,13 @@ pub fn at(var: &'static dyn Var, path: &'static str) -> &'static Subtree {
         var,
         path,
         last: Derived::default(),
-        in_pass: InPass::default(),
+        kept: Answers::default(),
     }))
 }
 
 impl Node for Subtree {
     fn ready(&self) -> bool {
-        self.in_pass.ready.get(|| self.var.ready())
+        self.kept.ready.get(|| self.var.ready())
     }
     fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
         each(self.var);
@@ -426,7 +426,7 @@ impl Node for Subtree {
 
 impl Var for Subtree {
     fn tree(&self) -> Tree {
-        self.in_pass.tree.get(|| {
+        self.kept.tree.get(|| {
             let base = alloc::vec![self.var.tree()];
             self.last.get(base, |base| base[0].at(self.path))
         })
@@ -490,7 +490,7 @@ pub struct Overlaid {
     layers: Box<[&'static dyn Var]>,
     /// The last trees overlaid and the result.
     last: Derived,
-    in_pass: InPass,
+    kept: Answers,
 }
 
 /// What `layers` hold, each over the ones before it ([`Tree::overlay`]),
@@ -502,13 +502,13 @@ pub fn overlay(layers: &[&'static dyn Var]) -> &'static Overlaid {
     Box::leak(Box::new(Overlaid {
         layers: layers.into(),
         last: Derived::default(),
-        in_pass: InPass::default(),
+        kept: Answers::default(),
     }))
 }
 
 impl Node for Overlaid {
     fn ready(&self) -> bool {
-        self.in_pass
+        self.kept
             .ready
             .get(|| self.layers.iter().all(|l| l.ready()))
     }
@@ -521,7 +521,7 @@ impl Node for Overlaid {
 
 impl Var for Overlaid {
     fn tree(&self) -> Tree {
-        self.in_pass.tree.get(|| {
+        self.kept.tree.get(|| {
             let trees = self.layers.iter().map(|l| l.tree()).collect();
             self.last.get(trees, |trees| {
                 if trees.is_empty() {
