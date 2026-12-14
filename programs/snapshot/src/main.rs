@@ -106,10 +106,10 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
         let mut status;
         loop {
             status = purebin_run::first_failure(&runs).await;
-            // Each run waited for: `all` is known at the first failure,
-            // maybe before the runs after it are.
+            // Each run's own code (all known: `first_failure` waits for
+            // every one).
             for (run, (e, path)) in runs.iter().zip(ENTRIES) {
-                if let Err(f) = purebin_run::wait(*run).await {
+                if let Err(f) = purebin_run::wait(run).await {
                     println!("{e}: exit {}", f.get());
                     continue;
                 }

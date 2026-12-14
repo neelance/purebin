@@ -21,7 +21,7 @@ use purebin_machine::{Failure, Kernel, Process, println};
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{Files, Item, Source, Tree, Var};
 use purebin_posix::{fd, process};
-use purebin_run::{ExitCode, Tool};
+use purebin_run::Tool;
 
 purebin_machine::entry!(setup);
 

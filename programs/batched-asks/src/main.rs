@@ -16,7 +16,6 @@ use core::cell::Cell;
 
 use purebin_graph::{Node, Step};
 use purebin_machine::{Failure, Kernel, Subsystem, println};
-use purebin_run::ExitCode;
 
 purebin_machine::entry!(setup);
 
@@ -74,13 +73,6 @@ impl Node for Ask {
     }
 }
 
-/// Ok once answered.
-impl ExitCode for Ask {
-    fn status(&self) -> Option<Result<(), Failure>> {
-        self.ready().then_some(Ok(()))
-    }
-}
-
 fn setup(_k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
     purebin_machine::register_subsystem(&OUTSIDE);
     let asks: Vec<&'static Ask> = (0..ASKS)
@@ -92,7 +84,9 @@ fn setup(_k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
         })
         .collect();
     // Made in setup: it makes the kernel's evaluator, as a tool would.
-    let all = purebin_run::first_failure(&asks);
+    // Done once every ask is answered.
+    let goals = asks.iter().map(|&a| a as &'static dyn Node).collect();
+    let all = purebin_run::until(goals, move || asks.iter().all(|a| a.ready()).then_some(Ok(())));
     async move {
         let status = all.await;
         println!(

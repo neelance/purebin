@@ -19,7 +19,7 @@ use purebin_machine::{Failure, Kernel};
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{Files, Tree};
 use purebin_posix::{fd, process};
-use purebin_run::{ExitCode, wait};
+use purebin_run::until;
 
 purebin_machine::entry!(setup);
 
@@ -33,11 +33,6 @@ impl Node for Failed {
     }
 }
 
-impl ExitCode for Failed {
-    fn status(&self) -> Option<Result<(), Failure>> {
-        Some(Err(Failure::code(1)))
-    }
-}
 
 /// A code that never becomes known: it waits for the outside (as a
 /// download waiting for an answer).
@@ -52,11 +47,6 @@ impl Node for Outside {
     }
 }
 
-impl ExitCode for Outside {
-    fn status(&self) -> Option<Result<(), Failure>> {
-        None
-    }
-}
 
 fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
     let p = k.process(
@@ -72,8 +62,12 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
         PIPE2  => fds.pipe2(),
     });
     // Made in setup, as the kernel's evaluator is.
-    let failed = wait(Box::leak(Box::new(Failed(0))));
-    let outside = wait(Box::leak(Box::new(Outside(0))));
+    let failed = until(Box::new([Box::leak(Box::new(Failed(0))) as &'static dyn Node]), || {
+        Some(Err::<(), _>(Failure::code(1)))
+    });
+    let outside = until(Box::new([Box::leak(Box::new(Outside(0))) as &'static dyn Node]), || {
+        None::<Result<(), Failure>>
+    });
     async move {
         // Both asked in the same step; the first to answer is taken, and
         // both waits are dropped at the end of the race.

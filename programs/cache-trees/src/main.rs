@@ -30,7 +30,7 @@ use purebin_net::Net;
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{Files, Tree, TreeBuilder, Var};
 use purebin_posix::{fd, mem, process};
-use purebin_run::{Engine, ExitCode, Tool};
+use purebin_run::{Engine, Tool};
 
 purebin_machine::entry!(setup);
 
@@ -112,11 +112,11 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
     // once both have: their answers come in either order.
     let forged = forged(cache);
     async move {
-        let _ = purebin_run::first_failure(&read).await; // each says its own
+        read_back(&read).await;
         read.iter().for_each(|r| r.say());
-        let _ = purebin_run::wait(again).await;
+        read_back(&[again]).await;
         again.say();
-        let _ = purebin_run::wait(part).await;
+        read_back(&[part]).await;
         part.say();
         let code = purebin_run::wait(wrote).await;
         let out = wrote.outcome().map_or_else(Tree::empty, |(_, t)| t);
@@ -129,7 +129,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
         let code = purebin_run::wait(sum).await;
         // Last, as a blob found damaged is lost for the boot: a manifest
         // whose `p` line puts a file where its bytes aren't.
-        let _ = purebin_run::wait(forged).await;
+        read_back(&[forged]).await;
         forged.say();
         code
     }
@@ -290,10 +290,12 @@ impl Node for ReadBack {
     }
 }
 
-impl ExitCode for ReadBack {
-    fn status(&self) -> Option<Result<(), Failure>> {
-        self.status.borrow().map(purebin_machine::exit::status)
-    }
+/// `nodes` read back: done once each has found what it found (each says
+/// its own, [`ReadBack::say`]).
+fn read_back(nodes: &[&'static ReadBack]) -> impl Future<Output = ()> + use<> {
+    let nodes: Box<[&'static ReadBack]> = nodes.into();
+    let goals = nodes.iter().map(|&n| n as &'static dyn Node).collect();
+    purebin_run::until(goals, move || nodes.iter().all(|n| n.ready()).then_some(()))
 }
 
 /// The tree read back (empty until then), as an input of a run.

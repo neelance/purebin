@@ -50,7 +50,7 @@ impl Failure {
     pub const ABORTED: Failure = Failure::code(104);
     /// What is behind a failure: a run whose input failed (a program
     /// mounting a failed run's output) never executes, and this is its
-    /// code (`purebin_run::status_of`). Also the kernel's when
+    /// code (`purebin_run::wait`). Also the kernel's when
     /// nothing can run and the exit code waits behind a failure. The
     /// failures are reported first
     /// ([`Subsystem::failed`](crate::Subsystem::failed)).

@@ -34,7 +34,6 @@ name = "behind-failure"
 version = "0.1.0"
 dependencies = [
  "purebin-cache",
- "purebin-graph",
  "purebin-machine",
  "purebin-net",
  "purebin-posix",

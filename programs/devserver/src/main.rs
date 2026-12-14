@@ -18,7 +18,7 @@ use purebin_net::{Net, Sockets};
 use purebin_posix::fs::{Source, Tree, Var};
 use purebin_posix::{fd, fs, process};
 use purebin_run::execution::State;
-use purebin_run::{ExitCode, Run, Tool};
+use purebin_run::{Run, Tool};
 
 purebin_machine::entry!(setup);
 

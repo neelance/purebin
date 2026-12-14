@@ -6,58 +6,20 @@
 //! deadlock (103) or an abort (104). The kernel names the failure first.
 //! With the action cache, whose proxy waits for the host for as long as
 //! the kernel runs, too. Before that, how codes combine
-//! (`purebin_run::first_failure`, `status_of`). See NOTES.md.
+//! (`purebin_run::first_failure`). See NOTES.md.
 
 #![no_std]
 #![no_main]
 
-extern crate alloc;
-
-use alloc::boxed::Box;
 use core::future::Future;
 use core::task::Poll;
 
-use purebin_graph::{Node, Step};
 use purebin_machine::{Failure, Kernel, println};
 use purebin_posix::fs::Tree;
 use purebin_posix::{fd, mem, process};
-use purebin_run::{ExitCode, Tool, first_failure, shown, status_of, wait};
+use purebin_run::{Tool, first_failure, shown, wait};
 
 purebin_machine::entry!(setup);
-
-/// A harness's own code, known from the start.
-struct Known(Result<(), Failure>);
-
-impl Node for Known {
-    fn ready(&self) -> bool {
-        true
-    }
-}
-
-impl ExitCode for Known {
-    fn status(&self) -> Option<Result<(), Failure>> {
-        Some(self.0)
-    }
-}
-
-/// A code never known: it waits for the outside. Nodes are told apart by
-/// address, and zero-sized ones leaked share one: hence the field.
-struct Never(#[allow(dead_code)] u8);
-
-impl Node for Never {
-    fn ready(&self) -> bool {
-        false
-    }
-    fn advance(&self) -> Step {
-        Step::WaitsOutside
-    }
-}
-
-impl ExitCode for Never {
-    fn status(&self) -> Option<Result<(), Failure>> {
-        None
-    }
-}
 
 fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
     let net = purebin_net::Net::new();
@@ -92,9 +54,25 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
     );
     let shown_run = show.run(&[]); // its output: ready only after a success
 
-    let ok: &'static dyn ExitCode = Box::leak(Box::new(Known(Ok(()))));
-    let three: &'static dyn ExitCode = Box::leak(Box::new(Known(Err(Failure::code(3)))));
-    let never: &'static dyn ExitCode = Box::leak(Box::new(Never(0)));
+    // Codes to combine: `fail 0` and `fail 3`, and a run whose code is
+    // never known, `programs/stuck`'s binary (it reads from a pipe whose
+    // write end it holds).
+    let ok = fail.run(&["0"]);
+    let three = fail.run(&["3"]);
+    let stuck = Tool::new(k, "/bin/stuck", |p, fds, files| {
+        process::startup(p);
+        fd::io(p, fds);
+        purebin_machine::syscalls!(p, {
+            OPENAT => files.openat(),
+            PIPE2  => fds.pipe2(),
+        });
+    })
+    .identity("behind-failure stuck 1")
+    .mount_read_only(
+        "/bin",
+        Tree::empty().file("/stuck", purebin_machine::include_aligned!("../../stuck/bin/stuck")),
+    )
+    .run(&[]);
     // The first failure in the given order, whichever is known first.
     let in_order = first_failure(&[made, shown_run]);
     let reversed = first_failure(&[shown_run, made]);
@@ -102,7 +80,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
     let all_ok = first_failure(&[ok]);
     // Known only once every code is: a failure before one never known
     // doesn't answer.
-    let unknown_after = first_failure(&[three, never]);
+    let unknown_after = first_failure(&[three, stuck]);
     let made_alone = wait(made);
     let exit = wait(shown_run);
     async move {
@@ -114,18 +92,13 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
             let mut a = core::pin::pin!(unknown_after);
             let mut b = core::pin::pin!(made_alone);
             core::future::poll_fn(|cx| match a.as_mut().poll(cx) {
-                Poll::Ready(_) => Poll::Ready("3, never"),
+                Poll::Ready(_) => Poll::Ready("3, stuck"),
                 Poll::Pending => b.as_mut().poll(cx).map(|_| "made alone"),
             })
             .await
         };
         println!("first to answer: {first}");
-        println!(
-            "made: {}; shown: {}, status_of {}",
-            shown(made.status()),
-            shown(shown_run.status()),
-            shown(status_of(shown_run))
-        );
+        println!("made: {}; shown: {}", shown(made.status()), shown(shown_run.status()));
         exit.await
     }
 }

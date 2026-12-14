@@ -14,7 +14,7 @@
 //! `Net::serving` does.
 //!
 //! **Two outputs.** A run's exit status
-//! ([`ExitCode`]) is known once it has finished,
+//! ([`Run::status`]) is known once it has finished,
 //! whatever the status. Its output tree ([`Run::output`]) is ready only
 //! after a success. A run that mounts a failed run's output is behind a
 //! failure (`purebin_graph::Node::failed`, computed, never stored): it
@@ -79,7 +79,7 @@ use purebin_posix::fs::{
 };
 use tool::Worker;
 pub use tool::{Tool, mapping};
-pub use wait::{ExitCode, first_failure, shown, status_of, tree, wait};
+pub use wait::{first_failure, shown, tree, until, wait};
 pub use world::{World, world};
 
 /// The default wait (ms) before an aborted execution is retried. It doubles
@@ -747,7 +747,7 @@ impl Node for Run {
 
     /// True while an input failed, named ones too: it neither executes
     /// nor asks the engine, and its exit code is
-    /// [`Failure::BEHIND_FAILURE`] ([`status_of`]). Cached for the
+    /// [`Failure::BEHIND_FAILURE`] ([`wait`]). Cached for the
     /// pass, as its readiness is.
     fn failed(&self) -> bool {
         if self.ready() {
@@ -1042,13 +1042,14 @@ impl From<&'static Run> for In {
     }
 }
 
-/// Its exit status (an aborted execution's is
-/// [`Failure::ABORTED`](purebin_machine::Failure::ABORTED)), known once it
-/// has a result for its inputs as they are. Behind a failure it has none:
-/// [`status_of`] gives [`Failure::BEHIND_FAILURE`]. Within the run the
-/// status stays the raw code (its state, the action cache).
-impl ExitCode for Run {
-    fn status(&self) -> Option<Result<(), Failure>> {
+impl Run {
+    /// Its exit status (an aborted execution's is
+    /// [`Failure::ABORTED`](purebin_machine::Failure::ABORTED)), known
+    /// once it has a result for its inputs as they are. Behind a failure
+    /// it has none; a wait for it answers [`Failure::BEHIND_FAILURE`]
+    /// ([`wait`]). Within the run the status stays the raw code (its
+    /// state, the action cache).
+    pub fn status(&self) -> Option<Result<(), Failure>> {
         self.outcome().map(|(status, _)| purebin_machine::exit::status(status))
     }
 }

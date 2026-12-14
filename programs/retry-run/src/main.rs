@@ -17,7 +17,7 @@
 use purebin_machine::{Failure, Kernel, clock, println};
 use purebin_posix::fs::Tree;
 use purebin_posix::{fd, mem, process};
-use purebin_run::{ExitCode, Tool};
+use purebin_run::Tool;
 use purebin_run::execution::State;
 
 purebin_machine::entry!(setup);

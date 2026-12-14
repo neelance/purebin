@@ -40,8 +40,7 @@ use purebin_net::Net;
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{Files, Source, Tree, Var};
 use purebin_posix::{fd, mem, process, thread};
-use purebin_run::wait::Wait;
-use purebin_run::{ExitCode, Run, Tool, first_failure, shown, wait};
+use purebin_run::{Run, Tool, first_failure, shown, wait};
 
 purebin_machine::entry!(setup);
 
@@ -126,7 +125,7 @@ fn copy(k: &mut Kernel) -> &'static Tool {
 
 /// Part 2: runs of the tool "echo" (`user/echo.rs`, which writes its
 /// argument into `/said.txt`) with argv `one` and `two`, and their report.
-fn argv(k: &mut Kernel) -> (Wait, impl Fn() + use<>) {
+fn argv(k: &mut Kernel) -> (impl Future<Output = Result<(), Failure>> + use<>, impl Fn() + use<>) {
     let echo = Tool::new(k, "/bin/echo", c_syscalls).mount_read_only(
         "/bin",
         Tree::empty().file("/echo", purebin_machine::include_aligned!("../bin/echo")),
@@ -148,7 +147,9 @@ fn argv(k: &mut Kernel) -> (Wait, impl Fn() + use<>) {
 }
 
 /// Part 3: four labelled tools "conf", and their report.
-fn labelled(k: &mut Kernel) -> (Wait, impl Fn() + use<>) {
+fn labelled(
+    k: &mut Kernel,
+) -> (impl Future<Output = Result<(), Failure>> + use<>, impl Fn() + use<>) {
     let elf = purebin_machine::include_aligned!("../bin/conf");
     let a = conf(k, elf, b"one\n");
     let b = conf(k, elf, b"one\n");

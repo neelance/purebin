@@ -1,7 +1,7 @@
 //! The graph a purebin kernel evaluates, and its scheduler's step: nodes
 //! ([`Node`], [`Step`]), the nodes the goals need ([`walk`]), and the
 //! goals with the scheduler's state between its steps ([`Evaluator`]).
-//! Exit codes are `purebin_run`'s (`ExitCode`): the graph has only
+//! Exit codes are `purebin_run`'s (`wait`): the graph has only
 //! failures ([`Node::failed`]).
 //!
 //! There are no processes and no memory management here. `purebin-run`
@@ -73,7 +73,7 @@ pub trait Node: Any {
     /// failed (the default). A failed node is settled: it never advances
     /// (the step skips it, even with its inputs ready), what takes failures as results
     /// stops listing it (a map's runs), and a node with an exit code gets
-    /// 105, behind a failure, from `purebin_run::status_of`. Never true
+    /// 105, behind a failure, from `purebin_run::wait`. Never true
     /// while it's ready: it's asked of ready nodes too (a map of each layer it lists), and
     /// a ready node isn't failed. Mostly asked where a node isn't ready, so
     /// it costs little where things go well.
