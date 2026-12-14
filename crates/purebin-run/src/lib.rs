@@ -985,7 +985,8 @@ impl Node for RunOutput {
         self.0.failed() || self.0.status().is_some_and(|status| status.is_err())
     }
     fn why_failed(&self, report: &mut dyn FnMut(fmt::Arguments<'_>)) {
-        if let Some(Err(failure)) = self.0.status() {
+        // Its own exit only: behind a failure, the failure says why.
+        if let Some((Err(failure), _)) = self.0.outcome() {
             report(format_args!(
                 "`{}` ({}) failed ({failure})",
                 self.0.label(),
@@ -1073,10 +1074,15 @@ impl Run {
     /// [`Failure::ABORTED`](purebin_machine::Failure::ABORTED), once it's
     /// not retried), known once it has a result for its inputs as they
     /// are: none while it's retried ([`retrying`](Self::retrying)). Behind
-    /// a failure it has none; a wait for it answers
-    /// [`Failure::BEHIND_FAILURE`] ([`wait`]).
+    /// a failure (an input failed, so it won't run) it's
+    /// [`Failure::BEHIND_FAILURE`]. A startup holding where it stopped
+    /// (`Tool::start`) has none: it doesn't end, its runs continue it.
     pub fn status(&self) -> Option<Result<(), Failure>> {
-        self.outcome().map(|(status, _)| status)
+        match self.outcome() {
+            Some((status, _)) => Some(status),
+            None if self.failed() => Some(Err(Failure::BEHIND_FAILURE)),
+            None => None,
+        }
     }
 }
 

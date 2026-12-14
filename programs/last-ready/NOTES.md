@@ -6,8 +6,8 @@ source's `/in.txt`; `strict` and `lenient` copy check's output on.
 
 - `strict` takes `check` (its output, ready only after a success). When
   check fails, strict is behind the failure: it isn't executed, and its
-  own result is unknown (`status unknown`: `run.status()`), until a new input
-  makes check succeed.
+  status is 105 (`run.status()`: `exit 105 (behind a failure)`), until a
+  new input makes check succeed.
 - `lenient` takes `last_ready(check.output())`: the last value check's
   output had while ready. A failure of check leaves it as it was, so
   lenient's result stands (status 0, not executed again).

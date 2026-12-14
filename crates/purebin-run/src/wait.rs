@@ -103,10 +103,12 @@ pub async fn first_failure(runs: &[&'static Run]) -> Result<(), Failure> {
     until(runs.iter().map(|&r| r as &'static dyn Node).collect()).await;
     let mut first = Ok(());
     for &run in runs {
-        let code = code_of(run);
+        // None: a startup holding where it stopped, which its runs
+        // continue.
+        let code = run.status().unwrap_or(Ok(()));
         if first.is_ok() && code.is_err() {
             first = code;
-            if code == Err(Failure::BEHIND_FAILURE) {
+            if run.failed() {
                 graph::behind(run); // why, for the kernel's report
             }
         }
@@ -114,20 +116,8 @@ pub async fn first_failure(runs: &[&'static Run]) -> Result<(), Failure> {
     first
 }
 
-/// `run`'s code once it's ready or failed: its status, or
-/// [`Failure::BEHIND_FAILURE`] behind a failure ([`Node::failed`]). A
-/// startup holding where it stopped has no code; its runs continue it,
-/// so it counts as ok.
-fn code_of(run: &Run) -> Result<(), Failure> {
-    match run.status() {
-        Some(status) => status,
-        None if run.failed() => Err(Failure::BEHIND_FAILURE),
-        None => Ok(()),
-    }
-}
-
 /// A status as a harness prints it: "ok", the failure ("exit 3"), or
-/// "unknown" while it isn't known (`shown(run.status())`).
+/// "unknown" while it isn't settled (`shown(run.status())`).
 pub fn shown(status: Option<Result<(), Failure>>) -> impl fmt::Display {
     struct Shown(Option<Result<(), Failure>>);
     impl fmt::Display for Shown {

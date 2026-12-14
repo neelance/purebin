@@ -3,4 +3,4 @@ shown, made: exit 105 (behind a failure)
 ok, 3, made: exit 3
 ok: ok
 first to answer: made alone
-made: exit 2; shown: unknown
+made: exit 2; shown: exit 105 (behind a failure)

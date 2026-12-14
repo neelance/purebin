@@ -20,12 +20,12 @@ Before that wait, the harness checks how codes combine
 (the tool exits with its argument) and a run whose code is never known,
 `programs/stuck`'s binary (it reads from a pipe whose write end it
 holds). The first failure in the given order (`made, shown`: exit 2;
-`shown, made`: 105, the wait's code for a run behind a failure), ok only
+`shown, made`: 105, the code of a run behind a failure), ok only
 if every code is, and known only once every code is, so
 `first_failure(&[three, stuck])` doesn't answer: raced against a wait
 for `made` alone, the latter answers first and the former is dropped.
-`shown`'s own status (`Run::status`) stays unknown. Printed with
-`purebin_run::shown`.
+`shown`'s status (`Run::status`) is that 105 too: behind a failure, it
+won't run. Printed with `purebin_run::shown`.
 
 `expected_log` pins the stop's report: it names `fail`, what failed. The
 wait that answered 105 ended its goal, so the report uses what the wait
