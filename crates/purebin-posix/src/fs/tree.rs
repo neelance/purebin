@@ -1534,9 +1534,9 @@ impl FileSystem for TreeFs {
             let Entry::Dir(d) = self.0.entry(cur) else {
                 return Err(Errno::ENOTDIR);
             };
-            let name: Rc<[u8]> = Rc::from(name);
-            let child = d.get(&name).ok_or(Errno::ENOENT)?;
-            cur = self.0.node(cur, &name, &child);
+            // The directory's own name for it: nothing to allocate.
+            let (name, child) = d.entries().get_key_value(name).ok_or(Errno::ENOENT)?;
+            cur = self.0.node(cur, name, child);
         }
         Ok(cur)
     }
