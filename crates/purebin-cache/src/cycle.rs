@@ -781,23 +781,30 @@ impl Cache {
                         reply.status
                     );
                 }
-                let responses = r.map(|r| r.responses).unwrap_or_default();
-                for t in targets {
-                    let r = responses.iter().find(|r| {
+                let mut responses = r.map(|r| r.responses).unwrap_or_default();
+                // Another lookup's target may be the same blob: each but the
+                // last to want it gets a copy, the last takes the bytes.
+                let last: Vec<bool> = (0..targets.len())
+                    .map(|i| !targets[i + 1..].iter().any(|u| u.hash == targets[i].hash))
+                    .collect();
+                for (t, last) in targets.into_iter().zip(last) {
+                    let r = responses.iter_mut().find(|r| {
                         r.digest
                             .as_ref()
                             .is_some_and(|d| d.hash.as_bytes() == t.hash)
                     });
                     // Its own status: 0 found, else not found or failed.
-                    let status = match r {
+                    let status = match &r {
                         Some(r) => r.status.as_ref().map_or(0, |s| s.code as u32),
                         None => UNAVAILABLE,
                     };
                     if status != 0 && status != NOT_FOUND {
                         self.stats.borrow_mut().reads_failed += 1;
                     }
-                    // Not taken: another lookup's target may be the same blob.
-                    let data = r.filter(|_| status == 0).map(|r| r.data.clone());
+                    let data = r.filter(|_| status == 0).map(|r| match last {
+                        true => mem::take(&mut r.data),
+                        false => r.data.clone(),
+                    });
                     self.count_blob(data.as_ref().map(Vec::len), t.lookup.on_demand.get());
                     done(t, data);
                 }
