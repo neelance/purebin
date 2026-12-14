@@ -60,7 +60,7 @@ fn step() -> bool {
     // runs after it (another goal's, beside a map's).
     let first = Cell::new(None);
     let moved = Cell::new(None);
-    let step = graph().step_for(subsystem::changes(), &|went_on| {
+    let step = graph().step_for(&|went_on| {
         let now = clock::uptime_ns();
         let start = first.get().unwrap_or(now);
         first.set(Some(start));

@@ -353,6 +353,12 @@ pub fn count_changes_with(count: fn() -> u64) {
     revisions(|s| s.count.set(Some(count)));
 }
 
+/// The count of changes from outside the graph ([`count_changes_with`]),
+/// 0 while nothing counts them.
+fn outside_changes() -> u64 {
+    revisions(|s| s.count.get().map_or(0, |count| count()))
+}
+
 /// An answer a node keeps for the revision ([`revision`]): what it said
 /// holds while that's the same, so a node whose answer is costly (it asks
 /// its inputs, which other nodes share) or depends on more than its
@@ -368,11 +374,6 @@ impl<T> Default for Kept<T> {
 impl<T> Kept<T> {
     pub const fn new() -> Kept<T> {
         Kept(RefCell::new(None))
-    }
-    /// Forgets the kept answer: the node changed within the revision (as
-    /// its own advance).
-    pub fn forget(&self) {
-        *self.0.borrow_mut() = None;
     }
 }
 
@@ -623,7 +624,7 @@ impl Evaluator {
     /// [`Step::Waits`]. A step that moved nothing sets
     /// [`waits_outside`](Evaluator::waits_outside).
     pub fn step(&self) -> Step {
-        self.step_for(0, &|_| false).unwrap()
+        self.step_for(&|_| false).unwrap()
     }
 
     /// [`step`](Evaluator::step) in slices: it stops after a node once
@@ -637,13 +638,14 @@ impl Evaluator {
     /// once it has
     /// asked every node. A round cut short goes on over the list its walk
     /// made (as one step's would), unless the goals changed meanwhile, so
-    /// the walk isn't repeated at each call. `changes` counts what may have
-    /// changed readiness from outside the graph (a process ended, a device
-    /// answered). When it isn't what it was at the cut, the round goes on
-    /// from there to ask every node again, so a step says that nothing
-    /// moved only if no node could move after it was asked.
-    pub fn step_for(&self, changes: u64, out_of_time: &dyn Fn(bool) -> bool) -> Option<Step> {
+    /// the walk isn't repeated at each call. When something changed from
+    /// outside the graph since the cut (a process ended, a device answered:
+    /// [`count_changes_with`]), the round goes on from there to ask every
+    /// node again, so a step says that nothing moved only if no node could
+    /// move after it was asked.
+    pub fn step_for(&self, out_of_time: &dyn Fn(bool) -> bool) -> Option<Step> {
         let goals = self.changed_goals.get();
+        let changes = outside_changes();
         let cut = self.round.take();
         let ask = |needed: &[&'static dyn Node]| {
             let r = Round::after(cut, needed.len(), goals, changes);

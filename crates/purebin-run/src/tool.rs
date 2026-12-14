@@ -1289,7 +1289,7 @@ impl Run {
             stopped,
             worker: w,
         });
-        self.forget_kept(); // its runs may start
+        self.state_changed(); // its runs may start
     }
 }
 

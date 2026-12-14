@@ -311,7 +311,7 @@ impl Run {
         if matches!(*self.state.borrow(), State::Running(w) if ptr::eq(w, worker)) {
             *self.state.borrow_mut() = State::Asking;
             *self.seen.borrow_mut() = None;
-            self.forget_kept();
+            self.state_changed();
         }
     }
 
@@ -325,7 +325,7 @@ impl Run {
         let (first, max, retries) = self.tool.retry;
         if aborted && n <= retries {
             *self.state.borrow_mut() = State::Backoff;
-            self.forget_kept();
+            self.state_changed();
             let me = *self.me.get().expect("a run knows itself");
             graph::retry_at(now_ms() + retry_wait(n, first, max), me);
             return;
@@ -335,22 +335,20 @@ impl Run {
             self.goods.set(self.goods.get() + 1);
         }
         *self.state.borrow_mut() = State::Ended(status, out);
-        self.forget_kept();
+        self.state_changed();
         if self.holds.get() == 0 {
             // Released while it executed: stored, but nothing keeps it.
             self.drop_result();
         }
     }
 
-    /// Its state changed: it forgets what it kept, and counts a change
-    /// from outside the graph, so what its readers kept doesn't hold
-    /// either ([`purebin_graph::revision`]). In an advance that's a move
-    /// anyway; outside one (an execution ends, a result is dropped or
-    /// lost) a reading before the next step would otherwise keep the
-    /// answer from before.
-    pub(crate) fn forget_kept(&self) {
-        self.kept_ready.forget();
-        self.kept_failed.forget();
+    /// Its state changed: counted as a change from outside the graph, so
+    /// what it and its readers kept doesn't hold
+    /// ([`purebin_graph::revision`]). In an advance that's a move anyway;
+    /// outside one (an execution ends, a result is dropped or lost) a
+    /// reading before the next step would otherwise keep the answer from
+    /// before.
+    pub(crate) fn state_changed(&self) {
         purebin_machine::subsystem::changed();
     }
 
@@ -437,7 +435,7 @@ impl Run {
         if matches!(*self.state.borrow(), State::Backoff) {
             purebin_machine::klog!("{}: retrying `{}` (aborted)", self.name(), self.label());
             *self.state.borrow_mut() = State::Asking;
-            self.forget_kept();
+            self.state_changed();
         }
     }
 
@@ -552,7 +550,7 @@ impl Run {
             );
             *self.state.borrow_mut() = State::Asking;
             *self.seen.borrow_mut() = None;
-            self.forget_kept();
+            self.state_changed();
         }
         true
     }
@@ -570,7 +568,7 @@ impl Run {
         if matches!(*self.state.borrow(), State::Ended(..) | State::Stopped(_)) {
             *self.state.borrow_mut() = State::Asking;
             *self.seen.borrow_mut() = None;
-            self.forget_kept();
+            self.state_changed();
             *self.good.borrow_mut() = Tree::empty();
         }
     }
@@ -652,12 +650,12 @@ impl Run {
                         .contents
                         .get_or_init(|| Box::leak(Box::new(Contents(me)))),
                 );
-                self.forget_kept();
+                self.state_changed();
                 return;
             }
             Poll::Ready(Err(Lost)) => {
                 *self.state.borrow_mut() = State::Asking;
-                self.forget_kept();
+                self.state_changed();
                 return;
             }
             Poll::Ready(Ok(())) => {}
@@ -712,7 +710,7 @@ impl Run {
                 State::Fetching
             };
             *self.state.borrow_mut() = state;
-            self.forget_kept();
+            self.state_changed();
             return;
         }
         let answer = engine::engine().decide(
@@ -754,7 +752,7 @@ impl Run {
             }
         };
         *self.state.borrow_mut() = state;
-        self.forget_kept();
+        self.state_changed();
     }
 }
 
@@ -852,7 +850,7 @@ impl Node for Run {
             self.cancels.set(self.cancels.get() + 1);
             w.cancel(&self.key);
             *self.seen.borrow_mut() = now;
-            self.forget_kept();
+            self.state_changed();
             self.again.set(true);
             self.ask();
             return Step::Moved;
@@ -864,7 +862,7 @@ impl Node for Run {
                 && self.still_holds();
             let again = self.seen.borrow().is_some();
             *self.seen.borrow_mut() = now;
-            self.forget_kept();
+            self.state_changed();
             if stands {
                 return Step::MovedOn;
             }

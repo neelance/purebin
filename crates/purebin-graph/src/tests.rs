@@ -419,9 +419,9 @@ fn a_step_cut_short_goes_on_where_it_stopped() {
     }
     // Out of time after each node: a slice asks one.
     let always = |_| true;
-    assert_eq!(e.step_for(0, &always), None);
-    assert_eq!(e.step_for(0, &always), None);
-    assert_eq!(e.step_for(0, &always), Some(Step::Waits));
+    assert_eq!(e.step_for(&always), None);
+    assert_eq!(e.step_for(&always), None);
+    assert_eq!(e.step_for(&always), Some(Step::Waits));
     assert_eq!(*l.borrow(), ["a", "b", "c"]);
 }
 
@@ -437,16 +437,18 @@ fn a_change_between_slices_asks_every_node_again() {
     for t in nodes {
         e.goal(t);
     }
+    count_changes_with(changes);
     let always = |_| true;
-    assert_eq!(e.step_for(0, &always), None); // a
+    assert_eq!(e.step_for(&always), None); // a
     // A process ended: a, asked before, may move now.
+    CHANGES.with(|c| c.set(c.get() + 1));
     nodes[0].answer.set(Step::Moved);
-    assert_eq!(e.step_for(1, &always), None); // b
-    assert_eq!(e.step_for(1, &always), None); // c
-    assert_eq!(e.step_for(1, &always), Some(Step::Moved)); // a, again
+    assert_eq!(e.step_for(&always), None); // b
+    assert_eq!(e.step_for(&always), None); // c
+    assert_eq!(e.step_for(&always), Some(Step::Moved)); // a, again
     assert_eq!(*l.borrow(), ["a", "b", "c", "a"]);
     // The next step starts a round at the first node.
-    assert_eq!(e.step_for(1, &|_| false), Some(Step::Waits));
+    assert_eq!(e.step_for(&|_| false), Some(Step::Waits));
     assert_eq!(*l.borrow(), ["a", "b", "c", "a", "b", "c"]);
 }
 
@@ -459,14 +461,14 @@ fn a_walk_between_slices_leaves_the_round_its_list() {
     let g = node("g", l, &[a, b]);
     let e: Evaluator = Evaluator::new();
     e.goal(g);
-    assert_eq!(e.step_for(0, &|_| true), None); // a, of [a, b, g]
+    assert_eq!(e.step_for(&|_| true), None); // a, of [a, b, g]
     // The same nodes in another order: a dashboard's walk lists [b, a, g].
     *g.inputs.borrow_mut() = vec![b as &'static dyn Node, a];
     let mut listed = Vec::new();
     e.needed(&mut |n| listed.push(name_of(n)));
     assert_eq!(listed, ["b", "a", "g"]);
     // The round goes on over its own list: b, which moves, is asked.
-    assert_eq!(e.step_for(0, &|_| false), Some(Step::Moved));
+    assert_eq!(e.step_for(&|_| false), Some(Step::Moved));
     assert_eq!(*l.borrow(), ["a", "b"]);
 }
 
@@ -482,13 +484,13 @@ fn a_goal_made_between_slices_is_walked_into_the_round() {
     e.goal(a);
     e.goal(b);
     let always = |_| true;
-    assert_eq!(e.step_for(0, &always), None); // a
+    assert_eq!(e.step_for(&always), None); // a
     // Without a new goal the round goes on over its walk; with one, the
     // goals are walked again and every node is asked.
     e.goal(c);
-    assert_eq!(e.step_for(0, &always), None); // b
-    assert_eq!(e.step_for(0, &always), None); // c
-    assert_eq!(e.step_for(0, &always), Some(Step::Waits)); // a, again
+    assert_eq!(e.step_for(&always), None); // b
+    assert_eq!(e.step_for(&always), None); // c
+    assert_eq!(e.step_for(&always), Some(Step::Waits)); // a, again
     assert_eq!(*l.borrow(), ["a", "b", "c", "a"]);
 }
 
@@ -510,7 +512,7 @@ fn a_slice_is_told_which_nodes_moved() {
         told.borrow_mut().push(moved);
         false
     };
-    assert_eq!(e.step_for(0, &record), Some(Step::Moved));
+    assert_eq!(e.step_for(&record), Some(Step::Moved));
     assert_eq!(*told.borrow(), [true, false]);
 }
 
@@ -526,13 +528,13 @@ fn a_dropped_goal_is_not_asked() {
     e.goal(a);
     e.goal(b);
     let always = |_| true;
-    assert_eq!(e.step_for(0, &always), None); // a
+    assert_eq!(e.step_for(&always), None); // a
     // As many goals as before, but others: the round's list is walked
     // again, without b.
     e.drop_goal(b);
     e.goal(c);
-    assert_eq!(e.step_for(0, &always), None); // c
-    assert_eq!(e.step_for(0, &always), Some(Step::Waits)); // a
+    assert_eq!(e.step_for(&always), None); // c
+    assert_eq!(e.step_for(&always), Some(Step::Waits)); // a
     assert_eq!(*l.borrow(), ["a", "c", "a"]);
 }
 
@@ -657,9 +659,7 @@ fn an_answer_is_kept_while_the_revision_is() {
         asked.get()
     };
     assert_eq!((kept.get(ask), kept.get(ask)), (1, 1));
-    kept.forget();
-    assert_eq!(kept.get(ask), 2);
     // A change from outside: asked again.
     CHANGES.with(|c| c.set(c.get() + 1));
-    assert_eq!((kept.get(ask), kept.get(ask)), (3, 3));
+    assert_eq!((kept.get(ask), kept.get(ask)), (2, 2));
 }
