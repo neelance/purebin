@@ -185,7 +185,7 @@ pub(crate) fn rdmsr(msr: u32) -> u64 {
 
 pub(crate) fn wrmsr(msr: u32, v: u64) {
     // SAFETY: the kernel writes only MSRs it owns (segment bases, syscall
-    // entry, EFER), each with a valid value.
+    // entry, EFER, the local APIC's), each with a valid value.
     unsafe {
         asm!("wrmsr", in("ecx") msr, in("eax") v as u32, in("edx") (v >> 32) as u32, options(nostack))
     };

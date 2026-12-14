@@ -1,5 +1,12 @@
-//! The local APIC (each core's timer and wake-ups, xAPIC by MMIO at
-//! `0xFEE0_0000`) and the I/O APIC (devices, at `0xFEC0_0000`).
+//! The local APIC (each core's timer and wake-ups) and the I/O APIC
+//! (devices, at `0xFEC0_0000`).
+//!
+//! The local APIC is in x2APIC mode where the CPU has it, its registers
+//! MSRs: under KVM without APICv (a nested guest's), each access to an
+//! xAPIC's MMIO page exits and is emulated instruction by instruction,
+//! while an MSR write exits without decoding, and KVM sends IPIs on a
+//! fast path. Else (QEMU's default CPU, emulated) it's xAPIC by MMIO at
+//! `0xFEE0_0000`.
 //!
 //! Vectors: the timer [`TIMER`], the wake-up [`WAKE`], a TLB shootdown
 //! [`SHOOTDOWN`], device input `n` at `DEVICES + n`, the spurious 0xff. A program's interrupt is ended
@@ -11,10 +18,10 @@
 //! TSC at boot ([`init`]).
 
 use core::ptr;
-use core::sync::atomic::AtomicU64;
 use core::sync::atomic::Ordering::Relaxed;
+use core::sync::atomic::{AtomicBool, AtomicU64};
 
-use super::per_core;
+use super::{cpuid, per_core, rdmsr, wrmsr};
 use crate::cores::{self, MAX_CORES};
 use crate::trap::TrapFrame;
 use crate::{subsystem, thread};
@@ -54,15 +61,51 @@ static TIMER_HZ: AtomicU64 = AtomicU64::new(0);
 /// Each core's local APIC ID, for wake-ups.
 static APIC_IDS: [AtomicU64; MAX_CORES] = [const { AtomicU64::new(0) }; MAX_CORES];
 
+/// Whether the local APICs are in x2APIC mode: the boot core decides
+/// ([`init`]), each core switches its own ([`init_core`]).
+static X2APIC: AtomicBool = AtomicBool::new(false);
+/// IA32_APIC_BASE, and its bits: enabled (EN), x2APIC mode (EXTD).
+const APIC_BASE: u32 = 0x1B;
+const APIC_EN_EXTD: u64 = 1 << 11 | 1 << 10;
+/// The first x2APIC MSR: register `reg`'s is `X2APIC_MSRS + reg / 16`.
+const X2APIC_MSRS: u32 = 0x800;
+
 fn lapic_write(reg: usize, v: u32) {
-    // SAFETY: a local APIC register, device memory the kernel maps
-    // (`DEVICE_REGION`).
-    unsafe { ptr::write_volatile((LAPIC + reg) as *mut u32, v) };
+    if X2APIC.load(Relaxed) {
+        wrmsr(X2APIC_MSRS + (reg >> 4) as u32, v as u64);
+    } else {
+        // SAFETY: a local APIC register, device memory the kernel maps
+        // (`DEVICE_REGION`).
+        unsafe { ptr::write_volatile((LAPIC + reg) as *mut u32, v) };
+    }
 }
 
 fn lapic_read(reg: usize) -> u32 {
-    // SAFETY: as above.
-    unsafe { ptr::read_volatile((LAPIC + reg) as *const u32) }
+    if X2APIC.load(Relaxed) {
+        rdmsr(X2APIC_MSRS + (reg >> 4) as u32) as u32
+    } else {
+        // SAFETY: as above.
+        unsafe { ptr::read_volatile((LAPIC + reg) as *const u32) }
+    }
+}
+
+/// Writes the interrupt command for `dest`'s local APIC (0 with a
+/// shorthand): one MSR in x2APIC mode, else the destination, then the
+/// command, which sends it.
+///
+/// Earlier stores reach memory first: an xAPIC's ICR write is a store,
+/// which x86 keeps in order; an x2APIC's is a WRMSR that Intel doesn't
+/// order with them (SDM vol. 3, "x2APIC register access"), so it goes
+/// after `MFENCE; LFENCE`, as Intel says.
+fn send_ipi(dest: u32, command: u32) {
+    if X2APIC.load(Relaxed) {
+        // SAFETY: fences only.
+        unsafe { core::arch::asm!("mfence", "lfence", options(nostack, preserves_flags)) };
+        wrmsr(X2APIC_MSRS + (ICR_LOW >> 4) as u32, (dest as u64) << 32 | command as u64);
+    } else {
+        lapic_write(ICR_HIGH, dest << 24);
+        lapic_write(ICR_LOW, command);
+    }
 }
 
 fn ioapic_write(index: u32, v: u32) {
@@ -94,6 +137,8 @@ pub fn init() {
     for n in 0..24 {
         ioapic_write(0x10 + 2 * n, MASKED);
     }
+    // CPUID.01H:ECX.x2APIC
+    X2APIC.store(cpuid(1, 0).2 & 1 << 21 != 0, Relaxed);
     init_core();
     // One-shot from the top for 10 ms of TSC: the ticks gone are its rate.
     lapic_write(LVT_TIMER, MASKED | TIMER as u32);
@@ -102,18 +147,28 @@ pub fn init() {
     while super::counter().0 - start < hz / 100 {}
     let gone = u32::MAX - lapic_read(TIMER_CURRENT);
     lapic_write(TIMER_INITIAL, 0);
+    lapic_write(LVT_TIMER, TIMER as u32);
     TIMER_HZ.store(gone as u64 * 100, Relaxed);
 }
 
-/// Turns on the calling core's local APIC: spurious vector 0xff, timer
-/// divided by 1, LINT0 and LINT1 masked.
+/// Turns on the calling core's local APIC (in x2APIC mode if [`init`]
+/// chose it): spurious vector 0xff, timer divided by 1 and stopped, its
+/// interrupt unmasked (a stopped timer fires none), LINT0 and LINT1
+/// masked.
 pub fn init_core() {
+    let x2apic = X2APIC.load(Relaxed);
+    if x2apic {
+        wrmsr(APIC_BASE, rdmsr(APIC_BASE) | APIC_EN_EXTD);
+    }
     lapic_write(SVR, 0x100 | 0xff);
     lapic_write(TIMER_DIVIDE, 0b1011);
     lapic_write(LVT_LINT0, MASKED);
     lapic_write(LVT_LINT1, MASKED);
-    lapic_write(LVT_TIMER, MASKED | TIMER as u32);
-    APIC_IDS[cores::index()].store((lapic_read(ID) >> 24) as u64, Relaxed);
+    lapic_write(TIMER_INITIAL, 0);
+    lapic_write(LVT_TIMER, TIMER as u32);
+    // The x2APIC ID is the whole register, the xAPIC ID its top byte.
+    let id = if x2apic { lapic_read(ID) } else { lapic_read(ID) >> 24 };
+    APIC_IDS[cores::index()].store(id as u64, Relaxed);
     super::take_shootdowns();
 }
 
@@ -130,14 +185,13 @@ pub fn timer_at(ns: u64) {
     let delta = ns.saturating_sub(crate::clock::uptime_ns());
     let ticks = (delta as u128 * TIMER_HZ.load(Relaxed) as u128 / 1_000_000_000)
         .clamp(1, u32::MAX as u128) as u32;
-    lapic_write(LVT_TIMER, TIMER as u32);
+    // Its interrupt stays unmasked ([`init_core`]): one register.
     lapic_write(TIMER_INITIAL, ticks);
 }
 
-/// Turns the timer off.
+/// Turns the timer off: a one-shot timer whose count is 0 is stopped.
 pub fn stop_timer() {
     cores::mine().timer_kept.store(false, Relaxed);
-    lapic_write(LVT_TIMER, MASKED | TIMER as u32);
     lapic_write(TIMER_INITIAL, 0);
 }
 
@@ -145,15 +199,14 @@ pub fn stop_timer() {
 pub(crate) fn wake(core: usize) {
     let id = APIC_IDS[core].load(Relaxed) as u32;
     // The stores it wakes for come first: x86 keeps stores in order, and
-    // the ICR write is one.
-    lapic_write(ICR_HIGH, id << 24);
-    lapic_write(ICR_LOW, WAKE as u32);
+    // the ICR write is one (`send_ipi`).
+    send_ipi(id, WAKE as u32);
 }
 
 /// Sends every other core the shootdown interrupt.
 pub(crate) fn shootdown_others() {
     const ALL_BUT_SELF: u32 = 0b11 << 18;
-    lapic_write(ICR_LOW, ALL_BUT_SELF | SHOOTDOWN as u32);
+    send_ipi(0, ALL_BUT_SELF | SHOOTDOWN as u32);
 }
 
 /// Starts the other cores at `vector * 4 KiB` (real mode): INIT, then the
@@ -168,10 +221,10 @@ pub(crate) fn start_others(vector: u8) {
         let (start, hz) = super::counter();
         while super::counter().0 - start < hz * us / 1_000_000 {}
     };
-    lapic_write(ICR_LOW, ALL_BUT_SELF | ASSERT | INIT);
+    send_ipi(0, ALL_BUT_SELF | ASSERT | INIT);
     wait_us(10_000);
     for _ in 0..2 {
-        lapic_write(ICR_LOW, ALL_BUT_SELF | ASSERT | STARTUP | vector as u32);
+        send_ipi(0, ALL_BUT_SELF | ASSERT | STARTUP | vector as u32);
         wait_us(200);
     }
 }
