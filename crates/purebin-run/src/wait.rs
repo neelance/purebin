@@ -147,9 +147,26 @@ pub fn tree(var: &'static dyn Var) -> impl Future<Output = Result<Tree, Failure>
         if var.ready() {
             Ok(var.tree())
         } else {
-            Err(Failure::BEHIND_FAILURE)
+            Err(Failure::behind(Box::leak(Box::new(Behind(var)))))
         }
     }
+}
+
+/// A node behind a failure, as a failure's cause: what it's behind.
+struct Behind(&'static dyn Node);
+
+impl purebin_machine::exit::Cause for Behind {
+    fn why(&'static self, each: &mut dyn FnMut(fmt::Arguments<'_>)) {
+        failed_behind(self.0, each);
+    }
+}
+
+/// Tells `each` where the failures `node` is behind start
+/// ([`Node::why_failed`]).
+pub(crate) fn failed_behind(node: &'static dyn Node, each: &mut dyn FnMut(fmt::Arguments<'_>)) {
+    let mut list = purebin_graph::List::new();
+    purebin_graph::walk(&[node], &mut list);
+    purebin_graph::failures(&list, each);
 }
 
 /// The nodes a wait waits for, goals while it's pending.

@@ -1092,9 +1092,7 @@ impl Run {
 /// behind start ([`Node::why_failed`]).
 impl purebin_machine::exit::Cause for Run {
     fn why(&'static self, each: &mut dyn FnMut(fmt::Arguments<'_>)) {
-        let mut list = purebin_graph::List::new();
-        purebin_graph::walk(&[self], &mut list);
-        purebin_graph::failures(&list, each);
+        wait::failed_behind(self, each);
     }
 }
 
