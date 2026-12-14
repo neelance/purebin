@@ -101,19 +101,17 @@ pub async fn wait(run: &'static Run) -> Result<(), Failure> {
 /// what failed if it exits with that code.
 pub async fn first_failure(runs: &[&'static Run]) -> Result<(), Failure> {
     until(runs.iter().map(|&r| r as &'static dyn Node).collect()).await;
-    let mut first = Ok(());
     for &run in runs {
         // None: a startup holding where it stopped, which its runs
         // continue.
-        let code = run.status().unwrap_or(Ok(()));
-        if first.is_ok() && code.is_err() {
-            first = code;
+        if let Err(failure) = run.status().unwrap_or(Ok(())) {
             if run.failed() {
                 graph::behind(run); // why, for the kernel's report
             }
+            return Err(failure);
         }
     }
-    first
+    Ok(())
 }
 
 /// A status as a harness prints it: "ok", the failure ("exit 3"), or
