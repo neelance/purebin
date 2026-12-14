@@ -46,7 +46,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
     // Both runs' statuses; b's output is read below.
     let ran = [a, b];
     async move {
-        let status = purebin_run::first_failure(&ran).await;
+        purebin_run::first_failure(&ran).await?;
         let text = b.output().tree().read("/result.txt");
         let text = text.as_deref().unwrap_or(b"(nothing)\n");
         println!(
@@ -60,7 +60,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
             b.executions(),
             b.hits()
         );
-        status
+        Ok(())
     }
 }
 

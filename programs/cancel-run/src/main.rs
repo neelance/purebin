@@ -109,7 +109,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
         graph::goal(e);
     }
     async move {
-        let status = purebin_run::first_failure(&[runs[0].0, runs[1].0]).await;
+        purebin_run::first_failure(&[runs[0].0, runs[1].0]).await?;
         for ((run, _, _, edit), e) in runs.iter().zip(edits) {
             let out = run
                 .output()
@@ -125,7 +125,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
                 out.trim_end()
             );
         }
-        status
+        Ok(())
     }
 }
 

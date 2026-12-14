@@ -65,11 +65,11 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
     // rule or a cache key would hold it.
     let reads = files.inputs()[1]; // [0]: the root's
     async move {
-        let status = parent.await;
+        parent.await?;
         println!("-- the program's reads of /src:");
         for line in reads.lines() {
             println!("{line}");
         }
-        status
+        Ok(())
     }
 }

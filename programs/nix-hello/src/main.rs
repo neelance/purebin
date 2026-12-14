@@ -50,7 +50,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
     // closure, not the fetcher's curl, which the same downloads' store has
     // too.
     async move {
-        let status = purebin_run::wait(run).await;
+        purebin_run::wait(run).await?;
         // Sorted without their hashes, which differ between pins and
         // architectures.
         let mut names: Vec<_> = fs::walk(&store.tree().view())
@@ -63,6 +63,6 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
         for name in names {
             println!("/nix/store/{}", str::from_utf8(&name).unwrap_or("?"));
         }
-        status
+        Ok(())
     }
 }

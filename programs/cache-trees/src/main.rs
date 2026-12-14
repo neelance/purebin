@@ -126,12 +126,12 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
             purebin_machine::exit::code(code),
             if same { "kept as they were" } else { "changed" }
         );
-        let code = purebin_run::wait(sum).await;
+        purebin_run::wait(sum).await?;
         // Last, as a blob found damaged is lost for the boot: a manifest
         // whose `p` line puts a file where its bytes aren't.
         read_back(&[forged]).await;
         forged.say();
-        code
+        Ok(())
     }
 }
 

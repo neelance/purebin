@@ -159,13 +159,13 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
     let run = gostuff.mount("/build", build.output().at("/out")).run(&[]);
     // The output is gostuff's; the kernel log says whether the build ran.
     async move {
-        let status = purebin_run::wait(run).await;
+        purebin_run::wait(run).await?;
         purebin_machine::klog!(
             "gostuff: built {}x, {} cache hits",
             build.executions(),
             build.hits()
         );
-        status
+        Ok(())
     }
 }
 

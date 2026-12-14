@@ -107,10 +107,10 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
     // Its status; once known, the bundle and its metafile are sent to the
     // host.
     async move {
-        let status = purebin_run::wait(run).await;
+        purebin_run::wait(run).await?;
         let out = Var::tree(run.output());
         fs::export_from(&out, "/out/bundle.js");
         fs::export_from(&out, "/out/meta.json");
-        status
+        Ok(())
     }
 }

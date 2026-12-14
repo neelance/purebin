@@ -60,15 +60,16 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
         argv.await?;
         argv_report();
         println!("== a labelled tool's key");
-        let status = labelled.await;
+        labelled.await?;
         labelled_report();
         println!("== a label for a tool's mounts");
         let (e, f) = mounts_labelled(k_mounts);
-        let status = status.and(wait(e).await).and(wait(f).await);
+        wait(e).await?;
+        wait(f).await?;
         for (name, run, what) in [("e", e, "conf2"), ("f", f, "conf, the same label")] {
             println!("{name} ({what}): status {}, out: {}", shown(run.status()), conf_out(run));
         }
-        status
+        Ok(())
     }
 }
 
@@ -93,7 +94,7 @@ fn hits(k: &mut Kernel) -> impl Future<Output = Result<(), Failure>> + use<> {
         first_failure(&ran).await?;
         src.set(v0.file("/in.txt", b"two\n"));
         println!("-- /src/in.txt edited");
-        let status = first_failure(&ran).await;
+        first_failure(&ran).await?;
         println!(
             "a: ran {}x, {} cache hits; b: ran {}x, {} cache hits",
             a.executions(),
@@ -101,7 +102,7 @@ fn hits(k: &mut Kernel) -> impl Future<Output = Result<(), Failure>> + use<> {
             b.executions(),
             b.hits()
         );
-        status
+        Ok(())
     }
 }
 

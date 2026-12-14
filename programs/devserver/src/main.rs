@@ -166,10 +166,10 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
             step += 1;
         }
         println!("-- {FILE_TREE}");
-        let status = purebin_run::wait(tree).await;
+        purebin_run::wait(tree).await?;
         print!("{}", response(tree));
         println!("-- done");
-        status
+        Ok(())
     }
 }
 

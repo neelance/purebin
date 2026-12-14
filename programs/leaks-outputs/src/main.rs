@@ -70,7 +70,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
             // The run reads it, so a new value executes it again.
             input.file("/n", if n % 2 == 0 { b"odd" } else { b"even" });
         }
-        let status = purebin_run::wait(run).await;
+        purebin_run::wait(run).await?;
         let (size, link) = shown(out);
         let (heap, ram) = first.get();
         let now = in_use();
@@ -79,6 +79,6 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
             now.0 as isize - heap as isize,
             now.1 as isize - ram as isize
         );
-        status
+        Ok(())
     }
 }

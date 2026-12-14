@@ -58,7 +58,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
     let again = tool.run(&["again"]);
     async move {
         purebin_run::wait(first).await?;
-        let code = purebin_run::wait(again).await;
+        purebin_run::wait(again).await?;
         // What a rename or a truncation keeps of the input is read: a
         // change to it changes the output.
         println!("what the first run read of the inputs it renamed or truncated");
@@ -68,6 +68,6 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
                 println!("  {line}");
             }
         }
-        code
+        Ok(())
     }
 }
