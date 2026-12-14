@@ -102,9 +102,11 @@ pub async fn wait(run: &'static Run) -> Result<(), Failure> {
 pub async fn first_failure(runs: &[&'static Run]) -> Result<(), Failure> {
     until(runs.iter().map(|&r| r as &'static dyn Node).collect()).await;
     for &run in runs {
-        // None: a startup holding where it stopped, which its runs
-        // continue.
-        if let Err(failure) = run.status().unwrap_or(Ok(())) {
+        // Settled, so it ended or is behind a failure: only a startup's
+        // run, held where it stopped, has no status, and harnesses can't
+        // get one (`Tool::startup`).
+        let status = run.status().expect("first_failure: a run without a status");
+        if let Err(failure) = status {
             if run.failed() {
                 graph::behind(run); // why, for the kernel's report
             }
