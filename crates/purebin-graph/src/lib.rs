@@ -131,19 +131,22 @@ pub trait ExitCode: Node {
 }
 
 /// 0 once every one of `codes` is 0; else the first one's code, in order,
-/// that isn't, known once it is and every one before it is known. So the
-/// code doesn't depend on which finished first, and once known it stays;
-/// a failure needn't wait for the codes after it. `purebin_run`'s
-/// `first_failure` waits for several nodes' codes ([`status_of`]: a node
-/// behind a failure has [`BEHIND_FAILURE`]) and combines them with this.
+/// that isn't, known once every code is. So the code doesn't depend on
+/// which finished first, and once known it stays; the codes after a
+/// failure are waited for too, so independent runs finish (reported,
+/// cached) rather than being left. One behind the failure is known at once
+/// ([`status_of`]: [`BEHIND_FAILURE`]), so that wait costs nothing.
+/// `purebin_run`'s `first_failure` waits for several nodes' codes and
+/// combines them with this.
 pub fn first_failure(codes: impl IntoIterator<Item = Option<u32>>) -> Option<u32> {
+    let mut first = 0;
     for code in codes {
-        match code? {
-            0 => {}
-            code => return Some(code),
+        let code = code?;
+        if first == 0 {
+            first = code;
         }
     }
-    Some(0)
+    Some(first)
 }
 
 /// Where [`walk`] puts the nodes it finds, a slice of them, indexed by

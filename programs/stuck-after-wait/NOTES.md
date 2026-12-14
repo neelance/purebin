@@ -1,16 +1,19 @@
 # stuck-after-wait
 
-`programs/stuck`'s binary, started at boot, awaited by setup's `async`
-block after `purebin_run::first_failure` of two codes (a wait for
-each): one known from the start (1) and one that never is, a node that
-says `WaitsOutside` (as a download waiting for an answer). The first
-makes the answer known, in a step that also asked the second.
+What it checks: a goal nobody needs any more doesn't keep the kernel
+up. A node that waits for the outside (as a download waiting for an
+answer) is asked in a step and then dropped as a goal; once no wait is
+pending, nothing steps the evaluator, and what its last step said (a
+node waits for the outside) is about goals gone. The kernel must not
+stay up for it.
 
-What it checks: once it has its answer, no wait is pending and
-nothing steps the evaluator, so what its last step said (a node waits
-for the outside) is about goals gone. The kernel must not stay up for
-it: the process deadlocks on purpose, and the kernel reports it and
-exits with 103 (`expected_exit`).
+How: setup's `async` block races two waits, polled in the same step:
+one for a code known from the start (1), one for a node that says
+`WaitsOutside` and never has a code. The first answers, the race takes
+it, and both waits are dropped (the second's goal with it). Then it
+awaits `programs/stuck`'s binary, started at boot, which deadlocks on
+purpose (it reads from a pipe whose write end it holds): the kernel
+reports the deadlock and exits with 103 (`expected_exit`).
 
 The two nodes each have a field: nodes are told apart by address, and
 two zero-sized ones leaked share one, so the walk would list one of

@@ -1,7 +1,7 @@
 //! Kernel for an input's last good value. `check` copies `/in.txt` of a
 //! source set to three versions, failing when it says "fail", and two runs copy check's output
 //! on. `strict` takes the output, ready only after a success, so when
-//! check fails, strict waits. `lenient` takes `last_ready` of it, the last
+//! check fails, strict is behind the failure. `lenient` takes `last_ready` of it, the last
 //! value it had while ready: a failure changes nothing for it, so it isn't
 //! executed again and keeps its output. See NOTES.md.
 
@@ -53,8 +53,8 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
     let checked = check.output();
     let strict = copy.mount("/", checked).run(args);
     let lenient = copy.mount("/", fs::last_ready(checked)).run(args);
-    // Known once all three succeeded, or as soon as one failed; strict
-    // then waits, its status unknown.
+    // Known once all three have codes; when check fails, strict is behind
+    // the failure (105) at once.
     let all = [check, strict, lenient];
     async move {
         let mut edits = edits.into_iter();

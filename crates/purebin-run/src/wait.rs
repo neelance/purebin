@@ -48,14 +48,14 @@ pub fn wait(code: &'static dyn ExitCode) -> Wait {
 }
 
 /// `Ok(())` once every one of `codes` is 0; else the first one's code, in
-/// order, that isn't, known once it is and every one before it is known: the
-/// same inputs give the same code, whichever failed first
+/// order, that isn't, known once every code is: the same inputs give the
+/// same code, whichever failed first, and the runs after a failure finish
+/// too (reported, cached); those behind it are known at once
 /// ([`purebin_graph::first_failure`]). One wait for them all: they're
 /// goals together, evaluated side by side, and their codes are taken
 /// from one step, so none is from before a change another's run made
 /// (awaited one after another, each would be needed only once the one
-/// before it had its code). Once it answers, what only the codes after
-/// the failure needed isn't evaluated any more.
+/// before it had its code).
 ///
 /// ```ignore
 /// async move {

@@ -287,12 +287,13 @@ fn code() -> &'static Code {
 fn first_failure_is_the_first_in_order() {
     assert_eq!(first_failure([Some(0), None]), None); // the second unknown yet
     assert_eq!(first_failure([Some(0), Some(3)]), Some(3));
-    // A failure is known while a code after it is unknown...
-    assert_eq!(first_failure([Some(2), None]), Some(2));
-    // ...not while one before it is: that one may fail too, and its code
-    // is the one, whichever failed first.
+    // Known once every code is: the ones after a failure are waited for...
+    assert_eq!(first_failure([Some(2), None]), None);
+    // ...and one before it may fail too: its code is the one, whichever
+    // failed first.
     assert_eq!(first_failure([None, Some(2)]), None);
     assert_eq!(first_failure([Some(1), Some(2)]), Some(1));
+    assert_eq!(first_failure([Some(0), Some(2), Some(1)]), Some(2));
     // All 0, or none: 0.
     assert_eq!(first_failure([Some(0), Some(0)]), Some(0));
     assert_eq!(first_failure([]), Some(0));
