@@ -276,14 +276,18 @@ pub struct Run {
 }
 
 impl Run {
-    /// Its exit status and output, once it's ready.
+    /// Its exit status and output, once it's ready. The run keeps the raw
+    /// code (its state, the action cache); this is where it becomes a
+    /// [`Failure`].
     #[doc(hidden)]
-    pub fn outcome(&self) -> Option<(u32, Tree)> {
+    pub fn outcome(&self) -> Option<(Result<(), Failure>, Tree)> {
         if !self.ready() {
             return None;
         }
         match &*self.state.borrow() {
-            State::Ended(status, out) => Some((*status, out.clone())),
+            State::Ended(status, out) => {
+                Some((purebin_machine::exit::status(*status), out.clone()))
+            }
             _ => None,
         }
     }
@@ -978,12 +982,12 @@ impl Node for RunOutput {
     }
     /// The run failed, or is behind a failure.
     fn failed(&self) -> bool {
-        self.0.failed() || self.0.outcome().is_some_and(|(status, _)| status != 0)
+        self.0.failed() || self.0.status().is_some_and(|status| status.is_err())
     }
     fn why_failed(&self, report: &mut dyn FnMut(fmt::Arguments<'_>)) {
-        if let Some((status, _)) = self.0.outcome().filter(|(status, _)| *status != 0) {
+        if let Some(Err(failure)) = self.0.status() {
             report(format_args!(
-                "`{}` ({}) failed (exit {status})",
+                "`{}` ({}) failed ({failure})",
                 self.0.label(),
                 self.0.name()
             ));
@@ -1070,10 +1074,9 @@ impl Run {
     /// not retried), known once it has a result for its inputs as they
     /// are: none while it's retried ([`retrying`](Self::retrying)). Behind
     /// a failure it has none; a wait for it answers
-    /// [`Failure::BEHIND_FAILURE`] ([`wait`]). Within the run the status stays the raw code (its
-    /// state, the action cache).
+    /// [`Failure::BEHIND_FAILURE`] ([`wait`]).
     pub fn status(&self) -> Option<Result<(), Failure>> {
-        self.outcome().map(|(status, _)| purebin_machine::exit::status(status))
+        self.outcome().map(|(status, _)| status)
     }
 }
 

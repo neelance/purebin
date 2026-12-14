@@ -59,7 +59,7 @@ use core::task::Poll;
 use purebin_cache::{Cache, Lookup};
 use purebin_graph::{Node, Step};
 use purebin_machine::hash::{hex, sha256};
-use purebin_machine::{Bytes, Kernel, arch, leak_str};
+use purebin_machine::{Bytes, Failure, Kernel, arch, leak_str};
 use purebin_net::{HostOutbound, Net, Sockets};
 use purebin_posix::fs::{Source, Tree};
 use purebin_posix::{fs, process, signal, thread};
@@ -453,10 +453,10 @@ impl Downloads {
     /// Checks and stores what the fetcher wrote, once the run has its
     /// result. Whatever its status, what it got whole is kept, and the rest
     /// fails.
-    fn finish_run(&self, status: u32, ran: Tree) {
+    fn finish_run(&self, status: Result<(), Failure>, ran: Tree) {
         self.running.set(false);
-        if status != 0 {
-            purebin_machine::klog!("download: the fetcher exited with {status}");
+        if let Err(failure) = status {
+            purebin_machine::klog!("download: the fetcher failed ({failure})");
         }
         let (mut got, mut bytes, mut failed) = (0, 0, 0);
         let queue: Vec<Rc<Fetch>> = self.queue.borrow().clone();

@@ -80,7 +80,7 @@ use purebin_fetch::nix::Nix;
 use purebin_graph::{Node, Step};
 use purebin_machine::hash::{hex, sha256};
 use purebin_machine::syscall::Errno;
-use purebin_machine::{Bytes, Kernel, leak_str};
+use purebin_machine::{Bytes, Failure, Kernel, leak_str};
 use purebin_net::{HostOutbound, Net, Sockets};
 use purebin_posix::fs::{Dev, Mounted, Tree, Var};
 use purebin_posix::spawn::Processes;
@@ -148,10 +148,8 @@ impl Resolved {
     /// The commit, once its run has its result, or why it can't be had.
     pub fn commit(&self) -> Option<Result<String, String>> {
         let (status, out) = self.run.outcome()?;
-        if status != 0 {
-            return Some(Err(format!(
-                "listing the remote's refs failed (exit {status})"
-            )));
+        if let Err(failure) = status {
+            return Some(Err(format!("listing the remote's refs failed ({failure})")));
         }
         let refs = out.read("/stdout").unwrap_or(Bytes::EMPTY);
         Some(
@@ -526,9 +524,9 @@ impl Git {
         }
     }
 
-    fn cloned(&self, c: &'static Checkout, status: u32, out: Tree) {
-        if status != 0 {
-            return c.fail(&format!("the clone failed (exit {status})"));
+    fn cloned(&self, c: &'static Checkout, status: Result<(), Failure>, out: Tree) {
+        if let Err(failure) = status {
+            return c.fail(&format!("the clone failed ({failure})"));
         }
         let commit = c.commit().expect("git: a commit");
         match Self::take_clone(&out, &commit) {
