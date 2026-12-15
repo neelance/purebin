@@ -202,7 +202,7 @@ impl Nix {
         let identity: Rc<str> = Rc::from(tops.join("+"));
         Box::leak(Box::new(ClosureStore {
             closures: closures.to_vec(),
-            named: Tree::empty().named(identity.clone()),
+            to_come: Tree::to_come(identity.clone()),
             identity,
             tree: OnceCell::new(),
         }))
@@ -486,12 +486,13 @@ impl Closure {
 
     /// The directory `path` (`lib/node_modules/npm`) of the top store path
     /// as a tree of its own, to mount where a program expects it: named by
-    /// the store path and `path`, empty until the closure is here.
+    /// the store path and `path`, its contents to come until the closure
+    /// is here. Panics then if the store path has nothing at `path`.
     pub fn tree(&'static self, path: &str) -> &'static dyn Var {
         let prefix: Rc<str> = Rc::from(format!("{}/{}", self.top, path.trim_matches('/')));
         Box::leak(Box::new(StoreDir {
             closure: self,
-            named: Tree::empty().named(prefix.clone()),
+            to_come: Tree::to_come(prefix.clone()),
             prefix,
             tree: OnceCell::new(),
         }))
@@ -566,8 +567,8 @@ struct StoreDir {
     /// `<hash>-<name>/<dir>`. It's also its trees' name, as its paths
     /// don't name the store path.
     prefix: Rc<str>,
-    /// Its tree until the closure is here: empty, named.
-    named: Tree,
+    /// Its tree until the closure is here.
+    to_come: Tree,
     tree: OnceCell<Tree>,
 }
 
@@ -583,7 +584,7 @@ impl Node for StoreDir {
 impl Var for StoreDir {
     fn tree(&self) -> Tree {
         if !self.ready() {
-            return self.named.clone();
+            return self.to_come.clone();
         }
         self.tree
             .get_or_init(|| {
@@ -592,9 +593,13 @@ impl Var for StoreDir {
                     .nix
                     .path(&self.closure.top)
                     .and_then(|p| p.tree.borrow().clone());
-                top.filter(|t| t.contains(&self.prefix))
-                    .map_or_else(Tree::empty, |t| t.at(&self.prefix))
-                    .named(self.prefix.clone())
+                let top = top.expect("nix: a closure here without its top store path");
+                assert!(
+                    top.contains(&self.prefix),
+                    "nix: nothing at /nix/store/{}",
+                    self.prefix
+                );
+                top.at(&self.prefix).named(self.prefix.clone())
             })
             .clone()
     }
@@ -609,8 +614,8 @@ struct ClosureStore {
     /// Its trees' name: the closures' top store paths, sorted, joined by
     /// `+`.
     identity: Rc<str>,
-    /// Its tree until the closures are here: empty, named.
-    named: Tree,
+    /// Its tree until the closures are here.
+    to_come: Tree,
     tree: OnceCell<Tree>,
 }
 
@@ -628,7 +633,7 @@ impl Node for ClosureStore {
 impl Var for ClosureStore {
     fn tree(&self) -> Tree {
         if !self.ready() {
-            return self.named.clone();
+            return self.to_come.clone();
         }
         self.tree
             .get_or_init(|| {

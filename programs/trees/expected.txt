@@ -16,6 +16,7 @@ over a named tree, where the upper has nothing, by its contents: true
 to come: /src nothing yet true, the same value again true, still to come: true
 here: true, /src as t2's true, the overlay as t2's true, identity too true
 the overlay's /src, the same identity: asked before it came true, after true
+named, to come: as if here true, once here too true
 three layers: ["/a/y", "/keep"]; grouped either way, the same identity: true
 middle to come: /a/y to come true, /keep to come true
 middle here: true, /a/y the top's true, /keep the bottom's true, the whole as three's true

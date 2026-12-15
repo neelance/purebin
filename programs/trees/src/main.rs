@@ -151,6 +151,28 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
         over.at("/src").identity() == o.at("/src").identity()
     );
 
+    // A named tree whose contents come later: named, hashed and the same
+    // at a path of it as one whose contents are here.
+    let late = Rc::new(Late(Cell::new(false), t2.clone()));
+    let (named, here) = (
+        Tree::stored(t2.hash(), late.clone()).named("n"),
+        t2.clone().named("n"),
+    );
+    let same = |a: &Tree, b: &Tree| {
+        a.identity() == b.identity() && a.hash() == b.hash() && a.version() == b.version()
+    };
+    let (src, src_here) = (named.at("/src"), here.at("/src"));
+    let before = same(&named, &here) && same(&src, &src_here) && src.here().is_pending();
+    late.0.set(true);
+    println!(
+        "named, to come: as if here {}, once here too {}",
+        before,
+        src.here() == Poll::Ready(Ok(()))
+            && same(&named, &here)
+            && same(&src, &src_here)
+            && src.files() == src_here.files()
+    );
+
     // Several layers at once. A file in the middle layer hides the bottom
     // one's directory; the top one's directory there hides that file.
     let bottom = Tree::empty().file("/a/x", b"x\n").file("/keep", b"k\n");

@@ -105,6 +105,15 @@ pub trait Load {
     }
 }
 
+/// Contents that come as another tree ([`Tree::to_come`]): never by this.
+struct Elsewhere;
+
+impl Load for Elsewhere {
+    fn load(&self) -> Poll<Result<Tree, Lost>> {
+        Poll::Pending
+    }
+}
+
 /// Contents to come ([`Tree::here`]), what they are once here, and their
 /// hash once known ([`Tree::identified`]).
 struct Later {
@@ -166,6 +175,15 @@ impl Named {
             name,
             hash: OnceCell::new(),
         }))
+    }
+
+    fn hash(&self) -> [u8; 32] {
+        *self.hash.get_or_init(|| {
+            let mut h = Sha256::new();
+            h.update(b"named\0");
+            h.update(self.name.as_bytes());
+            h.finish()
+        })
     }
 }
 
@@ -639,6 +657,16 @@ impl Tree {
         }
     }
 
+    /// The tree named `name` while its contents are to come, for a variable
+    /// that has them as another tree of that name once it's ready (a store
+    /// path's, once fetched). It never has contents itself: a listing of
+    /// it panics, as of any tree to come, instead of finding an empty
+    /// directory.
+    pub fn to_come(name: impl Into<Rc<str>>) -> Tree {
+        let name = name.into();
+        Tree::stored(sha256(name.as_bytes()), Rc::new(Elsewhere)).named(name)
+    }
+
     /// Ready once its contents are here (or [`Lost`]). If they come later
     /// and aren't here yet, asks for them and is pending. Until then it
     /// looks like nothing.
@@ -681,8 +709,11 @@ impl Tree {
     /// for it, answering as [`here`](Self::here) does. The tree at a path
     /// of a stored one is identified by its store's record
     /// ([`Load::hash_at`]), without its contents; an overlay once its
-    /// layers are.
+    /// layers are; a named one at once.
     pub fn identified(&self) -> Poll<Result<(), Lost>> {
+        if let Id::Named(_) = &self.id {
+            return Poll::Ready(Ok(()));
+        }
         if let Id::Overlay(o) = &self.id {
             for l in o.layers.iter() {
                 ready!(l.identified())?;
@@ -746,6 +777,9 @@ impl Tree {
     /// change it.
     #[doc(hidden)]
     pub fn version(&self) -> [u8; 32] {
+        if let Id::Named(n) = &self.id {
+            return n.hash();
+        }
         let Some(l) = self
             .later
             .as_ref()
@@ -895,37 +929,24 @@ impl Tree {
         if p.is_empty() {
             return self.clone();
         }
-        match &self.id {
-            _ if self.later.is_some() => self.later_at(p),
-            Id::Merkle | Id::Overlay(_) => Tree {
-                root: self.entry(p),
-                id: Id::Merkle,
-                later: None,
-            },
-            Id::Named(n) => Tree {
-                root: self.entry(p),
-                id: Named::id(Rc::from(alloc::format!(
-                    "{}/{}",
-                    n.name,
-                    String::from_utf8_lossy(p)
-                ))),
-                later: None,
-            },
-        }
-    }
-
-    /// The tree at `p` of it, whose contents come later (or came) since its
-    /// own do: an unnamed one (a named tree never comes later).
-    fn later_at(&self, p: &[u8]) -> Tree {
-        let (from, path) = match self.later.as_ref().map(|l| &l.how) {
-            Some(How::At(t, q)) => (t.clone(), Rc::from([&q[..], b"/", p].concat())),
-            _ => (self.clone(), Rc::from(p)),
+        let id = match &self.id {
+            Id::Merkle | Id::Overlay(_) => Id::Merkle,
+            Id::Named(n) => Named::id(Rc::from(alloc::format!(
+                "{}/{}",
+                n.name,
+                String::from_utf8_lossy(p)
+            ))),
         };
-        Tree {
-            root: None,
-            id: Id::Merkle,
-            later: Later::new(How::At(from, path)),
-        }
+        // Its contents come later (or came) if its own do.
+        let (root, later) = match self.later.as_ref().map(|l| &l.how) {
+            None => (self.entry(p), None),
+            Some(How::At(t, q)) => {
+                let path = Rc::from([&q[..], b"/", p].concat());
+                (None, Later::new(How::At(t.clone(), path)))
+            }
+            Some(_) => (None, Later::new(How::At(self.clone(), Rc::from(p)))),
+        };
+        Tree { root, id, later }
     }
 
     /// The tree whose hash is `hash`, its directories listed by
@@ -1087,6 +1108,9 @@ impl Tree {
     /// its store has answered ([`identified`](Self::identified)). Panics
     /// for any other tree whose contents are to come.
     pub fn hash(&self) -> [u8; 32] {
+        if let Id::Named(n) = &self.id {
+            return n.hash();
+        }
         if let Some(l) = &self.later {
             if let How::Stored(hash, _) = &l.how {
                 return *hash;
@@ -1109,16 +1133,7 @@ impl Tree {
             !self.pending(),
             "tree: its contents aren't here yet: no hash"
         );
-        match (&self.id, &self.root()) {
-            (Id::Named(n), _) => *n.hash.get_or_init(|| {
-                let mut h = Sha256::new();
-                h.update(b"named\0");
-                h.update(n.name.as_bytes());
-                h.finish()
-            }),
-            (_, Some(e)) => e.hash(),
-            (_, None) => nothing_hash(),
-        }
+        self.root().map_or_else(nothing_hash, |e| e.hash())
     }
 
     /// Each absolute path in it and what is there, parents first. Each
