@@ -15,7 +15,8 @@
 //! [`PerCore`](super::PerCore) for [`drain`].
 //!
 //! The timer is the local APIC's, one-shot, its rate measured against the
-//! TSC at boot ([`init`]).
+//! TSC at boot ([`init`]). Arming it for later than it fires already
+//! writes nothing ([`timer_at`]).
 
 use core::ptr;
 use core::sync::atomic::Ordering::Relaxed;
@@ -178,19 +179,32 @@ pub(crate) fn enable_device(n: u32) {
     ioapic_write(0x10 + 2 * n, (DEVICES + n as u64) as u32);
 }
 
-/// Fires the timer's interrupt at `ns` since boot (now, if that's past).
+/// Fires the timer's interrupt at `ns` since boot (now, if that's past),
+/// or before: if it's armed to fire between now and then already, it's
+/// left so. The scheduler arms it on every switch of threads, mostly for
+/// a later time (a new slice's end), and writing it exits to the
+/// hypervisor (a nested guest's round trip through two). When it fires
+/// early, the scheduler sees the slice isn't over and arms it again.
 pub fn timer_at(ns: u64) {
     cores::mine().timer_kept.store(false, Relaxed);
-    let delta = ns.saturating_sub(crate::clock::uptime_ns());
-    let ticks = (delta as u128 * TIMER_HZ.load(Relaxed) as u128 / 1_000_000_000)
-        .clamp(1, u32::MAX as u128) as u32;
+    let now = crate::clock::uptime_ns();
+    let fires_at = &per_core().fires_at;
+    let fires = fires_at.load(Relaxed);
+    if now < fires && fires <= ns {
+        return;
+    }
+    let ticks = ns.saturating_sub(now) as u128 * TIMER_HZ.load(Relaxed) as u128 / 1_000_000_000;
+    // A count too large for the register fires sooner than `ns`: when
+    // isn't known then (0).
+    fires_at.store(if ticks > u32::MAX as u128 { 0 } else { ns.max(now) }, Relaxed);
     // Its interrupt stays unmasked ([`init_core`]): one register.
-    lapic_write(TIMER_INITIAL, ticks);
+    lapic_write(TIMER_INITIAL, ticks.clamp(1, u32::MAX as u128) as u32);
 }
 
 /// Turns the timer off: a one-shot timer whose count is 0 is stopped.
 pub fn stop_timer() {
     cores::mine().timer_kept.store(false, Relaxed);
+    per_core().fires_at.store(u64::MAX, Relaxed);
     lapic_write(TIMER_INITIAL, 0);
 }
 
@@ -236,7 +250,10 @@ pub(crate) fn eoi() {
 /// Notes interrupt `v`, taken while the kernel waited, for [`drain`].
 pub(crate) fn note(v: u64) {
     let bit = match v {
-        TIMER => PENDING_TIMER,
+        TIMER => {
+            per_core().fires_at.store(u64::MAX, Relaxed);
+            PENDING_TIMER
+        }
         SHOOTDOWN => {
             super::answer_shootdown();
             0
@@ -268,6 +285,7 @@ pub(crate) fn drain() {
 pub(crate) fn handle(frame: &mut TrapFrame) {
     match frame.vector {
         TIMER => {
+            per_core().fires_at.store(u64::MAX, Relaxed);
             cores::mine().timer_kept.store(false, Relaxed);
             thread::preempt(frame);
         }

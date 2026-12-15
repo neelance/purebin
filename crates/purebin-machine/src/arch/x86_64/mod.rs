@@ -71,6 +71,9 @@ pub(crate) struct PerCore {
     /// Interrupts taken while the core waited in the kernel
     /// ([`wait_for_interrupt`]), for [`irq::drain`]: a bit each.
     pub(crate) pending: AtomicU64,
+    /// When its timer fires (ns since boot), as last armed; `u64::MAX`
+    /// once stopped or fired, 0 if not known ([`irq::timer_at`]).
+    pub(crate) fires_at: AtomicU64,
 }
 
 #[allow(clippy::declare_interior_mutable_const)]
@@ -79,6 +82,7 @@ const PER_CORE_INIT: PerCore = PerCore {
     kernel_sp: 0,
     user_sp: 0,
     pending: AtomicU64::new(0),
+    fires_at: AtomicU64::new(u64::MAX),
 };
 
 pub(crate) static mut PER_CORE: [PerCore; MAX_CORES] = [PER_CORE_INIT; MAX_CORES];
@@ -86,8 +90,8 @@ pub(crate) static mut PER_CORE: [PerCore; MAX_CORES] = [PER_CORE_INIT; MAX_CORES
 /// The calling core's [`PerCore`].
 pub(crate) fn per_core() -> &'static PerCore {
     // SAFETY: every core's GS base points at its own entry from boot on
-    // (`boot`, `trap::init_core`); only `pending` changes after that, and
-    // it's atomic.
+    // (`boot`, `trap::init_core`); only `pending` and `fires_at` change
+    // after that, and they're atomic.
     unsafe { &(*core::ptr::addr_of!(PER_CORE))[core_index()] }
 }
 
