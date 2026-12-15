@@ -45,7 +45,7 @@
 //! (`thread`'s `pick`), under the kernel lock: it polls the devices, lets
 //! the subsystems act and decides whether the kernel goes on.
 
-use core::sync::atomic::Ordering::{Acquire, Relaxed, SeqCst};
+use core::sync::atomic::Ordering::{Relaxed, SeqCst};
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize};
 
 use crate::{clock, irq};
@@ -160,26 +160,29 @@ pub(crate) fn set_count(n: usize) {
     COUNT.store(n.min(MAX_CORES), Relaxed);
 }
 
-// The kernel lock: a ticket lock, so cores get it in the order they asked.
-static NEXT: Padded<AtomicU32> = Padded(AtomicU32::new(0));
-static SERVING: Padded<AtomicU32> = Padded(AtomicU32::new(0));
-/// The core (plus one) asleep waiting for each ticket, by ticket modulo
-/// [`MAX_CORES`]: no more tickets are out at once than there are cores.
-static WAITING: [Padded<AtomicUsize>; MAX_CORES] =
-    [const { Padded(AtomicUsize::new(0)) }; MAX_CORES];
+// The kernel lock: whoever is spinning for it when it's let go of takes
+// it. A core that waited longer sleeps, and is woken only when none
+// spins: it never holds the others up. Handing the lock on in order (a
+// ticket lock) would make every core behind a sleeping one wait for its
+// wake-up, which takes 100 µs and more in a nested guest: one long hold
+// put every waiter to sleep, and then each handoff waited for a wake-up.
 
 /// How long (ns) a core spins for the kernel lock before it sleeps until
-/// the core before it lets go. Most holds are a syscall's, far shorter;
-/// a long one (the idle duty's work, boot) would keep a spinning core's
-/// host thread busy for nothing.
+/// it's let go of. Most holds are a syscall's, far shorter; a long one
+/// (the idle duty's work, boot) would keep a spinning core's host thread
+/// busy for nothing.
 const SPIN_NS: u64 = 50_000;
 
 /// The longest (ns) a core sleeps for the kernel lock before it looks
 /// again, in case the wake-up didn't come (`irq::wake`).
 const LOCK_SLEEP_NS: u64 = 1_000_000;
 
-/// The core holding the kernel lock, plus one (0: none).
+/// The core holding the kernel lock, plus one (0: none): the lock itself.
 static HOLDER: Padded<AtomicUsize> = Padded(AtomicUsize::new(0));
+/// Cores spinning for the kernel lock.
+static SPINNING: Padded<AtomicUsize> = Padded(AtomicUsize::new(0));
+/// Cores asleep waiting for the kernel lock, a bit each.
+static LOCK_SLEEPERS: Padded<AtomicU64> = Padded(AtomicU64::new(0));
 
 /// The scheduler armed the calling core's timer (`thread::arm_timer`).
 pub(crate) fn timer_armed() {
@@ -233,30 +236,42 @@ pub(crate) fn lock() {
         "the kernel lock taken after another (kernel bug)"
     );
     WANTING.fetch_add(1, Relaxed);
-    take_ticket();
-    WANTING.fetch_sub(1, Relaxed);
+    let me = index() + 1;
+    let bit = 1u64 << index();
+    SPINNING.fetch_add(1, SeqCst);
+    loop {
+        let since = clock::uptime_ns();
+        while clock::uptime_ns() < since + SPIN_NS {
+            if take(me) {
+                SPINNING.fetch_sub(1, SeqCst);
+                WANTING.fetch_sub(1, Relaxed);
+                return;
+            }
+            crate::arch::spin();
+        }
+        // Asleep from now on, as `unlock` sees it, then a last look: a
+        // holder that let go before this saw it still spinning and woke
+        // no one.
+        LOCK_SLEEPERS.fetch_or(bit, SeqCst);
+        SPINNING.fetch_sub(1, SeqCst);
+        if take(me) {
+            LOCK_SLEEPERS.fetch_and(!bit, SeqCst);
+            WANTING.fetch_sub(1, Relaxed);
+            return;
+        }
+        // The timer too: the wake-up SGI may not come (`irq::wake`).
+        irq::timer_at(clock::uptime_ns() + LOCK_SLEEP_NS);
+        // Masked: the interrupt wakes the core without being taken.
+        crate::arch::wait_for_interrupt();
+        irq::drain();
+        SPINNING.fetch_add(1, SeqCst);
+        LOCK_SLEEPERS.fetch_and(!bit, SeqCst);
+    }
 }
 
-fn take_ticket() {
-    let ticket = NEXT.fetch_add(1, Relaxed);
-    let since = clock::uptime_ns();
-    while SERVING.load(Acquire) != ticket {
-        if clock::uptime_ns() < since + SPIN_NS {
-            crate::arch::spin();
-            continue;
-        }
-        let slot = &WAITING[ticket as usize % MAX_CORES];
-        slot.store(index() + 1, SeqCst);
-        if SERVING.load(SeqCst) != ticket {
-            // The timer too: the wake-up SGI may not come (`irq::wake`).
-            irq::timer_at(clock::uptime_ns() + LOCK_SLEEP_NS);
-            // Masked: the interrupt wakes the core without being taken.
-            crate::arch::wait_for_interrupt();
-            irq::drain();
-        }
-        slot.store(0, SeqCst);
-    }
-    HOLDER.store(index() + 1, Relaxed);
+/// Takes the kernel lock for core `me` (plus one) if no core holds it.
+fn take(me: usize) -> bool {
+    HOLDER.load(Relaxed) == 0 && HOLDER.compare_exchange(0, me, SeqCst, Relaxed).is_ok()
 }
 
 /// Cores waiting for the kernel lock.
@@ -266,17 +281,11 @@ static WANTING: Padded<AtomicUsize> = Padded(AtomicUsize::new(0));
 pub(crate) fn try_lock() -> bool {
     // After the store that made the devices due (`subsystem::poll_if_due`),
     // so a holder letting go meanwhile sees that, or this sees it gone.
-    let s = SERVING.load(SeqCst);
-    let taken = NEXT
-        .compare_exchange(s, s.wrapping_add(1), Acquire, Relaxed)
-        .is_ok();
-    if taken {
-        HOLDER.store(index() + 1, Relaxed);
-    }
-    taken
+    WANTING.load(SeqCst) == 0 && take(index() + 1)
 }
 
-/// Lets go of the kernel lock, waking the core next in line if it sleeps.
+/// Lets go of the kernel lock, waking a core asleep waiting for it if none
+/// spins.
 /// Devices that became due while it was held are polled then
 /// (`subsystem::poll_if_due`: by the idle duty's core if it sleeps, else
 /// by this one if no other waits for the lock, else by that one when it
@@ -286,12 +295,17 @@ pub(crate) fn unlock() {
         held(),
         "the kernel lock let go of by a core that doesn't hold it"
     );
-    HOLDER.store(0, Relaxed);
-    let next = SERVING.load(Relaxed).wrapping_add(1);
-    SERVING.store(next, SeqCst);
-    let waiting = WAITING[next as usize % MAX_CORES].load(SeqCst);
-    if waiting != 0 {
-        irq::wake(waiting - 1);
+    HOLDER.store(0, SeqCst);
+    // A spinning core takes it, and lets go in turn; the last to stop
+    // spinning looks again before it sleeps (`lock`). A sleeper's bit is
+    // cleared here, so it is woken once: it spins when it wakes, and
+    // sleeps again with its bit set.
+    let sleepers = LOCK_SLEEPERS.load(SeqCst);
+    if sleepers != 0 && SPINNING.load(SeqCst) == 0 {
+        let bit = 1u64 << sleepers.trailing_zeros();
+        if LOCK_SLEEPERS.fetch_and(!bit, SeqCst) & bit != 0 {
+            irq::wake(bit.trailing_zeros() as usize);
+        }
     }
     crate::subsystem::poll_if_due();
 }
