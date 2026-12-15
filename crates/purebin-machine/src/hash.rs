@@ -1,9 +1,10 @@
 //! SHA-256, for content hashes: read tracking and the action cache. The
 //! only place the kernel computes one.
 //!
-//! With the CPU's SHA-2 instructions (found in `ID_AA64ISAR0_EL1`; QEMU's
-//! `cortex-a72` and Apple's chips have them), the block function below
-//! does the work, inside [`simd::with`] since it uses vector registers.
+//! With the CPU's SHA-256 instructions (`arch::sha256`; AArch64: QEMU's
+//! `cortex-a72` and Apple's chips have them; x86_64: SHA-NI), its block
+//! function does the work, inside [`simd::with`] since it uses vector
+//! registers.
 //! Without them, the `sha2` crate's software backend does. On bare metal
 //! the crate can't detect the CPU's features itself, and forcing its
 //! hardware backend would enable vector instructions in the whole kernel.
