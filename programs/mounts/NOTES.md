@@ -2,7 +2,7 @@
 
 Kernel for `bin/mounts`: a static musl program (`user/mounts.rs`) that checks
 path behavior across a mount point. The kernel mounts a tree at `/mnt`
-(written in the program's layer, like the root) and one at `/ro`
+(written in the program's layer, like the root, though it's named) and one at `/ro`
 (`files.mount_read_only`). It tests the library's
 `purebin_posix::fs::Files`, not a real application.
 

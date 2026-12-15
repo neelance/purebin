@@ -94,7 +94,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
             poll.register_epoll(p); // epoll_create1, epoll_ctl, epoll_pwait
         },
     );
-    let run = tool.mount("/", root).mount("/nix/store", esbuild.store()).run(
+    let run = tool.mount("/", root).mount_read_only("/nix/store", esbuild.store()).run(
         &[
             "src/main.ts",
             "--bundle",

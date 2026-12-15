@@ -685,11 +685,10 @@ impl Files {
     }
 
     /// Mounts as [`mount`](Self::mount), but writes there fail with `EROFS`,
-    /// as on Linux for a read-only mount. A variable holding named trees
-    /// ([`Tree::named`], such as a Nix store, whose paths name their
-    /// contents) is always mounted so. Programs then see the store they
-    /// were built for (Python doesn't write `__pycache__` into it), and
-    /// nothing can hold other contents under a store path's name.
+    /// as on Linux for a read-only mount. For a Nix store, whose paths name
+    /// their contents: programs then see the store they were built for
+    /// (Python doesn't write `__pycache__` into it), and nothing can hold
+    /// other contents under a store path's name.
     pub fn mount_read_only(&self, at: &str, m: impl Into<Mounted>) -> &Self {
         self.mount_with(at, m, true)
     }
@@ -794,7 +793,6 @@ impl Files {
         // system (written in place, made at each open) isn't.
         let overlaid = var.is_some();
         let reads = overlaid.then(|| Reads::new(fs, latest, var.zip(shows), at.as_bytes()));
-        let read_only = read_only || var.is_some_and(|v| v.tree().name().is_some());
         self.mounts.borrow_mut().push(Mount {
             at,
             fs,

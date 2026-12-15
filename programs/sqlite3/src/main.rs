@@ -100,7 +100,7 @@ fn shell(
             });
         },
     );
-    tool.mount("/nix/store", sqlite.store())
+    tool.mount_read_only("/nix/store", sqlite.store())
         .mount("/", root)
         .run(args)
 }

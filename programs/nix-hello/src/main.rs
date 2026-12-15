@@ -44,7 +44,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
     );
     let store = hello.store();
     let run = tool
-        .mount("/nix/store", store)
+        .mount_read_only("/nix/store", store)
         .run(&["--greeting=Hello from the Nix store!"]);
     // The run's status; once known, what its /nix/store held: only hello's
     // closure, not the fetcher's curl, which the same downloads' store has

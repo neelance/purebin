@@ -7,8 +7,8 @@
 //! let nix = downloads.nix();
 //! let hello = nix.closure("/nix/store/cwn3i5s0ad1p1rn9ydg1wd3ql0rm2lri-hello-2.12.3");
 //! let tool = Tool::new(k, hello.file("bin/hello"), setup); // a file of the top store path
-//! let run = tool.mount("/nix/store", hello.store()).run(&[]); // its closure: its loader and
-//!                                             // libraries; it executes once it's all here
+//! // Its closure: its loader and libraries. It executes once it's all here.
+//! let run = tool.mount_read_only("/nix/store", hello.store()).run(&[]);
 //! ```
 //!
 //! **The pin** is the store path: its name holds a hash of how it was
@@ -190,8 +190,9 @@ impl Nix {
     }
 
     /// The store paths of `closures`, each with everything it references,
-    /// as one read-only tree, at `/<hash>-<name>`, to mount at `/nix/store`
-    /// where store paths name each other. It's a value: there once every
+    /// as one tree, at `/<hash>-<name>`, to mount at `/nix/store`, where
+    /// store paths name each other, read-only
+    /// (`purebin_run::Tool::mount_read_only`). It's a value: there once every
     /// closure is, so a program mounting it starts then, and holding
     /// nothing else (not another program's store paths). Cached as one:
     /// a run records its name, not each path it read.

@@ -88,7 +88,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
         .env(env.leak())
         .mount("/", scratch)
         .identity("go build 3")
-        .mount("/nix/store", go.store())
+        .mount_read_only("/nix/store", go.store())
         .mount("/src", src);
     procs.adopt(go_tool.program(), move |p, fds, files| {
         go_syscalls(p, fds, files, procs)

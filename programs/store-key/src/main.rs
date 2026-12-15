@@ -41,8 +41,8 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
         ),
     );
     let src = |npm| nix.closure(npm).tree("lib/node_modules/npm");
-    let a = version.mount("/src", src(NPM_26)).run(&[]);
-    let b = version.mount("/src", src(NPM_24)).run(&[]);
+    let a = version.mount_read_only("/src", src(NPM_26)).run(&[]);
+    let b = version.mount_read_only("/src", src(NPM_24)).run(&[]);
     // Both runs' statuses; b's output is read below.
     let ran = [a, b];
     async move {

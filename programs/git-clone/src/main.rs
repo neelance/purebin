@@ -178,7 +178,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
     let git_tool = git_tool
         .env(Box::leak(env.into_boxed_slice()))
         .mount("/", root_var)
-        .mount("/nix/store", store);
+        .mount_read_only("/nix/store", store);
     let world = purebin_run::world();
     let empty: &'static dyn Var = Tree::empty().var();
     // Its runs' program: every command mounts its repositories and the

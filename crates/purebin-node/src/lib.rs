@@ -127,7 +127,7 @@ impl Node {
     pub fn tool(&self, k: &mut Kernel) -> &'static Tool {
         Tool::new(k, self.binary(), Node::syscalls)
             .mount("/", Tree::empty().dir("/root").dir("/tmp"))
-            .mount("/nix/store", self.store())
+            .mount_read_only("/nix/store", self.store())
             .env(&["HOME=/root", "PATH=/usr/bin"])
             .names_runs(Node::script_name)
     }
@@ -295,7 +295,7 @@ impl Node {
         if let Some(label) = snapshot {
             mirror.snapshot(label);
         }
-        let tool = self.tool(k).mount(NPM_DIR, self.npm()).setup(move |p, fds, files| {
+        let tool = self.tool(k).mount_read_only(NPM_DIR, self.npm()).setup(move |p, fds, files| {
             Sockets::new(net, fds).register(p);
             purebin_machine::syscalls!(p, {
                 // Who am I: npm asks for its groups.
@@ -330,7 +330,7 @@ impl Node {
         Npm { tool, snapshot }
     }
 
-    /// npm's files (`lib/node_modules/npm`), read-only.
+    /// npm's files (`lib/node_modules/npm`), to mount read-only.
     pub fn npm(&self) -> &'static dyn Var {
         self.npm.tree("lib/node_modules/npm")
     }

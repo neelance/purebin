@@ -322,7 +322,7 @@ impl Downloads {
         let root = net.with_hosts(root);
         d.run.set(Some(
             tool.mount("/", root)
-                .mount("/nix/store", nix.store_of(&[curl, cacert]))
+                .mount_read_only("/nix/store", nix.store_of(&[curl, cacert]))
                 .mount("/in", input)
                 .run(ARGV),
         ));

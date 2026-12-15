@@ -344,7 +344,7 @@ impl Git {
             .identity("purebin-git 3")
             // /etc/hosts holds the hosts it may reach, resolved at boot.
             .mount("/", net.with_hosts(root))
-            .mount("/nix/store", store);
+            .mount_read_only("/nix/store", store);
         let no_world = Tree::empty().var();
         // Its runs' program: every world is mounted at the same point.
         let git_t = tool.mount("/world", no_world).program();

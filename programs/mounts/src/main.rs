@@ -19,10 +19,10 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
     );
 
     // Four trees: the root, others at /mnt and /deep/store (written in
-    // the program's layer), and a read-only one at /ro.
+    // the program's layer, a named one too), and a read-only one at /ro.
     let fds = Fds::new(p);
     let files = Files::new(fds, Tree::empty());
-    files.mount("/mnt", Tree::empty());
+    files.mount("/mnt", Tree::empty().named("mnt"));
     // One whose parent exists only because it's mounted there.
     files.mount("/deep/store", Tree::empty());
     files.mount_read_only(
