@@ -1098,7 +1098,7 @@ impl Stopped {
         };
         let domain = domain::fork(from.domain());
         let (p, index, _pid) = program.new_process(argv, domain, Some(from.pid()));
-        p.set_space(mmu::share_space(from.space())); // copied on write
+        p.set_space(mmu::clone_space(from.space())); // copied on write
         {
             let mut s = p.state();
             s.process = info;

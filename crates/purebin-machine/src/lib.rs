@@ -145,6 +145,7 @@ pub mod syscall;
 pub mod thread;
 pub mod uart;
 pub mod virtio;
+mod written;
 
 use alloc::boxed::Box;
 use alloc::string::String;

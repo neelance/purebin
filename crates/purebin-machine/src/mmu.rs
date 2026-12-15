@@ -42,6 +42,7 @@
 //! `0x4000_0000`; x86_64: devices at `0xFEA0_0000..0xFF00_0000`, RAM from
 //! 4 GiB, the RAM below 4 GiB unused but for boot.)
 
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 use core::ops::Range;
@@ -52,6 +53,7 @@ use bitmap_allocator::{BitAlloc, BitAlloc16M};
 
 use crate::cores::{self, MAX_CORES, Padded};
 use crate::lock::{Locked, LockedGuard};
+use crate::written::{self, Written};
 
 pub const PAGE_SIZE: usize = 4096;
 /// Where the kernel's RAM starts (the architecture's machine places it).
@@ -630,10 +632,20 @@ struct Space {
     doomed: AtomicBool,
     /// Its process's, reached only through [`with_lazy`].
     lazy: UnsafeCell<LazyRegions>,
+    /// As `lazy`, through [`with_clones`].
+    clones: UnsafeCell<Clones>,
 }
 
-// SAFETY: `root` and `doomed` are atomic; `lazy` is touched by one core at
-// a time (`with_lazy`).
+/// What is known of the pages clones write ([`written`]).
+struct Clones {
+    /// Of a stopped process's space: what its clones copied.
+    of_it: Option<Arc<Written>>,
+    /// Of a clone's space: what it does with its copies.
+    it: Option<written::Clone>,
+}
+
+// SAFETY: `root` and `doomed` are atomic; `lazy` and `clones` are touched by
+// one core at a time (`with_lazy`, `with_clones`).
 unsafe impl Sync for Space {}
 static SPACES: [Space; MAX_SPACES] = [const {
     Space {
@@ -642,6 +654,10 @@ static SPACES: [Space; MAX_SPACES] = [const {
         lazy: UnsafeCell::new(LazyRegions {
             ranges: [(0, 0); MAX_LAZY],
             len: 0,
+        }),
+        clones: UnsafeCell::new(Clones {
+            of_it: None,
+            it: None,
         }),
     }
 }; MAX_SPACES];
@@ -660,6 +676,13 @@ fn with_lazy<R>(idx: usize, f: impl FnOnce(&mut LazyRegions) -> R) -> R {
     // SAFETY: as above: one core at a time, and the reference ends with
     // `f`, which doesn't come back here.
     f(unsafe { &mut *SPACES[idx].lazy.get() })
+}
+
+/// `f` with what space `idx` knows of clones, under the rules of
+/// [`with_lazy`].
+fn with_clones<R>(idx: usize, f: impl FnOnce(&mut Clones) -> R) -> R {
+    // SAFETY: as in `with_lazy`.
+    f(unsafe { &mut *SPACES[idx].clones.get() })
 }
 
 /// The calling core's current address space. Only while it has one: a
@@ -909,6 +932,10 @@ fn release_space(idx: usize) {
     }
     free_frame(root);
     with_lazy(idx, |l| l.len = 0);
+    let clones = with_clones(idx, |c| (c.of_it.take(), c.it.take()));
+    if let (_, Some(written::Clone::Counts(w))) = clones {
+        w.clone_ended();
+    }
     SPACES[idx].doomed.store(false, Ordering::Relaxed);
     SPACES[idx].root.store(0, Ordering::Relaxed);
 }
@@ -956,6 +983,16 @@ pub fn share_space(src: usize) -> usize {
     }
     let lazy = with_lazy(src, |l| *l);
     with_lazy(idx, |l| *l = lazy);
+    idx
+}
+
+/// [`share_space`] for a clone of the stopped process that has `src`: one
+/// of many, which write mostly the same pages. What the first ones copied
+/// the later ones copy at their first write, together ([`written`]).
+pub fn clone_space(src: usize) -> usize {
+    let idx = share_space(src);
+    let it = with_clones(src, |c| c.of_it.get_or_insert_with(Written::new).clone_made());
+    with_clones(idx, |c| c.it = Some(it));
     idx
 }
 
@@ -1296,6 +1333,9 @@ fn pte(va: usize) -> Option<u64> {
 /// shootdown). Then the space's other shared pages of the same
 /// [`COW_GROUP`] pages go along, taken or copied, for one shootdown: they
 /// are mostly a cloned heap's, written soon after.
+///
+/// A stopped process's clone that knows what it will write
+/// ([`clone_space`]) makes all of that its own at its first copy.
 pub fn copy_on_write(va: usize) -> bool {
     let page = align_down(va, PAGE_SIZE);
     let Some(entry) = pte(page) else {
@@ -1311,13 +1351,26 @@ pub fn copy_on_write(va: usize) -> bool {
         }
         return writable;
     }
+    let known = with_clones(current_space(), |c| {
+        c.it.take_if(|it| matches!(it, written::Clone::Knows(_)))
+    });
+    if let Some(written::Clone::Knows(pages)) = known {
+        for (base, which) in pages.iter() {
+            if let Some((l2, i2)) = l2_entry(*base) {
+                own_pages(own_l3(l2, i2), *base, which, loaded_elsewhere_now());
+            }
+        }
+        if pte(page).is_some_and(|e| e & SHARED == 0) {
+            return true;
+        }
+    }
     // Its own table first: taking a shared one holds every page again.
     let l3 = l3_table_made(page);
     let i = index(page, 3);
     let old = (table(l3)[i] & ADDR_MASK) as usize;
     if holders(old) == 1 {
-        take_page(l3, i);
-        invalidate_page(page, 0);
+        table(l3)[i] = taken_frame(old) as u64 | USER_PAGE;
+        invalidate_page(page, 0); // this core's, read-only
         return true;
     }
     let others = loaded_elsewhere_now();
@@ -1328,52 +1381,70 @@ pub fn copy_on_write(va: usize) -> bool {
         invalidate_page(page, 0);
         table(l3)[i] = new as u64 | USER_PAGE;
         drop_page(old as u64 | SHARED);
+        count_copied(page - i * PAGE_SIZE, &written::bits(core::iter::once(i)));
         return true;
     }
-    // Break before make, for the group: the entries cleared, their
-    // translations dropped everywhere at once, then the copies written.
     let first = i & !(COW_GROUP - 1);
-    let base = page - (i - first) * PAGE_SIZE;
-    let mut group = [0u64; COW_GROUP];
-    for (k, kept) in group.iter_mut().enumerate() {
-        let e = table(l3)[first + k];
-        if desc::is_valid(e) && desc::is_user(e) && e & SHARED != 0 {
-            *kept = e;
-            table(l3)[first + k] = 0;
-        }
-    }
-    let vas = (0..COW_GROUP)
-        .filter(|&k| group[k] != 0)
-        .map(|k| base + k * PAGE_SIZE);
-    crate::arch::invalidate_pages(vas, others);
-    for (k, &e) in group.iter().enumerate() {
-        if e == 0 {
-            continue;
-        }
-        let frame = (e & ADDR_MASK) as usize;
-        if holders(frame) == 1 {
-            table(l3)[first + k] = e;
-            take_page(l3, first + k);
-        } else {
-            table(l3)[first + k] = copied_frame(frame) as u64 | USER_PAGE;
-            drop_page(e);
-        }
-    }
+    let group = written::bits(first..first + COW_GROUP);
+    let base = page - i * PAGE_SIZE;
+    count_copied(base, &own_pages(l3, base, &group, others));
     true
+}
+
+/// A clone that counts what it copies ([`clone_space`]) copied the pages
+/// `which` of the 2 MiB at `base`.
+fn count_copied(base: usize, which: &written::Bits) {
+    with_clones(current_space(), |c| {
+        if let Some(written::Clone::Counts(w)) = &c.it {
+            w.copied(base, which);
+        }
+    });
+}
+
+/// Makes the shared pages among `which` of the 2 MiB at `base`, which L3
+/// table `l3` (the current space's own) maps, the space's own too: taken or
+/// copied. Returns which those were. Break before make, for all of them:
+/// the entries cleared, their translations dropped at once, here and on
+/// the cores `others`, then the new ones written.
+fn own_pages(l3: usize, base: usize, which: &written::Bits, others: u64) -> written::Bits {
+    let l3 = table(l3);
+    let shared = written::bits((0..512).filter(|&i| {
+        let e = l3[i];
+        written::has(which, i) && desc::is_valid(e) && desc::is_user(e) && e & SHARED != 0
+    }));
+    let pages = || (0..512).filter(|&i| written::has(&shared, i));
+    let mut old = [0u64; 512];
+    for i in pages() {
+        old[i] = mem::replace(&mut l3[i], 0);
+    }
+    match pages().count() {
+        0 => return shared,
+        1..=FLUSH_PAGES => crate::arch::invalidate_pages(pages().map(|i| base + i * PAGE_SIZE), others),
+        _ => invalidate_all(others),
+    }
+    for i in pages() {
+        let frame = (old[i] & ADDR_MASK) as usize;
+        l3[i] = if holders(frame) == 1 {
+            taken_frame(frame) as u64 | USER_PAGE
+        } else {
+            let copy = copied_frame(frame);
+            drop_page(old[i]);
+            copy as u64 | USER_PAGE
+        };
+    }
+    shared
 }
 
 /// Shared pages made private together, when other cores must drop the
 /// old translations ([`copy_on_write`]): 64 KiB.
 const COW_GROUP: usize = 16;
 
-/// Entry `i` of L3 table `l3` maps a page no one else holds: it becomes
-/// the space's own, writable, with no count. The caller drops this core's
-/// translation.
-fn take_page(l3: usize, i: usize) {
-    let frame = (table(l3)[i] & ADDR_MASK) as usize;
-    unhold_frame(frame); // private now: no count
-    table(l3)[i] = frame as u64 | USER_PAGE;
+/// Frame `frame`, which no one else holds, as the space's own: with no
+/// count.
+fn taken_frame(frame: usize) -> usize {
+    unhold_frame(frame);
     TAKEN_PAGES.fetch_add(1, Ordering::Relaxed);
+    frame
 }
 
 /// A fresh frame holding a copy of frame `old`.
