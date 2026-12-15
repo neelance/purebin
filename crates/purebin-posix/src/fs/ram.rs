@@ -323,12 +323,18 @@ impl Table {
     }
 
     /// An unlinked file is gone once the last open file referring to it
-    /// ends.
+    /// ends. A linked one keeps only the frames its contents fill: what
+    /// it grew into ahead of its writes (doubling, [`grow`](Self::grow))
+    /// is RAM again, as most files are written once and closed.
     pub(super) fn close_ref(&mut self, idx: usize) {
         let f = self.file_mut(idx);
         f.open -= 1;
-        if !f.linked && f.open == 0 {
-            self.drop_entry(idx);
+        if f.open == 0 {
+            if f.linked {
+                f.data.trim();
+            } else {
+                self.drop_entry(idx);
+            }
         }
     }
 

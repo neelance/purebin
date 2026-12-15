@@ -204,6 +204,19 @@ impl Bytes {
         *len = new;
     }
 
+    /// Lets go of the frames past the length's last page: capacity it
+    /// grew into ahead of its writes and won't use (a file no longer open,
+    /// grown by doubling). Another handle holding them keeps them.
+    pub fn trim(&mut self) {
+        if let Repr::Frames { addr, len, cap } = &mut self.0 {
+            let keep = align_up((*len).max(1), PAGE_SIZE);
+            if keep < *cap {
+                mmu::release_block(*addr + keep, *cap - keep);
+                *cap = keep;
+            }
+        }
+    }
+
     /// Grows the capacity in place to `new_cap`, which only the newest
     /// allocation can ([`mmu::extend_contiguous`]). False if it can't.
     pub fn extend(&mut self, new_cap: usize) -> bool {
