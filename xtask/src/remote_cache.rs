@@ -41,7 +41,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
-use std::{fs, thread};
+use std::{fs, io, thread};
 
 use crate::stop;
 
@@ -80,15 +80,19 @@ pub(crate) fn get(cache_dir: &Path, bucket: Option<&str>) -> Result<&'static Rem
         .clone()
 }
 
-fn free_port() -> Result<u16, String> {
-    TcpListener::bind("127.0.0.1:0")
-        .and_then(|l| l.local_addr())
-        .map(|a| a.port())
-        .map_err(|e| format!("a free port: {e}"))
+/// Two free ports, both held until both are known: the host may give a
+/// port just let go of again.
+fn free_ports() -> Result<(u16, u16), String> {
+    let held = || TcpListener::bind("127.0.0.1:0");
+    let ports = || {
+        let (a, b) = (held()?, held()?);
+        Ok((a.local_addr()?.port(), b.local_addr()?.port()))
+    };
+    ports().map_err(|e: io::Error| format!("a free port: {e}"))
 }
 
 fn start(cache_dir: &Path, bucket: Option<&str>) -> Result<Remote, String> {
-    let (grpc, http) = (free_port()?, free_port()?);
+    let (grpc, http) = free_ports()?;
     let name = bucket.map_or_else(
         || "bazel-remote".to_string(),
         |b| format!("bazel-remote-gcs-{b}"),
