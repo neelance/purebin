@@ -567,9 +567,9 @@ impl Var for Overlaid {
 }
 
 /// [`Var::used`] of an overlay of `layers` whose trees were `trees` (bottom
-/// first): each layer whose tree holds what the overlay holds at `at`
-/// ([`Tree::at`]'s choice of layers) is told, with its own tree. Each is,
-/// if a layer's contents were still to come.
+/// first): each layer whose tree holds what the overlay holds at `at` is
+/// told, with its own tree. Each is, if a layer's contents were still to
+/// come.
 #[doc(hidden)]
 pub fn used_in_layers(layers: &[&'static dyn Var], trees: &[Tree], at: &[u8]) {
     if trees.len() != layers.len() {

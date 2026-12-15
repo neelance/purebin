@@ -98,8 +98,8 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
         t2.clone().named("store/abc-x").at("/bin/x").identity()
     );
 
-    // An overlay's identity is made of its two trees'. At a path, it's
-    // decided by the upper tree there.
+    // An overlay's identity is made of its two trees'. The tree at a path
+    // of it is an unnamed one, identified by what it holds.
     let id = |t: Tree| t.identity();
     println!(
         "overlay: {}, over an empty directory itself: {}",
@@ -110,13 +110,18 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
         "at /doc the upper's: {}, at /link the lower's: {}, at /src both overlaid: {}, at /doc/readme hidden: {}",
         id(o.at("/doc")) == id(upper.at("/doc")),
         id(o.at("/link")) == id(t2.at("/link")),
-        id(o.at("/src")) == id(Tree::overlay(&[t2.at("/src"), upper.at("/src")])),
+        id(o.at("/src"))
+            == id(Tree::empty()
+                .file("/a.txt", b"ALPHA\n")
+                .file("/b.txt", b"beta\n")
+                .file("/c.txt", b"gamma\n")),
         o.at("/doc/readme").get("").is_none()
     );
-    let store = Tree::empty().named("store/abc-x");
+    let store = Tree::empty().file("/bin/x", b"x\n").named("store/abc-x");
     println!(
-        "over a named tree, where the upper has nothing: {}",
+        "over a named tree, where the upper has nothing, by its contents: {}",
         id(Tree::overlay(&[store.clone(), upper.clone()]).at("/bin/x"))
+            == id(Tree::empty().file("/bin/x", b"x\n").at("/bin/x"))
     );
 
     // A tree whose contents come later, as an action cache's do. The tree
@@ -131,6 +136,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
         src.is(&t.at("/src")),
         t.here().is_pending()
     );
+    let early = over.at("/src");
     late.0.set(true);
     println!(
         "here: {}, /src as t2's {}, the overlay as t2's {}, identity too {}",
@@ -138,6 +144,11 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
         src.hash() == t2.at("/src").hash(),
         over.hash() == o.hash(),
         over.identity() == o.identity()
+    );
+    println!(
+        "the overlay's /src, the same identity: asked before it came {}, after {}",
+        early.here() == Poll::Ready(Ok(())) && early.identity() == o.at("/src").identity(),
+        over.at("/src").identity() == o.at("/src").identity()
     );
 
     // Several layers at once. A file in the middle layer hides the bottom
@@ -163,21 +174,22 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
         .all(|t| t.identity() == three.identity())
     );
 
-    // A middle layer to come: a path the top layer supplies is here; one
-    // it doesn't comes later, then is what it'd have been.
+    // A middle layer to come: what is at any path comes later, then is
+    // what it'd have been.
     let late_mid = Rc::new(Late(Cell::new(false), middle.clone()));
     let mid = Tree::stored(middle.hash(), late_mid.clone());
     let waiting = Tree::overlay(&[bottom.clone(), mid, top.clone()]);
     let (y, keep) = (waiting.at("/a/y"), waiting.at("/keep"));
     println!(
-        "middle to come: /a/y here {}, /keep to come {}",
-        y.read("").as_deref() == Some(&b"y\n"[..]),
+        "middle to come: /a/y to come {}, /keep to come {}",
+        y.here().is_pending(),
         keep.here().is_pending()
     );
     late_mid.0.set(true);
     println!(
-        "middle here: {}, /keep the bottom's {}, the whole as three's {}",
+        "middle here: {}, /a/y the top's {}, /keep the bottom's {}, the whole as three's {}",
         waiting.here() == Poll::Ready(Ok(())) && keep.here() == Poll::Ready(Ok(())),
+        y.here() == Poll::Ready(Ok(())) && y.read("").as_deref() == Some(&b"y\n"[..]),
         keep.read("").as_deref() == Some(&b"k\n"[..]),
         waiting.hash() == three.hash()
     );

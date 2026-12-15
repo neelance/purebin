@@ -12,12 +12,13 @@ directory; an identity is `sha256:` and the hash, or a named tree's
 name and the path. An overlay's identity is made of its layers'
 (over an empty directory, the tree's own), the same however they were
 grouped; the tree at a path of it is the upper's where the upper has a
-file there, the lower's (identity and all: a named tree's name and
-path) where the upper has nothing, the two overlaid where both have
-directories, and nothing where a file of the upper hides it. Of three
+file there, the lower's where the upper has nothing, the two overlaid
+where both have directories, and nothing where a file of the upper
+hides it. It's identified by what it holds, a named layer's too, and
+the same whether it was asked for before a layer came or after. Of three
 layers, a file in the middle one hides the bottom's directory, and the
-top's directory there hides the file. A middle layer to come leaves
-what the top one supplies here, and the rest to come. Two thousand
+top's directory there hides the file. With a middle layer to come, what
+is at any path is to come. Two thousand
 layers folded one at a time make one flat overlay (nested, they
 overflowed the kernel's stack). A tree whose contents come later (`Tree::stored`,
 with a `Load` of the harness's that holds them back until told): the

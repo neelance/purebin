@@ -473,27 +473,15 @@ fn merge(entries: &[Entry]) -> Entry {
     }
 }
 
-/// Which layers of an overlay supply a path ([`supplying`]).
-enum Supply {
-    /// A layer has a file or a link above it, before any has something
-    /// at it.
-    Hidden,
-    /// No layer has anything there.
-    Nothing,
-    /// These layers (bottom first) and what each has there: one with a
-    /// file or a link, or those with directories.
-    Layers(Vec<(usize, Entry)>),
-}
-
-/// Which of `layers` (bottom first) supply `path`, looked at from the top:
-/// a layer with nothing there is skipped; one with a file or a link
-/// supplies it unless a directory above does, and hides the layers below,
-/// as one with a file or a link above the path does. `None` if a layer
-/// whose contents are still to come is reached first.
-fn supplying(layers: &[Tree], path: &[u8]) -> Option<Supply> {
+/// Which of `layers` (bottom first) hold what their overlay holds at
+/// `path`, looked at from the top: a layer with nothing there is skipped;
+/// one with a file or a link supplies it unless a directory above does,
+/// and hides the layers below, as one with a file or a link above the path
+/// does. None where nothing is. `None` if a layer whose contents are still
+/// to come is reached first.
+pub(super) fn supplying_layers(layers: &[Tree], path: &[u8]) -> Option<Vec<usize>> {
     let names = components(path);
-    let mut found: Vec<(usize, Entry)> = Vec::new();
-    let mut hidden = false;
+    let mut found = Vec::new();
     'layers: for (i, t) in layers.iter().enumerate().rev() {
         if t.pending() {
             return None;
@@ -502,82 +490,23 @@ fn supplying(layers: &[Tree], path: &[u8]) -> Option<Supply> {
         for name in &names {
             cur = match cur {
                 Some(Entry::Dir(d)) => d.get(name),
-                Some(_) => {
-                    hidden = true; // by a file or link above
-                    break 'layers;
-                }
+                Some(_) => break 'layers, // hidden by a file or link above
                 None => continue 'layers,
             };
         }
         match cur {
             None => {}
-            Some(e @ Entry::Dir(_)) => found.push((i, e)),
-            Some(e) => {
+            Some(Entry::Dir(_)) => found.push(i),
+            Some(_) => {
                 if found.is_empty() {
-                    found.push((i, e));
+                    found.push(i);
                 }
                 break;
             }
         }
     }
     found.reverse();
-    Some(if !found.is_empty() {
-        Supply::Layers(found)
-    } else if hidden {
-        Supply::Hidden
-    } else {
-        Supply::Nothing
-    })
-}
-
-/// What the tree at a path of an overlay is, by its layers
-/// ([`Tree::at`]).
-enum Pick {
-    /// Nothing: a layer has a file or a link above the path.
-    Hidden,
-    /// Layer `i`'s own tree at the path, identity and all.
-    Layer(usize),
-    /// The overlay of these layers' trees at the path (bottom first,
-    /// at least two, none that [`kept`] drops).
-    Layers(Vec<usize>),
-}
-
-/// The tree at `path` of the overlay of `layers`, as [`Pick`]; `None` if a
-/// layer whose contents are still to come is reached first. Of the
-/// layers that [`supplying`] finds, those [`kept`] drops go.
-fn pick(layers: &[Tree], path: &[u8]) -> Option<Pick> {
-    Some(match supplying(layers, path)? {
-        Supply::Hidden => Pick::Hidden,
-        Supply::Nothing => Pick::Layer(0),
-        Supply::Layers(found) => {
-            // None is pending (`supplying`), so each one's tree at the
-            // path is unnamed exactly if the layer is, and holds `e`.
-            let keep = kept(
-                &found
-                    .iter()
-                    .map(|(i, e)| (matches!(layers[*i].id, Id::Merkle), Has::of(Some(e))))
-                    .collect::<Vec<_>>(),
-            );
-            match keep[..] {
-                [k] => Pick::Layer(found[k].0),
-                _ => Pick::Layers(keep.iter().map(|&k| found[k].0).collect()),
-            }
-        }
-    })
-}
-
-/// Which of `layers` (bottom first) hold what the tree at `path` of their
-/// overlay holds, by [`pick`]: none where nothing is or it's hidden.
-/// `None` if a layer whose contents are still to come is reached first.
-pub(super) fn supplying_layers(layers: &[Tree], path: &[u8]) -> Option<Vec<usize>> {
-    if let Supply::Hidden | Supply::Nothing = supplying(layers, path)? {
-        return Some(Vec::new());
-    }
-    Some(match pick(layers, path)? {
-        Pick::Hidden => Vec::new(),
-        Pick::Layer(i) => alloc::vec![i],
-        Pick::Layers(keep) => keep,
-    })
+    Some(found)
 }
 
 /// What a layer holds, as far as [`kept`] looks.
@@ -592,21 +521,16 @@ enum Has {
 }
 
 impl Has {
-    fn of(root: Option<&Entry>) -> Has {
-        match root {
+    /// One whose contents are to come counts as a directory.
+    fn of(t: &Tree) -> Has {
+        if t.pending() {
+            return Has::Dir;
+        }
+        match t.root() {
             None => Has::Nothing,
             Some(e @ Entry::Dir(_)) if e.hash() == Tree::empty().hash() => Has::EmptyDir,
             Some(Entry::Dir(_)) => Has::Dir,
             Some(_) => Has::Other,
-        }
-    }
-
-    /// Of a tree: one whose contents are to come counts as a directory.
-    fn of_tree(t: &Tree) -> Has {
-        if t.pending() {
-            Has::Dir
-        } else {
-            Has::of(t.root().as_ref())
         }
     }
 }
@@ -923,18 +847,11 @@ impl Tree {
     fn layered(layers: Vec<Tree>, root: Option<Option<Entry>>) -> Tree {
         let shapes: Vec<(bool, Has)> = layers
             .iter()
-            .map(|t| (matches!(t.id, Id::Merkle) && !t.pending(), Has::of_tree(t)))
+            .map(|t| (matches!(t.id, Id::Merkle) && !t.pending(), Has::of(t)))
             .collect();
         let keep = kept(&shapes);
         let mut layers: Vec<Option<Tree>> = layers.into_iter().map(Some).collect();
-        let kept: Vec<Tree> = keep.iter().filter_map(|&k| layers[k].take()).collect();
-        Tree::overlay_of(kept, root)
-    }
-
-    /// The overlay of `layers` as they are (bottom first, none an overlay,
-    /// none that [`kept`] drops), whose root is `root` if known. Of none
-    /// it's nothing, of one that layer itself.
-    fn overlay_of(mut kept: Vec<Tree>, root: Option<Option<Entry>>) -> Tree {
+        let mut kept: Vec<Tree> = keep.iter().filter_map(|&k| layers[k].take()).collect();
         match kept.len() {
             0 => return Tree::nothing(),
             1 => return kept.pop().expect("one layer"),
@@ -963,13 +880,10 @@ impl Tree {
     /// copied, and links aren't followed.
     ///
     /// Of a named tree, it's named by the name and the path
-    /// (`<name>/<path>`), whether its contents are here or not. Of an
-    /// overlay, it's decided by its layers from the top ([`pick`]):
-    /// nothing if one has a file or a link above `path` before any has
-    /// something at it; the one layer's tree at `path`, identity and all,
-    /// if one supplies it (a file, a link, the only directory that adds
-    /// something), or the bottom layer's if none has anything there; else
-    /// the overlay of the directories there.
+    /// (`<name>/<path>`), whether its contents are here or not. Of any
+    /// other, an overlay too, it's an unnamed one, identified by what it
+    /// holds, whichever layers that is from and whenever they came: of an
+    /// overlay it's here once every layer is.
     pub fn at(&self, path: &str) -> Tree {
         self.at_bytes(path.as_bytes())
     }
@@ -982,19 +896,8 @@ impl Tree {
             return self.clone();
         }
         match &self.id {
-            // An overlay goes by its layers from the top, as far as they're
-            // here.
-            Id::Overlay(o) => match pick(&o.layers, p) {
-                None => self.later_at(p),
-                Some(Pick::Hidden) => Tree::nothing(),
-                Some(Pick::Layer(i)) => o.layers[i].at_bytes(p),
-                Some(Pick::Layers(keep)) => Tree::overlay_of(
-                    keep.iter().map(|&i| o.layers[i].at_bytes(p)).collect(),
-                    (!self.pending()).then(|| self.entry(p)),
-                ),
-            },
             _ if self.later.is_some() => self.later_at(p),
-            Id::Merkle => Tree {
+            Id::Merkle | Id::Overlay(_) => Tree {
                 root: self.entry(p),
                 id: Id::Merkle,
                 later: None,
