@@ -598,14 +598,12 @@ impl Var for StoreDir {
             })
             .clone()
     }
-    /// Cached as one, by its name ([`ClosureStore::as_one`]).
-    fn as_one(&self) -> bool {
-        true
-    }
 }
 
 /// Closures' store paths as one tree ([`Nix::store_of`]) of each store
-/// path's tree, shared. Made once they're all here.
+/// path's tree, shared. Made once they're all here. It's named, so a run
+/// records its name, not what it read of it. Nothing is lost, as a store
+/// never changes under its name.
 struct ClosureStore {
     closures: Vec<&'static Closure>,
     /// Its trees' name: the closures' top store paths, sorted, joined by
@@ -645,14 +643,6 @@ impl Var for ClosureStore {
                 Tree::overlay(&trees).named(self.identity.clone())
             })
             .clone()
-    }
-    /// Cached as one (`purebin_posix::fs::cache_as_one`): a run that
-    /// reads any of it records its name, one line, instead of each path
-    /// it read (hundreds for Node: its loader and libraries). Nothing is
-    /// lost, as a store never changes under its name: what as one costs
-    /// elsewhere, a miss on any change, read or not, can't happen.
-    fn as_one(&self) -> bool {
-        true
     }
 }
 

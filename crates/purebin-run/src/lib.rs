@@ -1100,8 +1100,8 @@ impl purebin_machine::exit::Cause for Run {
 /// cached by tree version and shape hash: runs over the same inputs (a
 /// map's items, a chain's steps) check the same shapes, and a lookup
 /// checks again each time it asks the host. Not cached while the tree's
-/// contents are still coming, unless the input is cached as one (its
-/// identity is then all it shows).
+/// contents are still coming, unless the input is named or cached as one
+/// (its identity is then all it shows).
 fn observed(var: &dyn Var, shape: &Set) -> Option<Set> {
     let tree = var.tree();
     let key = (tree.version(), shape.hash);
@@ -1109,7 +1109,7 @@ fn observed(var: &dyn Var, shape: &Set) -> Option<Set> {
         return v.clone();
     }
     let v = Reads::values_in(var, &shape.text).map(|v| Set::new(Rc::from(v)));
-    if tree.is_here() || var.as_one() {
+    if tree.is_here() || tree.name().is_some() || var.as_one() {
         let mut kept = OBSERVED.borrow_mut();
         if kept.len() >= OBSERVED_KEPT {
             kept.clear();

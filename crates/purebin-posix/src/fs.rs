@@ -1279,7 +1279,7 @@ impl Subsystem for Files {
 
     /// A binary the kernel loads for the program: its own, its dynamic
     /// loader, or one it execs. It's read as the program would read it, so
-    /// an input records its contents, unless its tree identifies it.
+    /// an input records its contents, unless it's recorded as a whole.
     fn file(&self, path: &[u8]) -> Option<Bytes> {
         let (fs, node, rel) = self.lookup_rel(path, true).ok()?;
         if let Some(r) = self.reads(fs) {

@@ -19,14 +19,12 @@
 //!   opened (`openat`);
 //! - a link's target, if it was followed or read.
 //!
-//! A named tree's paths are recorded by their identity instead, whatever
-//! was observed of them: `tree.at(path).identity()`, the name and the
-//! path ([`Tree::identity`](super::Tree::identity)). So are an overlay's
-//! paths where the tree supplying the path is named. Checking them again
-//! needs no contents, so a store path's reads are checked before it's
-//! fetched. A named tree is an input as a whole: its root's identity is
+//! A named tree ([`Tree::named`](super::Tree::named)) has one entry
+//! instead, its name, whatever was read of it: it's an input as a whole,
 //! recorded at each run's start, read or not (nothing of the world is
-//! read).
+//! read). Checking it again needs no contents, so a store's reads are
+//! checked before it's fetched. An overlay has no name, so its paths are
+//! recorded by what is there, a named layer's too.
 //!
 //! A variable cached as one ([`cache_as_one`](super::cache_as_one), the
 //! harness's hint) has one entry instead, whatever was read of it: a
@@ -76,7 +74,8 @@ struct Seen {
     /// SHA-256 of a file's contents or a directory's names.
     contents: Option<[u8; 32]>,
     link: Option<Vec<u8>>,
-    /// Its identity, as the tree gave it. Then nothing else is recorded.
+    /// A named tree's identity, its name (of the root only). Then nothing
+    /// else is recorded.
     id: Option<String>,
     /// A digest of the tree's identity, for a variable read as one.
     whole: Option<[u8; 32]>,
@@ -97,8 +96,7 @@ pub struct Reads {
     base: RefCell<Option<ReadSet>>,
     /// A path observed differently twice in this run.
     inconsistent: RefCell<Option<Vec<u8>>>,
-    /// What shows the variable to the run: the tree whose paths are
-    /// identified by name if it's named ([`Tree::at`]).
+    /// What shows the variable to the run.
     shows: Option<&'static super::var::Shows>,
     /// How often [`changed`](Reads::changed) compared every path with
     /// the file system, for tests and the summary.
@@ -119,7 +117,7 @@ impl Reads {
     /// keys by it, so text written in another version is a miss, never
     /// misread.
     #[doc(hidden)]
-    pub const FORMAT: &'static str = "escaped";
+    pub const FORMAT: &'static str = "root names";
 
     /// The reads from `fs`, a per-run view of `latest` or `latest`
     /// itself, mounted at `at`; of `var` shown by `shows`, if it's a
@@ -231,23 +229,27 @@ impl Reads {
         true
     }
 
-    /// True if the tree the run sees identifies `path` itself. Then its
-    /// identity is recorded, and nothing else of it.
-    fn identified(&self, path: &[u8]) -> bool {
-        let Some(tree) = self.shows.map(|s| s.tree()).filter(|t| !t.by_contents()) else {
+    /// True if the tree the run sees is named. Then its name is recorded,
+    /// and nothing else. Asked at each read too, not only at the start: a
+    /// live mount may show another tree meanwhile.
+    fn named(&self) -> bool {
+        let Some(id) = self.shows.and_then(|s| name_identity(&s.tree())) else {
             return false;
         };
-        let Some(id) = tree.named_at(path) else {
-            return false;
-        };
-        self.note(path, id, |s| &mut s.id);
+        self.note(b"", id, |s| &mut s.id);
         true
+    }
+
+    /// True if what is read of it is recorded as a whole, which it then
+    /// is: by its name, or as one.
+    fn as_a_whole(&self) -> bool {
+        self.named() || self.as_one()
     }
 
     /// A lookup of `path` and what it found.
     pub(super) fn looked_up(&self, path: &[u8], result: Result<usize, Errno>) {
         self.reading();
-        if self.as_one() || self.identified(path) {
+        if self.as_a_whole() {
             return;
         }
         if let Some(kind) = kind_of(self.fs, result) {
@@ -258,7 +260,7 @@ impl Reads {
     /// A `stat` of `path`.
     pub(super) fn stated(&self, path: &[u8], st: &Stat) {
         self.reading();
-        if self.as_one() || self.identified(path) {
+        if self.as_a_whole() {
             return;
         }
         self.note(path, (st.mode, st.size), |s| &mut s.meta);
@@ -267,7 +269,7 @@ impl Reads {
     /// `path` opened as `file`, node `node`.
     pub(super) fn opened(&self, path: &[u8], node: usize, file: &Rc<dyn OpenFile>) {
         self.reading();
-        if self.as_one() || self.identified(path) {
+        if self.as_a_whole() {
             return;
         }
         let dir = file.stat().file_type() == S_IFDIR;
@@ -284,7 +286,7 @@ impl Reads {
     /// The target of link `path`.
     pub(super) fn read_link(&self, path: &[u8], target: &[u8]) {
         self.reading();
-        if self.as_one() || self.identified(path) {
+        if self.as_a_whole() {
             return;
         }
         self.note(path, target.to_vec(), |s| &mut s.link);
@@ -354,7 +356,7 @@ impl Reads {
         // What it reads holds in the tree the run was given (bound before
         // this).
         *self.verified.borrow_mut() = self.shows.and_then(|s| s.bound_tree());
-        self.identified(b""); // a named tree: its name, read or not
+        self.named(); // read or not
     }
 
     /// Takes on what `set` observed, as if this run had: a run continuing
@@ -491,8 +493,8 @@ impl Reads {
 
     /// What `var`'s tree, as it is now, shows in the ways `shape` says, as
     /// a read set. It equals a recorded one of that shape exactly when
-    /// that one holds ([`hold_in`](Self::hold_in)). What the tree
-    /// identifies by name is observed by its identity alone.
+    /// that one holds ([`hold_in`](Self::hold_in)). A named tree is
+    /// observed by its name alone.
     #[doc(hidden)]
     pub fn values_in(var: &dyn super::Var, shape: &[u8]) -> Option<Vec<u8>> {
         let tree = var.tree();
@@ -521,8 +523,8 @@ impl Reads {
 
     /// True if `var`'s tree, as it is now, looks as `exported`, one read
     /// set, says: a recorded run's reads checked against an input without
-    /// mounting it. What the tree identifies by name is checked by its
-    /// identity alone, so a store path's reads hold before it's fetched.
+    /// mounting it. A named tree is checked by its name alone, so a
+    /// store's reads hold before it's fetched.
     #[doc(hidden)]
     pub fn hold_in(var: &dyn super::Var, exported: &[u8]) -> bool {
         ReadSet::parse(exported).is_some_and(|set| set.holds_in(var))
@@ -571,6 +573,11 @@ impl ReadSet {
     }
 }
 
+/// `tree`'s [identity](Tree::identity) if it's named.
+fn name_identity(tree: &Tree) -> Option<String> {
+    tree.name().map(|_| tree.identity())
+}
+
 /// A digest of `tree`'s [identity](Tree::identity), known without its
 /// contents once [`identified`](Tree::identified).
 fn identity_digest(tree: &Tree) -> [u8; 32] {
@@ -578,7 +585,8 @@ fn identity_digest(tree: &Tree) -> [u8; 32] {
 }
 
 /// `path` as `fs`, a view of `tree` if there is one, has it now, in the
-/// ways `was` observed it; by the tree's identity if it was observed so.
+/// ways `was` observed it; by the tree's identity alone if it was observed
+/// as a whole.
 /// `lasting` is `fs` itself if it lives for the run: then its files
 /// without [`contents`](FileSystem::contents) can be opened to hash them.
 fn observe(
@@ -589,15 +597,12 @@ fn observe(
     was: &Seen,
 ) -> Seen {
     let mut now = Seen::default();
-    // A variable cached as one: its identity's digest. Also for a named
-    // tree's root (a Nix store), which has its name too.
     if was.whole.is_some() {
-        now.whole = Some(tree.map_or([0; 32], |t| identity_digest(&t.at_bytes(path))));
+        now.whole = Some(tree.map_or([0; 32], identity_digest));
+        return now;
     }
     if was.id.is_some() {
-        now.id = tree
-            .filter(|t| !t.by_contents())
-            .and_then(|t| t.named_at(path));
+        now.id = tree.and_then(name_identity);
         return now;
     }
     let node = fs.lookup(path);

@@ -55,12 +55,14 @@ pub trait Var: Node {
 
     /// True if what it holds is cached as one ([`cache_as_one`]). A mount
     /// of it then records its identity, whatever was read. By default,
-    /// true if it has parts and each is.
+    /// true if it has parts and each is: none is asked after one that
+    /// isn't, since a mount asks at every lookup and a map has thousands
+    /// of parts.
     fn as_one(&self) -> bool {
         let (mut some, mut all) = (false, true);
         self.parts(&mut |v| {
             some = true;
-            all &= v.as_one();
+            all = all && v.as_one();
         });
         some && all
     }

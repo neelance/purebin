@@ -27,8 +27,8 @@
 //! tree's identities are known before its contents are here (a store
 //! path's tree, before it's fetched), and an empty named tree can stand
 //! for a value (the world, what a server serves). Read tracking records
-//! named trees' identities ([`Reads`](super::Reads)). Several identities
-//! for the same contents only cost a cache miss.
+//! a named tree by its identity alone ([`Reads`](super::Reads)). Several
+//! identities for the same contents only cost a cache miss.
 //!
 //! A directory may be here only by its hash, its entries listed on the
 //! first look inside ([`Listing`], [`Tree::listed`]). A host directory's
@@ -173,145 +173,6 @@ struct Overlay {
     /// Bottom first; none is an overlay itself.
     layers: Rc<[Tree]>,
     id: OnceCell<String>,
-    /// Of many layers, once none is still to come: the directories looked
-    /// up so far, each with its layers' entries ([`Index`]).
-    index: RefCell<Index>,
-}
-
-/// An overlay's directories, by path, as lookups need them: each one's
-/// entries in every layer that has a directory there, by name, the
-/// layers in order. Finding which layers supply a path ([`supplying`])
-/// then looks at the layers that have something on the way to it, not at
-/// every layer: an overlay of a map's outputs has thousands, and read
-/// tracking asks at every lookup (`Tree::named_at`).
-#[derive(Default)]
-struct Index {
-    /// The layers whose root is a file or a link.
-    root_hiders: Vec<usize>,
-    dirs: BTreeMap<Vec<u8>, Rc<Names>>,
-}
-
-/// A directory of an overlay: each name there, with the layers that have
-/// it (in order) and what each has.
-type Names = BTreeMap<Rc<[u8]>, Vec<(usize, Entry)>>;
-
-/// Most layers an overlay looks through one by one: more get an
-/// [`Index`].
-const INDEXED_FROM: usize = 16;
-
-impl Overlay {
-    /// [`pick`] of `path` in it, which the caller knows has no layer still
-    /// to come.
-    fn pick_settled(&self, path: &[u8]) -> Option<Pick> {
-        if self.layers.len() < INDEXED_FROM {
-            return pick(&self.layers, path);
-        }
-        let supply = self.supplying_indexed(&components(path));
-        debug_assert!(
-            supplying(&self.layers, path).is_some_and(|s| s.shape() == supply.shape()),
-            "an overlay's index disagrees with its layers at {:?}",
-            String::from_utf8_lossy(path)
-        );
-        Some(pick_from(&self.layers, supply))
-    }
-
-    /// [`supplying`], through the index: the same choice, from the layers
-    /// that hold a file or a link on the way to the path, or anything at
-    /// it.
-    fn supplying_indexed(&self, names: &[Rc<[u8]>]) -> Supply {
-        enum Seen {
-            Above,
-            At(Entry),
-        }
-        let mut seen: Vec<(usize, Seen)> = Vec::new();
-        let mut node = self.names_at(b"", None);
-        if !names.is_empty() {
-            let hiders = &self.index.borrow().root_hiders;
-            seen.extend(hiders.iter().map(|&i| (i, Seen::Above)));
-        }
-        let mut prefix = Vec::new();
-        for (k, name) in names.iter().enumerate() {
-            let Some(list) = node.get(name) else { break };
-            if k + 1 == names.len() {
-                seen.extend(list.iter().map(|(i, e)| (*i, Seen::At(e.clone()))));
-                break;
-            }
-            let dirs = list.iter().filter(|(_, e)| matches!(e, Entry::Dir(_))).count();
-            seen.extend(
-                list.iter()
-                    .filter(|(_, e)| !matches!(e, Entry::Dir(_)))
-                    .map(|(i, _)| (*i, Seen::Above)),
-            );
-            if dirs == 0 {
-                break;
-            }
-            prefix.extend_from_slice(b"/");
-            prefix.extend_from_slice(name);
-            node = self.names_at(&prefix, Some(list));
-        }
-        // From the top, as `supplying` goes.
-        seen.sort_by_key(|a| core::cmp::Reverse(a.0));
-        let mut found: Vec<(usize, Entry)> = Vec::new();
-        let mut hidden = false;
-        for (i, s) in seen {
-            match s {
-                Seen::Above => {
-                    hidden = true;
-                    break;
-                }
-                Seen::At(e @ Entry::Dir(_)) => found.push((i, e)),
-                Seen::At(e) => {
-                    if found.is_empty() {
-                        found.push((i, e));
-                    }
-                    break;
-                }
-            }
-        }
-        found.reverse();
-        Supply::of(found, hidden)
-    }
-
-    /// The directory of it at `prefix` (`b""`, or `/`-separated names
-    /// each after a `/`), made from `list` (what the layers have there,
-    /// from the directory above) if it isn't made yet.
-    fn names_at(&self, prefix: &[u8], list: Option<&[(usize, Entry)]>) -> Rc<Names> {
-        if let Some(n) = self.index.borrow().dirs.get(prefix) {
-            return n.clone();
-        }
-        let mut names = Names::new();
-        let mut add = |i: usize, d: &Dir| {
-            for (name, e) in d.entries() {
-                names.entry(name.clone()).or_default().push((i, e.clone()));
-            }
-        };
-        let mut hiders = Vec::new();
-        match list {
-            Some(list) => {
-                for (i, e) in list {
-                    if let Entry::Dir(d) = e {
-                        add(*i, d);
-                    }
-                }
-            }
-            None => {
-                for (i, t) in self.layers.iter().enumerate() {
-                    match t.root() {
-                        Some(Entry::Dir(d)) => add(i, &d),
-                        Some(_) => hiders.push(i),
-                        None => {}
-                    }
-                }
-            }
-        }
-        let names = Rc::new(names);
-        let mut index = self.index.borrow_mut();
-        if list.is_none() {
-            index.root_hiders = hiders;
-        }
-        index.dirs.insert(prefix.to_vec(), names.clone());
-        names
-    }
 }
 
 #[derive(Default)]
@@ -660,36 +521,17 @@ fn supplying(layers: &[Tree], path: &[u8]) -> Option<Supply> {
         }
     }
     found.reverse();
-    Some(Supply::of(found, hidden))
+    Some(if !found.is_empty() {
+        Supply::Layers(found)
+    } else if hidden {
+        Supply::Hidden
+    } else {
+        Supply::Nothing
+    })
 }
 
-impl Supply {
-    /// Of the layers found (bottom first), and whether a file or a link
-    /// above the path was reached.
-    fn of(found: Vec<(usize, Entry)>, hidden: bool) -> Supply {
-        if !found.is_empty() {
-            Supply::Layers(found)
-        } else if hidden {
-            Supply::Hidden
-        } else {
-            Supply::Nothing
-        }
-    }
-
-    /// Which it is and which layers: to compare two.
-    fn shape(&self) -> (u8, Vec<usize>) {
-        match self {
-            Supply::Hidden => (0, Vec::new()),
-            Supply::Nothing => (1, Vec::new()),
-            Supply::Layers(found) => (2, found.iter().map(|(i, _)| *i).collect()),
-        }
-    }
-}
-
-/// What the tree at a path of an overlay is, by its layers: the one
-/// decision both that tree ([`Tree::at`]) and its identity
-/// ([`Tree::named_at`]) are made from, so they can't name different
-/// contents.
+/// What the tree at a path of an overlay is, by its layers
+/// ([`Tree::at`]).
 enum Pick {
     /// Nothing: a layer has a file or a link above the path.
     Hidden,
@@ -704,12 +546,7 @@ enum Pick {
 /// layer whose contents are still to come is reached first. Of the
 /// layers that [`supplying`] finds, those [`kept`] drops go.
 fn pick(layers: &[Tree], path: &[u8]) -> Option<Pick> {
-    Some(pick_from(layers, supplying(layers, path)?))
-}
-
-/// [`pick`], from what [`supplying`] found.
-fn pick_from(layers: &[Tree], supply: Supply) -> Pick {
-    match supply {
+    Some(match supplying(layers, path)? {
         Supply::Hidden => Pick::Hidden,
         Supply::Nothing => Pick::Layer(0),
         Supply::Layers(found) => {
@@ -726,7 +563,7 @@ fn pick_from(layers: &[Tree], supply: Supply) -> Pick {
                 _ => Pick::Layers(keep.iter().map(|&k| found[k].0).collect()),
             }
         }
-    }
+    })
 }
 
 /// Which of `layers` (bottom first) hold what the tree at `path` of their
@@ -1043,13 +880,6 @@ impl Tree {
         }
     }
 
-    /// True if its paths are told apart by what is there, because its
-    /// identity (its hash) says nothing of them without its contents.
-    /// False for a named tree or an overlay.
-    pub(super) fn by_contents(&self) -> bool {
-        matches!(self.id, Id::Merkle)
-    }
-
     /// Its name, if it's [`named`](Self::named).
     pub fn name(&self) -> Option<&Rc<str>> {
         match &self.id {
@@ -1123,7 +953,6 @@ impl Tree {
             id: Id::Overlay(Rc::new(Overlay {
                 layers,
                 id: OnceCell::new(),
-                index: RefCell::default(),
             })),
             later,
         }
@@ -1145,41 +974,6 @@ impl Tree {
         self.at_bytes(path.as_bytes())
     }
 
-    /// The identity of the tree at `path` (bytes) if that tree is named:
-    /// as `self.at_bytes(path)`'s, without making it (both from [`pick`]).
-    /// Through an overlay of thousands of layers (a map's outputs) it
-    /// makes no tree per layer, as read tracking asks at every lookup.
-    pub(super) fn named_at(&self, path: &[u8]) -> Option<String> {
-        let path = Path::parse(path).unwrap_or_else(|_| panic!("tree: path too long"));
-        let p = path.as_bytes();
-        match &self.id {
-            Id::Named(n) if p.is_empty() => Some(alloc::format!("name:{}", n.name)),
-            _ if p.is_empty() => None,
-            // What comes later is unnamed (as `at_bytes`).
-            Id::Overlay(o) => match self.pick_in(o, p)? {
-                Pick::Layer(i) => o.layers[i].named_at(p),
-                Pick::Hidden | Pick::Layers(_) => None,
-            },
-            _ if self.later.is_some() => None,
-            Id::Merkle => None,
-            Id::Named(n) => Some(alloc::format!(
-                "name:{}/{}",
-                n.name,
-                String::from_utf8_lossy(p)
-            )),
-        }
-    }
-
-    /// [`pick`] of `p` in `o`, its overlay: through `o`'s index once no
-    /// layer is still to come.
-    fn pick_in(&self, o: &Overlay, p: &[u8]) -> Option<Pick> {
-        if self.pending() {
-            pick(&o.layers, p)
-        } else {
-            o.pick_settled(p)
-        }
-    }
-
     /// [`at`](Self::at), for a path of bytes.
     pub(super) fn at_bytes(&self, path: &[u8]) -> Tree {
         let path = Path::parse(path).unwrap_or_else(|_| panic!("tree: path too long"));
@@ -1190,7 +984,7 @@ impl Tree {
         match &self.id {
             // An overlay goes by its layers from the top, as far as they're
             // here.
-            Id::Overlay(o) => match self.pick_in(o, p) {
+            Id::Overlay(o) => match pick(&o.layers, p) {
                 None => self.later_at(p),
                 Some(Pick::Hidden) => Tree::nothing(),
                 Some(Pick::Layer(i)) => o.layers[i].at_bytes(p),
