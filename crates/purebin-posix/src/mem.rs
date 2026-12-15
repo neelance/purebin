@@ -118,9 +118,9 @@ handler! {
         }
         if addr < current {
             // Shrinking: Linux unmaps the whole pages past the new break, so
-            // growing again gives zeroed pages. We keep the pages (the break
-            // range stays reserved) but zero the ones that were touched.
-            zero_pages(ctx, align_up(addr, PAGE_SIZE), align_up(current, PAGE_SIZE))?;
+            // growing again gives zeroed pages. Their RAM goes back; the
+            // range stays reserved, so they read as zero again.
+            mmu::unmap_range(align_up(addr, PAGE_SIZE), align_up(current, PAGE_SIZE));
         }
         ctx.process().brk = addr;
         Ok(addr as u64)
@@ -165,22 +165,11 @@ pub fn map_anonymous(
         return Err(Errno::ENOMEM);
     }
     // The range may have held data before; a new mapping starts zeroed.
-    zero_pages(ctx, addr, end)?;
+    // Its pages' RAM goes back (the range is reserved, so they read as
+    // zero), as on Linux: V8 gives its heap's memory back this way
+    // (`mmap(MAP_FIXED, PROT_NONE)` over it).
+    mmu::unmap_range(addr, end);
     Ok(addr)
-}
-
-/// Zeroes the touched pages in `start..end` (page-aligned). Pages not
-/// touched yet are zero anyway. A shared page is replaced by a zeroed
-/// one, as zeroing it in place would copy it first.
-fn zero_pages(ctx: &mut Ctx<'_>, start: usize, end: usize) -> Result<(), Errno> {
-    for page in (start..end).step_by(PAGE_SIZE) {
-        if mmu::is_shared(page) {
-            mmu::replace_with_zero_page(page);
-        } else if mmu::is_user_mapped(page) {
-            ctx.fill_user(page as u64, PAGE_SIZE, 0)?;
-        }
-    }
-    Ok(())
 }
 
 handler! {

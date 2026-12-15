@@ -1262,11 +1262,6 @@ fn pte(va: usize) -> Option<u64> {
     desc::is_table(entry).then_some(entry)
 }
 
-/// True if the page holding `va` is a shared (copy-on-write) page.
-pub fn is_shared(va: usize) -> bool {
-    pte(va).is_some_and(|e| e & SHARED != 0)
-}
-
 /// If `va`'s page is shared, makes it private and returns true: a
 /// faulting write can be retried. Also true if it's private and writable
 /// already: another thread of the space made it so since the write
@@ -1311,13 +1306,6 @@ pub fn copy_on_write(va: usize) -> bool {
     set_pte(page, frame as u64 | USER_PAGE);
     COPIED_PAGES.fetch_add(1, Ordering::Relaxed);
     true
-}
-
-/// Replaces `va`'s page with a fresh zeroed one, for a new anonymous
-/// mapping over a shared page: zeroing it in place would copy it first.
-pub fn replace_with_zero_page(va: usize) {
-    let page = align_down(va, PAGE_SIZE);
-    set_pte(page, alloc_frame() as u64 | USER_PAGE);
 }
 
 /// Demand-zero regions: user address ranges that are reserved but get their

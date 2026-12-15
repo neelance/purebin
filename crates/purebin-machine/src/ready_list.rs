@@ -51,7 +51,7 @@
     b!(nr::FACCESSAT2, files.faccessat(), purebin_posix::fs::Files, FILES, "existing files readable and writable; every file executable (no x bits)"),
     r!(nr::GETCWD, purebin_posix::fs::getcwd, "always / (files.getcwd() follows chdir)"),
     // Memory (demand-zero; addresses never reused).
-    r!(nr::BRK, purebin_posix::mem::brk, "grows up to 64 MiB past the image; shrinking zeroes the released pages"),
+    r!(nr::BRK, purebin_posix::mem::brk, "grows up to 64 MiB past the image; shrinking gives the released pages back (zero again)"),
     r!(nr::MMAP, purebin_posix::mem::mmap, "anonymous only (files: fds.register_mmap(p)); address hints ignored; MAP_FIXED_NOREPLACE → EEXIST if in use"),
     b!(nr::MMAP, fds.mmap(), purebin_posix::fd::Fds, FDS, "anonymous memory and files (private: page-aligned embedded contents mapped in place, copy-on-write, else copied in; shared writable: a copy written back by fds.munmap()/msync(), UNSUPPORTED unless registered with them by fds.register_mmap(p)); address hints ignored"),
     r!(nr::MREMAP, purebin_posix::mem::mremap_copy, "grow = new region + copy (the old pages freed); shrink = same address"),
