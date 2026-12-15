@@ -1287,30 +1287,97 @@ fn pte(va: usize) -> Option<u64> {
 /// snapshot was freed) is taken as it is; any other is copied. Only its
 /// holder can give a page another holder (sharing its space, under its
 /// domain lock, which the caller holds), so a count of one stays one.
+///
+/// A page taken keeps its frame and only becomes writable: a core holding
+/// its read-only translation faults on a write and drops it there (the
+/// first case), so no other core is interrupted for it. A copy changes
+/// the frame, so every core running the space must drop the old
+/// translation first, which on x86 interrupts them and waits for them (a
+/// shootdown). Then the space's other shared pages of the same
+/// [`COW_GROUP`] pages go along, taken or copied, for one shootdown: they
+/// are mostly a cloned heap's, written soon after.
 pub fn copy_on_write(va: usize) -> bool {
     let page = align_down(va, PAGE_SIZE);
     let Some(entry) = pte(page) else {
         return false;
     };
     if entry & SHARED == 0 {
-        // Another thread of the space copied it meanwhile, if it's
-        // writable now.
-        return desc::is_valid(entry) && desc::is_user(entry) && desc::is_writable(entry);
+        // Another thread of the space copied or took it meanwhile, if
+        // it's writable now. This core may still hold the read-only
+        // translation, which a fault drops on x86 but not on AArch64.
+        let writable = desc::is_valid(entry) && desc::is_user(entry) && desc::is_writable(entry);
+        if writable {
+            invalidate_page(page, 0);
+        }
+        return writable;
     }
     // Its own table first: taking a shared one holds every page again.
     let l3 = l3_table_made(page);
-    let entry = table(l3)[index(page, 3)];
-    let old = (entry & ADDR_MASK) as usize;
+    let i = index(page, 3);
+    let old = (table(l3)[i] & ADDR_MASK) as usize;
     if holders(old) == 1 {
-        unhold_frame(old); // private now: no count
-        // Break before make: a core running the space may hold the
-        // read-only translation.
-        table(l3)[index(page, 3)] = 0;
-        invalidate_page(page, loaded_elsewhere_now());
-        table(l3)[index(page, 3)] = old as u64 | USER_PAGE;
-        TAKEN_PAGES.fetch_add(1, Ordering::Relaxed);
+        take_page(l3, i);
+        invalidate_page(page, 0);
         return true;
     }
+    let others = loaded_elsewhere_now();
+    if others == 0 {
+        // No other core to reach: just this page.
+        let new = copied_frame(old);
+        table(l3)[i] = 0;
+        invalidate_page(page, 0);
+        table(l3)[i] = new as u64 | USER_PAGE;
+        drop_page(old as u64 | SHARED);
+        return true;
+    }
+    // Break before make, for the group: the entries cleared, their
+    // translations dropped everywhere at once, then the copies written.
+    let first = i & !(COW_GROUP - 1);
+    let base = page - (i - first) * PAGE_SIZE;
+    let mut group = [0u64; COW_GROUP];
+    for (k, kept) in group.iter_mut().enumerate() {
+        let e = table(l3)[first + k];
+        if desc::is_valid(e) && desc::is_user(e) && e & SHARED != 0 {
+            *kept = e;
+            table(l3)[first + k] = 0;
+        }
+    }
+    let vas = (0..COW_GROUP)
+        .filter(|&k| group[k] != 0)
+        .map(|k| base + k * PAGE_SIZE);
+    crate::arch::invalidate_pages(vas, others);
+    for (k, &e) in group.iter().enumerate() {
+        if e == 0 {
+            continue;
+        }
+        let frame = (e & ADDR_MASK) as usize;
+        if holders(frame) == 1 {
+            table(l3)[first + k] = e;
+            take_page(l3, first + k);
+        } else {
+            table(l3)[first + k] = copied_frame(frame) as u64 | USER_PAGE;
+            drop_page(e);
+        }
+    }
+    true
+}
+
+/// Shared pages made private together, when other cores must drop the
+/// old translations ([`copy_on_write`]): 64 KiB.
+const COW_GROUP: usize = 16;
+
+/// Entry `i` of L3 table `l3` maps a page no one else holds: it becomes
+/// the space's own, writable, with no count. The caller drops this core's
+/// translation.
+fn take_page(l3: usize, i: usize) {
+    let frame = (table(l3)[i] & ADDR_MASK) as usize;
+    unhold_frame(frame); // private now: no count
+    table(l3)[i] = frame as u64 | USER_PAGE;
+    TAKEN_PAGES.fetch_add(1, Ordering::Relaxed);
+}
+
+/// A fresh frame holding a copy of frame `old`.
+fn copied_frame(old: usize) -> usize {
     // The copy writes all of it: zeroing first would double the writes.
     let frame = alloc_frame_unzeroed();
     // SAFETY: both are whole frames of RAM, identity-mapped; `frame` is
@@ -1319,9 +1386,8 @@ pub fn copy_on_write(va: usize) -> bool {
     // The page may hold code (a JIT's), and the frame other code before,
     // so instruction fetch must see the copy.
     sync_icache(frame, frame + PAGE_SIZE);
-    set_pte(page, frame as u64 | USER_PAGE);
     COPIED_PAGES.fetch_add(1, Ordering::Relaxed);
-    true
+    frame
 }
 
 /// Demand-zero regions: user address ranges that are reserved but get their
