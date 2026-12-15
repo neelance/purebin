@@ -216,10 +216,11 @@ pub(crate) fn wake(core: usize) {
     send_ipi(id, WAKE as u32);
 }
 
-/// Sends every other core the shootdown interrupt.
-pub(crate) fn shootdown_others() {
-    const ALL_BUT_SELF: u32 = 0b11 << 18;
-    send_ipi(0, ALL_BUT_SELF | SHOOTDOWN as u32);
+/// Sends core `core` the shootdown interrupt.
+pub(crate) fn shootdown(core: usize) {
+    let id = APIC_IDS[core].load(Relaxed) as u32;
+    // The table changes it flushes for come first, as for `wake`.
+    send_ipi(id, SHOOTDOWN as u32);
 }
 
 /// Starts the other cores at `vector * 4 KiB` (real mode): INIT, then the

@@ -670,12 +670,24 @@ fn current_space() -> usize {
     space
 }
 
+/// The cores that have address space `idx` loaded, a bit each, maybe the
+/// caller: threads of it run there.
+fn cores_with(idx: usize) -> u64 {
+    let root = root_of(idx);
+    (0..cores::count())
+        .filter(|&c| cores::of(c).root.load(Ordering::Relaxed) == root)
+        .fold(0, |set, c| set | 1 << c)
+}
+
+/// [`cores_with`] but the caller.
+fn others_with(idx: usize) -> u64 {
+    cores_with(idx) & !(1 << cores::index())
+}
+
 /// True if another core has address space `idx` loaded: a thread of it
 /// runs there.
 pub fn loaded_elsewhere(idx: usize) -> bool {
-    let root = root_of(idx);
-    let me = cores::index();
-    (0..cores::count()).any(|c| c != me && cores::of(c).root.load(Ordering::Relaxed) == root)
+    others_with(idx) != 0
 }
 
 /// True if the calling core has address space `idx` loaded.
@@ -685,32 +697,36 @@ pub fn loaded_here(idx: usize) -> bool {
 
 /// True if a core, maybe the caller, has address space `idx` loaded.
 pub fn loaded_anywhere(idx: usize) -> bool {
-    let root = root_of(idx);
-    (0..cores::count()).any(|c| cores::of(c).root.load(Ordering::Relaxed) == root)
+    cores_with(idx) != 0
 }
 
-/// After a change to the current space's tables (written, not yet
-/// invalidated): true if another core has the space loaded, a thread of
-/// its process running there, so the invalidation must reach that core's
-/// TLB too. A core that loads the space later sees the change: it
-/// publishes its root before it flushes its TLB and walks the tables
-/// (`switch_to_table`), and the barrier here orders the change before
-/// the look at the roots.
-fn loaded_elsewhere_now() -> bool {
+/// After a change to the tables of space `idx` (written, not yet
+/// invalidated): the other cores that have it loaded, a thread of its
+/// process running there, whose TLBs the invalidation must reach too. No
+/// other core needs it: a core that loads the space later sees the
+/// change, as it publishes its root before it flushes its TLB and walks
+/// the tables (`switch_to_table`), and the barrier here orders the change
+/// before the look at the roots; an idle core has none loaded
+/// (`park`).
+fn others_with_now(idx: usize) -> u64 {
     crate::arch::barrier();
-    loaded_elsewhere(current_space())
+    others_with(idx)
 }
 
-/// Drops the TLB entries for page `va` of the current space: on every
-/// core if `everywhere`, else on this one.
-fn invalidate_page(va: usize, everywhere: bool) {
-    crate::arch::invalidate_pages(core::iter::once(va), everywhere);
+/// [`others_with_now`] for the current space.
+fn loaded_elsewhere_now() -> u64 {
+    others_with_now(current_space())
 }
 
-/// Drops every TLB entry: on every core if `everywhere`, else on this
-/// one.
-fn invalidate_all(everywhere: bool) {
-    crate::arch::invalidate_all(everywhere);
+/// Drops the TLB entries for page `va` of the current space: here, and on
+/// the cores `others` (a bit each).
+fn invalidate_page(va: usize, others: u64) {
+    crate::arch::invalidate_pages(core::iter::once(va), others);
+}
+
+/// Drops every TLB entry: here, and on the cores `others` (a bit each).
+fn invalidate_all(others: u64) {
+    crate::arch::invalidate_all(others);
 }
 
 /// The calling core loads the kernel's table alone, while it has nothing
@@ -935,8 +951,8 @@ pub fn share_space(src: usize) -> usize {
         table(to_l2)[index(base, 2)] = table(l2)[i2];
     });
     if loaded_anywhere(src) {
-        // On every core: `src`'s pages are read-only now.
-        invalidate_all(true);
+        // On every core running `src`: its pages are read-only now.
+        invalidate_all(others_with_now(src));
     }
     let lazy = with_lazy(src, |l| *l);
     with_lazy(idx, |l| *l = lazy);
@@ -1233,11 +1249,11 @@ pub fn unmap_range(start: usize, end: usize) -> usize {
     if freed == 0 {
         return 0;
     }
-    let everywhere = loaded_elsewhere_now();
+    let others = loaded_elsewhere_now();
     if freed <= FLUSH_PAGES {
-        crate::arch::invalidate_pages(dropped[..freed].iter().map(|&(va, _)| va), everywhere);
+        crate::arch::invalidate_pages(dropped[..freed].iter().map(|&(va, _)| va), others);
     } else {
-        invalidate_all(everywhere);
+        invalidate_all(others);
     }
     // Freed once no core can reach them through a stale translation (the
     // kernel reaches frames through its own mapping).

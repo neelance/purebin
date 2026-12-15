@@ -247,24 +247,20 @@ pub fn sync_tables() {
     core::sync::atomic::compiler_fence(SeqCst);
 }
 
-/// Drops the TLB entries for the pages at `vas` of the current space: on
-/// every core if `everywhere`, else on this one.
-pub fn invalidate_pages(vas: impl Iterator<Item = usize>, everywhere: bool) {
+/// Drops the TLB entries for the pages at `vas` of the current space: here,
+/// and on the cores `others` (a bit each).
+pub fn invalidate_pages(vas: impl Iterator<Item = usize>, others: u64) {
     for va in vas {
         // SAFETY: TLB maintenance only.
         unsafe { asm!("invlpg [{}]", in(reg) va, options(nostack)) };
     }
-    if everywhere {
-        shootdown();
-    }
+    shootdown(others);
 }
 
-/// Drops every TLB entry: on every core if `everywhere`, else on this one.
-pub fn invalidate_all(everywhere: bool) {
+/// Drops every TLB entry: here, and on the cores `others` (a bit each).
+pub fn invalidate_all(others: u64) {
     flush_tlb();
-    if everywhere {
-        shootdown();
-    }
+    shootdown(others);
 }
 
 fn flush_tlb() {
@@ -281,22 +277,27 @@ static SHOT: [AtomicU64; MAX_CORES] = [const { AtomicU64::new(0) }; MAX_CORES];
 /// The cores that take shootdowns (bit `i`: core `i`'s local APIC is on).
 static ONLINE: AtomicU64 = AtomicU64::new(0);
 
-/// x86 has no broadcast invalidation: the other cores' TLBs are reached
-/// by an interrupt ([`irq::SHOOTDOWN`]), and the page tables' changes may
-/// only be relied on once each core has flushed. So this waits for every
-/// other core's answer ([`answer_shootdown`]). A core answers when it
-/// takes the interrupt (in a program, or asleep in the kernel) and in
-/// every wait in the kernel ([`spin`]): one waiting for a lock this core
-/// holds answers there, so two cores waiting on each other can't hang.
-/// Every other core flushes its whole TLB, whichever space it runs.
-fn shootdown() {
-    let me = crate::cores::index();
-    let n = SHOOTDOWNS.fetch_add(1, SeqCst) + 1;
-    let others = ONLINE.load(SeqCst) & !(1 << me);
+/// x86 has no broadcast invalidation: the TLBs of the cores `others` are
+/// reached by an interrupt ([`irq::SHOOTDOWN`]), and the page tables'
+/// changes may only be relied on once each of them has flushed. So this
+/// waits for their answers ([`answer_shootdown`]). A core answers when it
+/// takes the interrupt (in a program, or in the kernel) and in every wait
+/// in the kernel ([`spin`]): one waiting for a lock this core holds
+/// answers there, so two cores waiting on each other can't hang. Only the
+/// cores that need it are asked: in a nested guest, waking a halted core
+/// to answer takes 100-200 µs. Another core may flush too, at its next
+/// wait, having seen the count move.
+fn shootdown(others: u64) {
+    let others = others & ONLINE.load(SeqCst);
     if others == 0 {
         return;
     }
-    irq::shootdown_others();
+    let n = SHOOTDOWNS.fetch_add(1, SeqCst) + 1;
+    let mut ask = others;
+    while ask != 0 {
+        irq::shootdown(ask.trailing_zeros() as usize);
+        ask &= ask - 1;
+    }
     for (c, shot) in SHOT.iter().enumerate() {
         if others & 1 << c != 0 {
             while shot.load(Acquire) < n {

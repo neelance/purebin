@@ -202,9 +202,12 @@ pub fn sync_tables() {
     unsafe { asm!("dsb ishst", "isb", options(nostack)) };
 }
 
-/// Drops the TLB entries for the pages at `vas` of the current space: on
-/// every core if `everywhere`, else on this one.
-pub fn invalidate_pages(vas: impl Iterator<Item = usize>, everywhere: bool) {
+/// Drops the TLB entries for the pages at `vas` of the current space: here,
+/// and on the cores `others` (a bit each). Reaching any other core is a
+/// broadcast to all: the inner-shareable invalidation, done by the
+/// hardware.
+pub fn invalidate_pages(vas: impl Iterator<Item = usize>, others: u64) {
+    let everywhere = others != 0;
     // SAFETY: TLB maintenance only.
     unsafe {
         asm!("dsb ishst", options(nostack));
@@ -220,11 +223,12 @@ pub fn invalidate_pages(vas: impl Iterator<Item = usize>, everywhere: bool) {
     }
 }
 
-/// Drops every TLB entry: on every core if `everywhere`, else on this one.
-pub fn invalidate_all(everywhere: bool) {
+/// Drops every TLB entry: here, and on the cores `others` (a bit each), as
+/// [`invalidate_pages`] does.
+pub fn invalidate_all(others: u64) {
     // SAFETY: TLB maintenance only.
     unsafe {
-        if everywhere {
+        if others != 0 {
             asm!("dsb ishst", "tlbi vmalle1is", "dsb ish", "isb", options(nostack));
         } else {
             asm!("dsb ishst", "tlbi vmalle1", "dsb ish", "isb", options(nostack));
