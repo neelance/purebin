@@ -10,8 +10,8 @@
 //! `u32` count, then per call `u16` path length and path, `u64` the size
 //! of the blob if it's a zstd-compressed ByteStream read (else 0: its
 //! answer is decompressed here, to one `ReadResponse`), `u64` body
-//! length and body (gRPC-framed request messages). Every call of a batch
-//! is made at once; each answer, as it comes, is written to the file open
+//! length and body (gRPC-framed request messages). The calls of a batch
+//! are made in order, up to [`AT_ONCE`] at once; each answer, as it comes, is written to the file open
 //! at the answer descriptor, with one `write`: `u32` the call's index,
 //! `u32` gRPC status (14 if the remote cache couldn't be reached in a few
 //! tries, `RETRY_MS`; its connection is made again when it breaks), `u32`
@@ -31,6 +31,12 @@ use tokio::net::TcpStream;
 
 /// A line per batch on stderr, with times (the kernel's clock).
 const TIMELINE: bool = false;
+
+/// How many calls are made at once. bazel-remote takes memory for each it
+/// answers (a record written: about 0.8 MB) and keeps it for minutes: the
+/// 3,289 records of a map's runs, written in one batch, took 2.5 GB of the
+/// host's.
+const AT_ONCE: usize = 128;
 
 /// Milliseconds on the monotonic clock (the kernel's uptime).
 fn now_ms() -> f64 {
@@ -72,10 +78,9 @@ async fn run(kernel: SocketAddr, remote: SocketAddr, fd: i32, mut answers: std::
         let t0 = now_ms();
         let calls = parse(map(fd, len)?).ok_or("a malformed batch from the kernel")?;
         let n = calls.len();
-        let mut tasks = tokio::task::JoinSet::new();
-        for (i, (path, size, body)) in calls.into_iter().enumerate() {
+        let call = |(i, (path, size, body)): (usize, (String, u64, Bytes))| {
             let g = grpc.clone();
-            tasks.spawn(async move {
+            async move {
                 let t = now_ms();
                 let mut reply = g.call(&path, body).await;
                 let received = now_ms() - t;
@@ -91,12 +96,17 @@ async fn run(kernel: SocketAddr, remote: SocketAddr, fd: i32, mut answers: std::
                     };
                 }
                 (i, reply, path, received, compressed, now_ms() - u)
-            });
-        }
+            }
+        };
+        let mut waiting = calls.into_iter().enumerate().map(call);
+        let mut tasks: tokio::task::JoinSet<_> = waiting.by_ref().take(AT_ONCE).collect();
         let (mut answered, mut first, mut slowest) = (0, None, (String::new(), 0.0));
         let (mut compressed, mut unzstd_ms, mut write_ms) = (0, 0.0, 0.0);
         while let Some(done) = tasks.join_next().await {
             let (i, (status, messages), path, took, c, u) = done.map_err(|e| format!("a call: {e}"))?;
+            if let Some(next) = waiting.next() {
+                tasks.spawn(next);
+            }
             compressed += c;
             unzstd_ms += u;
             let w = now_ms();

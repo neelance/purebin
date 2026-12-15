@@ -16,10 +16,10 @@
 //!   0, `u32` length, message).
 //!
 //! The kernel says a batch is there over a connection the proxy made to
-//! it (`u64` the batch's length). The proxy makes every call at once and
-//! writes each answer as it comes to another file the kernel made
-//! (`AnswerFile`, its descriptor the next argument), in as many `write`s
-//! as it takes:
+//! it (`u64` the batch's length). The proxy makes the calls in order, up
+//! to its `AT_ONCE` at once, and writes each answer as it comes to another
+//! file the kernel made (`AnswerFile`, its descriptor the next argument),
+//! in as many `write`s as it takes:
 //! - `u32` the call's index;
 //! - `u32` gRPC status (0 OK; 14 the remote cache wasn't reached in the
 //!   proxy's few tries, its connection made again if it broke);

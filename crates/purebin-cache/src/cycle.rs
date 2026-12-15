@@ -1,6 +1,6 @@
 //! The cache's reads and writes on a remote cache, as gRPC calls
 //! (`crate::remote`). A cycle does the writes queued, then reads what
-//! lookups asked for, in rounds of calls the proxy makes at once:
+//! lookups asked for, in rounds of calls the proxy makes side by side:
 //! 1. which blobs to write the server lacks (`FindMissingBlobs`), and the
 //!    lists lines are added to (`GetActionResult`);
 //! 2. the writes: blobs it lacks (`BatchUpdateBlobs`, a large one with
@@ -37,7 +37,7 @@ const BATCH: usize = 3 << 20;
 /// Blobs per `BatchReadBlobs` call. bazel-remote gets a batch's blobs one
 /// after another, and with a bucket behind it each it lacks is a request
 /// to the bucket (some 80 ms): a round's reads go in many small calls,
-/// which it serves at once.
+/// which it serves side by side.
 const BATCH_READS: usize = 8;
 /// Bytes of blobs per write round.
 const ROUND: usize = 64 << 20;
