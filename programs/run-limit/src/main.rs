@@ -12,7 +12,9 @@
 extern crate alloc;
 
 use alloc::format;
+use core::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
+use purebin_machine::thread::OnWake;
 use purebin_machine::{Failure, Kernel, Process, println};
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{Files, Tree, Var};
@@ -23,15 +25,18 @@ purebin_machine::entry!(setup);
 
 const NAP: &[u8] = purebin_machine::include_aligned!("../bin/nap");
 
+/// The runs of each tool: the second one's limit.
+const ALL: usize = 4;
+
 fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
-    let limited = Tool::new(k, "/bin/nap", c_syscalls)
+    let limited = Tool::new(k, "/bin/nap", sleeping)
         .mount("/", Tree::empty().dir("/work"))
         .mount_read_only("/bin", Tree::empty().file("/nap", NAP))
         .max_executions(2);
-    let free = Tool::new(k, "/bin/nap", c_syscalls)
+    let free = Tool::new(k, "/bin/nap", meeting)
         .mount("/", Tree::empty().dir("/work"))
         .mount_read_only("/bin", Tree::empty().file("/nap", NAP))
-        .max_executions(4);
+        .max_executions(ALL);
     let mut codes = [limited.run(&["a"]); 8];
     for (i, name) in ["a", "b", "c", "d"].into_iter().enumerate() {
         codes[i] = limited.run(&[name]);
@@ -68,15 +73,42 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
     }
 }
 
-/// What `nap` (musl, stdio) calls.
+/// The limited tool's `nap` sleeps for real, so a run started over the
+/// limit meanwhile would count.
+fn sleeping(p: &'static Process, fds: &'static Fds, files: &'static Files) {
+    c_syscalls(p, fds, files);
+    purebin_machine::syscalls!(p, { NANOSLEEP => thread::nanosleep });
+}
+
+/// The other's sleeps until every run of it does.
+fn meeting(p: &'static Process, fds: &'static Fds, files: &'static Files) {
+    c_syscalls(p, fds, files);
+    purebin_machine::syscalls!(p, { NANOSLEEP => until_all_sleep });
+}
+
+purebin_machine::handler! {
+    /// `nanosleep`, until all [`ALL`] runs called it, however long
+    /// starting them takes. Started fewer at once, they deadlock.
+    fn until_all_sleep(ctx) -> SysResult {
+        static ASLEEP: AtomicUsize = AtomicUsize::new(0);
+        let key = ASLEEP.as_ptr() as u64;
+        if ASLEEP.fetch_add(1, Relaxed) + 1 == ALL {
+            purebin_machine::thread::wake(key, usize::MAX);
+        } else {
+            ctx.block(key, None, OnWake::Return(0));
+        }
+        Ok(0)
+    }
+}
+
+/// What `nap` (musl, stdio) calls, but for its sleep.
 fn c_syscalls(p: &'static Process, fds: &'static Fds, files: &'static Files) {
     p.set_cwd(b"work");
     process::startup(p);
     mem::heap(p);
     fd::io(p, fds);
     purebin_machine::syscalls!(p, {
-        NANOSLEEP => thread::nanosleep,
-        OPENAT    => files.openat(),
-        MKDIRAT   => files.mkdirat(),
+        OPENAT  => files.openat(),
+        MKDIRAT => files.mkdirat(),
     });
 }
