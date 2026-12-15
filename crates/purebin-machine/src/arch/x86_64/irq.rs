@@ -54,7 +54,6 @@ const DEVICES: u64 = 0x40;
 /// Bits of [`PerCore::pending`](super::PerCore): what came while the
 /// core waited.
 const PENDING_TIMER: u64 = 1;
-const PENDING_DEVICE: u64 = 2;
 
 /// The local APIC timer's rate (Hz), measured at boot.
 static TIMER_HZ: AtomicU64 = AtomicU64::new(0);
@@ -242,7 +241,10 @@ pub(crate) fn note(v: u64) {
             super::answer_shootdown();
             0
         }
-        DEVICES.. => PENDING_DEVICE,
+        DEVICES.. => {
+            subsystem::device_interrupted(super::virtio_slot((v - DEVICES) as u32));
+            0
+        }
         _ => 0, // a wake-up: the wait is over, nothing more
     };
     per_core().pending.fetch_or(bit, Relaxed);
@@ -250,14 +252,12 @@ pub(crate) fn note(v: u64) {
 
 /// After a sleeping core woke: what came meanwhile. The timer is spent
 /// (the kernel arms it again before returning to a program); a device's
-/// makes the devices due (the core polls them when it can).
+/// made the devices due when it was noted (the core polls them when it
+/// can).
 pub(crate) fn drain() {
     let pending = per_core().pending.swap(0, Relaxed);
     if pending & PENDING_TIMER != 0 {
         cores::mine().timer_kept.store(false, Relaxed);
-    }
-    if pending & PENDING_DEVICE != 0 {
-        subsystem::devices_interrupted();
     }
 }
 
@@ -274,7 +274,7 @@ pub(crate) fn handle(frame: &mut TrapFrame) {
         WAKE => thread::preempt(frame),
         SHOOTDOWN => super::answer_shootdown(),
         DEVICES.. => {
-            subsystem::devices_interrupted();
+            subsystem::device_interrupted(super::virtio_slot((frame.vector - DEVICES) as u32));
             subsystem::poll_if_due();
         }
         _ => {}

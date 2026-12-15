@@ -54,6 +54,11 @@ pub fn virtio_interrupt(slot: usize) -> u32 {
     5 + slot as u32
 }
 
+/// The slot whose interrupt is I/O APIC input `n` ([`virtio_interrupt`]).
+pub(crate) fn virtio_slot(n: u32) -> usize {
+    n as usize - 5
+}
+
 /// Each core's own data, its GS base in the kernel (`swapgs` on every
 /// entry from a program). The assembly uses the offsets: the core's index
 /// at 0, the top of its kernel stack at 8, the program's stack pointer

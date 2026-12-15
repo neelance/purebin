@@ -6,8 +6,8 @@
 //!
 //! A device's interrupt only makes the devices due a poll: what it returns
 //! (packets, the host's answers) is picked up when the kernel polls them
-//! ([`Subsystem::poll`](crate::Subsystem::poll)), after acknowledging every
-//! device's interrupt ([`ack_interrupts`]). Slot `i`'s interrupt is
+//! ([`Subsystem::poll`](crate::Subsystem::poll)), after acknowledging the
+//! interrupts that came ([`ack_interrupts`]). Slot `i`'s interrupt is
 //! `arch::virtio_interrupt(i)`.
 
 use core::ptr;
@@ -32,15 +32,29 @@ const INTERRUPT_ACK: usize = 0x64;
 /// The slots a driver took, a bit each: their interrupts are enabled.
 static TAKEN: AtomicU32 = AtomicU32::new(0);
 
-/// Acknowledges the taken devices' interrupts: each lowers its line, and
-/// raises it again (a new edge, `irq::enable_device`) for what it returns
-/// after this. Before the drivers look at their queues, so nothing they
-/// return goes unannounced. Under the kernel lock.
+/// The slots whose interrupt came since [`ack_interrupts`] last looked, a
+/// bit each. A slot counts as interrupted when it's taken, in case its
+/// line was raised before its interrupt was enabled.
+static INTERRUPTED: AtomicU32 = AtomicU32::new(0);
+
+/// Slot `slot`'s interrupt came (`irq`).
+pub(crate) fn interrupted(slot: usize) {
+    INTERRUPTED.fetch_or(1 << slot, Relaxed);
+}
+
+/// Acknowledges the interrupts that came: each device lowers its line,
+/// and raises it again (a new edge, `irq::enable_device`) for what it
+/// returns after this. Before the drivers look at their queues, so nothing
+/// they return goes unannounced. A device whose interrupt didn't come
+/// isn't touched: its registers are emulated by the hypervisor's process,
+/// and an access costs microseconds (a poll with no interrupt, a program's
+/// change to a connection the kernel serves, reaches none). Under the
+/// kernel lock.
 pub(crate) fn ack_interrupts() {
-    let mut taken = TAKEN.load(Relaxed);
-    while taken != 0 {
-        let base = MMIO_BASE + taken.trailing_zeros() as usize * SLOT_SIZE;
-        taken &= taken - 1;
+    let mut came = INTERRUPTED.swap(0, Relaxed) & TAKEN.load(Relaxed);
+    while came != 0 {
+        let base = MMIO_BASE + came.trailing_zeros() as usize * SLOT_SIZE;
+        came &= came - 1;
         // SAFETY: a taken slot's registers, device memory mapped by
         // `mmu::init`; acknowledging changes only its interrupt status.
         unsafe {
@@ -101,6 +115,7 @@ impl Slot {
     pub fn transport(self) -> MmioTransport<'static> {
         let i = (self.base - MMIO_BASE) / SLOT_SIZE;
         if TAKEN.fetch_or(1 << i, Relaxed) & 1 << i == 0 {
+            interrupted(i);
             irq::enable_device(crate::arch::virtio_interrupt(i));
         }
         let header = NonNull::new(self.base as *mut VirtIOHeader).unwrap();

@@ -39,6 +39,11 @@ pub fn virtio_interrupt(slot: usize) -> u32 {
     48 + slot as u32
 }
 
+/// The slot whose interrupt is SPI `intid` ([`virtio_interrupt`]).
+pub(crate) fn virtio_slot(intid: u32) -> usize {
+    intid as usize - 48
+}
+
 /// The host's real time from QEMU's PL031 real-time clock (`virt`'s at
 /// 0x0901_0000), in seconds since 1970.
 pub fn rtc_unix_secs() -> u64 {

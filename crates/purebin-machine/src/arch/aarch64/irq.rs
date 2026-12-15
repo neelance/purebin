@@ -217,7 +217,7 @@ pub(crate) fn drain() {
             stop_timer();
         }
         if intid >= FIRST_SPI {
-            subsystem::devices_interrupted();
+            subsystem::device_interrupted(super::virtio_slot(intid));
         }
         // SAFETY: ICC_EOIR1_EL1: the end of the interrupt just acknowledged.
         unsafe {
@@ -253,7 +253,7 @@ pub(crate) fn handle(frame: &mut TrapFrame) {
     // leave its thread (a stop, `thread::take_out`). A device's: they're
     // polled now, if the kernel lock is free (else by its holder).
     if intid >= FIRST_SPI {
-        subsystem::devices_interrupted();
+        subsystem::device_interrupted(super::virtio_slot(intid));
         subsystem::poll_if_due();
     } else if intid == TIMER_INTID || intid == WAKE_INTID {
         thread::preempt(frame);

@@ -187,8 +187,9 @@ pub fn poll_soon() {
     }
 }
 
-/// A device's interrupt came (`irq`).
-pub(crate) fn devices_interrupted() {
+/// The interrupt of the device on virtio slot `slot` came (`irq`).
+pub(crate) fn device_interrupted(slot: usize) {
+    virtio::interrupted(slot);
     DUE.store(true, SeqCst);
 }
 
