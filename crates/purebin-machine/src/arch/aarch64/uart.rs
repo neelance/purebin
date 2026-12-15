@@ -26,6 +26,13 @@ pub(crate) fn putc(base: Port, c: u8) {
     }
 }
 
+/// Sends `bytes`, each once the FIFO has room.
+pub(crate) fn write(base: Port, bytes: &[u8]) {
+    for &c in bytes {
+        putc(base, c);
+    }
+}
+
 /// Waits until everything written has left the UART.
 pub(crate) fn drain(base: Port) {
     // SAFETY: the PL011's flag register, device memory mapped by

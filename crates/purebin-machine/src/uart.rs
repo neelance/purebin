@@ -33,9 +33,7 @@ impl Uart {
     /// another core's.
     pub fn write_bytes(self, bytes: &[u8]) {
         let _out = OUT.guard();
-        for &b in bytes {
-            self.putc(b);
-        }
+        port::write(self.0, bytes);
     }
 
     /// Waits until everything written has left the UART.
