@@ -126,14 +126,13 @@ pub trait Subsystem {
     }
 }
 
-/// Polls the subsystems' devices, after acknowledging their interrupts
-/// (what comes after this raises one again). True if one changed
+/// Polls the subsystems' devices (their interrupts were acknowledged when
+/// they came, `virtio::interrupted`). True if one changed
 /// something for the subsystems' idle work ([`Subsystem::poll`]).
 /// Under the kernel lock.
 pub(crate) fn poll_devices() -> bool {
     DUE.store(false, SeqCst);
     let ended = crate::process::end_failed_launches();
-    virtio::ack_interrupts();
     let woke = subsystems().fold(ended, |woke, s| s.poll() | woke);
     let next = subsystems().filter_map(|s| s.poll_at()).min();
     let next = next.map_or(u64::MAX, |t| t.max(clock::uptime_ns() + POLL_AT_MIN_NS));

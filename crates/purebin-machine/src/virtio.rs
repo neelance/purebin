@@ -4,10 +4,10 @@
 //! inside the kernel's device mapping. xtask passes `-global
 //! virtio-mmio.force-legacy=false`, for the modern interface.
 //!
-//! A device's interrupt only makes the devices due a poll: what it returns
-//! (packets, the host's answers) is picked up when the kernel polls them
-//! ([`Subsystem::poll`](crate::Subsystem::poll)), after acknowledging the
-//! interrupts that came ([`ack_interrupts`]). Slot `i`'s interrupt is
+//! A device's interrupt is acknowledged when it comes ([`interrupted`])
+//! and only makes the devices due a poll: what it returns (packets, the
+//! host's answers) is picked up when the kernel polls them
+//! ([`Subsystem::poll`](crate::Subsystem::poll)). Slot `i`'s interrupt is
 //! `arch::virtio_interrupt(i)`.
 
 use core::ptr;
@@ -25,44 +25,36 @@ use crate::mmu::{self, PAGE_SIZE};
 const MMIO_BASE: usize = crate::arch::VIRTIO_MMIO;
 const SLOT_SIZE: usize = 0x200;
 const SLOTS: usize = crate::arch::VIRTIO_SLOTS;
-/// `InterruptStatus` and `InterruptACK`.
-const INTERRUPT_STATUS: usize = 0x60;
+/// `InterruptACK`.
 const INTERRUPT_ACK: usize = 0x64;
+/// Both kinds of interrupt a device has: a used buffer, a change of its
+/// configuration.
+const ALL_INTERRUPTS: u32 = 0b11;
 
 /// The slots a driver took, a bit each: their interrupts are enabled.
 static TAKEN: AtomicU32 = AtomicU32::new(0);
 
-/// The slots whose interrupt came since [`ack_interrupts`] last looked, a
-/// bit each. A slot counts as interrupted when it's taken, in case its
-/// line was raised before its interrupt was enabled.
-static INTERRUPTED: AtomicU32 = AtomicU32::new(0);
-
-/// Slot `slot`'s interrupt came (`irq`).
+/// Slot `slot`'s interrupt came (`irq`), or its line may have been raised
+/// before its interrupt was enabled: acknowledged, so the device lowers
+/// its line and raises it again (a new edge, `irq::enable_device`) for
+/// what it returns after this. Always before the poll that this interrupt
+/// makes due, so nothing the drivers find goes unannounced; and as the
+/// drivers suppress used-buffer interrupts until they took the buffers
+/// (event index), a device raises no other one meanwhile.
+///
+/// It writes both kinds without reading which came: its registers are
+/// emulated by the hypervisor's process, and each access costs
+/// microseconds (tens in a nested guest). No driver takes configuration
+/// changes. Here, not in the poll, because the poll runs under the kernel
+/// lock, and every core waiting for it would wait for this write too.
 pub(crate) fn interrupted(slot: usize) {
-    INTERRUPTED.fetch_or(1 << slot, Relaxed);
-}
-
-/// Acknowledges the interrupts that came: each device lowers its line,
-/// and raises it again (a new edge, `irq::enable_device`) for what it
-/// returns after this. Before the drivers look at their queues, so nothing
-/// they return goes unannounced. A device whose interrupt didn't come
-/// isn't touched: its registers are emulated by the hypervisor's process,
-/// and an access costs microseconds (a poll with no interrupt, a program's
-/// change to a connection the kernel serves, reaches none). Under the
-/// kernel lock.
-pub(crate) fn ack_interrupts() {
-    let mut came = INTERRUPTED.swap(0, Relaxed) & TAKEN.load(Relaxed);
-    while came != 0 {
-        let base = MMIO_BASE + came.trailing_zeros() as usize * SLOT_SIZE;
-        came &= came - 1;
-        // SAFETY: a taken slot's registers, device memory mapped by
-        // `mmu::init`; acknowledging changes only its interrupt status.
-        unsafe {
-            let status = ptr::read_volatile((base + INTERRUPT_STATUS) as *const u32);
-            if status != 0 {
-                ptr::write_volatile((base + INTERRUPT_ACK) as *mut u32, status);
-            }
-        }
+    // SAFETY: a slot's registers, device memory mapped by `mmu::init`;
+    // acknowledging changes only its interrupt status.
+    unsafe {
+        ptr::write_volatile(
+            (MMIO_BASE + slot * SLOT_SIZE + INTERRUPT_ACK) as *mut u32,
+            ALL_INTERRUPTS,
+        );
     }
 }
 

@@ -148,7 +148,7 @@ pub fn init_core() {
 
 /// Enables device interrupt `intid` (an SPI): edge-triggered, so a device
 /// whose interrupt stays raised until it's acknowledged
-/// (`virtio::ack_interrupts`, before its queues are drained) sends one per
+/// (`virtio::interrupted`, before its queues are drained) sends one per
 /// change, and to the boot core, as QEMU's GIC may not route one to any
 /// core of a set. Under the kernel lock.
 pub(crate) fn enable_device(intid: u32) {
