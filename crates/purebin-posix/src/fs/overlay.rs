@@ -326,18 +326,24 @@ impl Files {
     }
 
     /// Adds to the entries `out` of directory `p` (normalized) what's
-    /// mounted right under it, in place of what has its name.
-    fn add_mounts(&self, p: &[u8], out: &mut Vec<(Vec<u8>, &'static dyn FileSystem, usize)>) {
+    /// mounted right under it, in place of what has its name. What a tree
+    /// that isn't here yet is (a directory, a file) has to be waited for.
+    fn add_mounts(
+        &self,
+        p: &[u8],
+        out: &mut Vec<(Vec<u8>, &'static dyn FileSystem, usize)>,
+    ) -> Result<(), Stopped> {
         for m in self.mounts.borrow().iter() {
             let at = m.at.as_bytes();
             if at.is_empty() || parent(at) != p {
                 continue;
             }
             let name = name_of(at);
-            let Ok(node) = m.fs.lookup(b"") else { continue };
+            let Ok(node) = look_in(m.fs, &Path::parse(b"")?, at)? else { continue };
             out.retain(|(n, ..)| n != name);
             out.push((name.to_vec(), m.fs, node));
         }
+        Ok(())
     }
 
     /// The run's output. What's written in place (`/dev`) isn't in it.
@@ -491,7 +497,7 @@ impl Files {
             }
         }
         if below {
-            self.add_mounts(p, &mut out);
+            self.add_mounts(p, &mut out)?;
         }
         Ok(out)
     }

@@ -17,6 +17,9 @@ print, write and read the same.
   is there may be a file or a link.
 - At its end the program execs itself from a late tree.
 
+`ops list` lists `/d` first, with a late tree mounted in it: the listing
+waits for that tree and has it.
+
 `ops gone` looks into an unnamed tree that can't be had, and that nothing
 can make again: the run starts and finds that out, rather than wait for
 it forever, and every call is `EIO`. It isn't taken for an empty one.

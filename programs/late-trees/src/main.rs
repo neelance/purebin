@@ -111,8 +111,16 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
         .mount("/d/gone", gone)
         .run(&["gone"]);
 
+    let listed = tool
+        .mount("/d", Tree::empty().file("/exec/ops", OPS))
+        .mount("/d/late", Tree::to_come("late", async move {
+            timer.until(uptime_ns() + LATE).await;
+            Ok(Tree::empty())
+        }))
+        .run(&["list"]);
+
     async move {
-        purebin_run::first_failure(&[on_here, on_late, on_gone]).await?;
+        purebin_run::first_failure(&[on_here, on_late, on_gone, listed]).await?;
         let printed = |run: &'static purebin_run::Run| run.output().tree().read("/printed");
         let (a, b) = (printed(on_here), printed(on_late));
         print(b.as_deref());
@@ -125,6 +133,8 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
         asked.dedup();
         println!("   each asked for once: {}", asked.len() == times);
         println!("   asked for all {}: {}", TREES.len(), times == TREES.len());
+        println!("-- a directory a late tree is mounted in:");
+        print(printed(listed).as_deref());
         println!("-- a tree that can't be had:");
         print(printed(on_gone).as_deref());
         Ok(())

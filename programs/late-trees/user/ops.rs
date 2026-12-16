@@ -2,7 +2,7 @@
 //! which nothing looked into before, and prints what happened. Each is a
 //! tree mounted there. The kernel runs it with all of them there and with
 //! all of them coming late: both must print the same.
-//! `ops gone` looks into a tree that can't be had.
+//! `ops list` lists `/d` alone, `ops gone` looks into a tree that can't be had.
 //! `ops again` is what it execs at its end.
 
 #![no_std]
@@ -191,6 +191,10 @@ unsafe extern "C" fn main(argc: c_int, argv: *const Str) -> c_int {
     unsafe {
         if argc > 1 && strcmp(*argv.add(1), c"again".as_ptr()) == 0 {
             printf(c"exec: ok\n".as_ptr());
+            return 0;
+        }
+        if argc > 1 && strcmp(*argv.add(1), c"list".as_ptr()) == 0 {
+            list(c"/d".as_ptr());
             return 0;
         }
         if argc > 1 {
