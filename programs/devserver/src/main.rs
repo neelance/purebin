@@ -15,7 +15,7 @@ use purebin_fetch::download::Downloads;
 use purebin_graph::Node;
 use purebin_machine::{Bytes, Failure, Kernel, print, println};
 use purebin_net::{Net, Sockets};
-use purebin_posix::fs::{Source, Tree, Var};
+use purebin_posix::fs::{Source, Tree};
 use purebin_posix::{fd, fs, process};
 use purebin_run::execution::State;
 use purebin_run::{Run, Tool};
@@ -137,7 +137,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
                     break;
                 }
             }
-            print!("{}", response(get));
+            print!("{}", response(get).await);
             let npm = s.npm.last_execution();
             let npm_last = match npm.state {
                 State::Exited(code) => code,
@@ -156,7 +156,8 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
             // npm installs on Linux from the same lockfile
             // (expected_files/app/node_modules, and its listing).
             if step == SEMVER {
-                fs::export_tree_from(&Var::tree(s.npm.output()), "/app/node_modules");
+                let npm = purebin_run::tree(s.npm.output()).await?;
+                fs::export_tree_from(&npm, "/app/node_modules");
             }
             let Some((next, tree)) = edits.next() else {
                 break;
@@ -167,15 +168,15 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
         }
         println!("-- {FILE_TREE}");
         purebin_run::wait(tree).await?;
-        print!("{}", response(tree));
+        print!("{}", response(tree).await);
         println!("-- done");
         Ok(())
     }
 }
 
 /// What `run`, a `fetch`, printed: its output's `/response`.
-fn response(run: &'static Run) -> String {
-    let out = run.outcome().map(|(_, t)| t).unwrap_or_else(Tree::empty);
+async fn response(run: &'static Run) -> String {
+    let out = purebin_run::tree(run.output()).await.unwrap_or_else(|_| Tree::empty());
     String::from_utf8_lossy(&out.read("/response").unwrap_or(Bytes::EMPTY)).into_owned()
 }
 

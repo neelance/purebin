@@ -537,7 +537,8 @@ fn export(path: &str, data: Option<Bytes>) {
 
 /// Sends the file at `path` of `tree`, a run's output, to the host, as
 /// [`Files::export`] does with a program's view. For a program that ran as
-/// a tool's run, whose own files are let go of when it ends.
+/// a tool's run, whose own files are let go of when it ends. The tree is
+/// whole (`purebin_run::tree`).
 pub fn export_from(tree: &Tree, path: &'static str) {
     assert!(
         path.starts_with('/'),
@@ -576,7 +577,7 @@ fn send_tree(tree: Tree, dir: &str) {
                     Some(b) => alloc::format!("{}", b.len()),
                     None => {
                         purebin_machine::klog!(
-                            "export: {dir}/{rel}'s bytes aren't here yet (a large tree from \
+                            "export: {dir}/{rel}'s bytes aren't here yet (a tree from \
                              the action cache): exported as missing"
                         );
                         "?".into()

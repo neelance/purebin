@@ -293,11 +293,11 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
     let node = fview.lookup(b"f").unwrap();
     let opened = fview.open(node, Access::READ).unwrap();
     println!(
-        "fetched, not here: walk has no bytes {}, get none {}, read none {}, \
+        "fetched, not here: walk has no bytes {}, get none {}, all of it to come {}, \
          an opened file EIO {}, its contents none {}",
         walked(&fetched).is_none(),
         matches!(fetched.get("/f"), Some(Item::File { bytes: None })),
-        fetched.read("/f").is_none(),
+        fetched.whole().is_pending(),
         opened.read(&mut [0; 8], 0) == Err(Errno::EIO),
         opened.contents().is_none()
     );

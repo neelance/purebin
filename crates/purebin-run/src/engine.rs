@@ -7,7 +7,6 @@ use alloc::vec::Vec;
 use core::cell::Cell;
 
 use purebin_graph::Node;
-use purebin_machine::syscall::Errno;
 use purebin_machine::{Ended, KernelLocked};
 use purebin_posix::fs::{ReadSet, Tree, Use};
 
@@ -108,7 +107,7 @@ pub trait Engine {
         output: &Tree,
         reads: &[ReadSet],
         terminal: &[u8],
-    ) -> Result<(), Errno>;
+    );
     /// The tree at `path` (normalized; `b""` for all of it) of `output`,
     /// a run's output (its result's), is used by a run ([`Var::used`];
     /// called in an execution's first read: note it, and store it later).
@@ -147,8 +146,7 @@ impl Engine for Plain {
         _output: &Tree,
         _reads: &[ReadSet],
         _terminal: &[u8],
-    ) -> Result<(), Errno> {
-        Ok(())
+    ) {
     }
 }
 

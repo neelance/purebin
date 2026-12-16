@@ -656,7 +656,7 @@ impl Var for Overlaid {
             each(l);
         }
     }
-    /// Goes to the layers it concerns ([`used_in_layers`]). Nothing
+    /// Goes to its layers ([`used_in_layers`]). Nothing
     /// if `tree` is no longer the last it overlaid.
     fn used(&self, tree: &Tree, at: &[u8], what: Use) {
         if let Some(trees) = self.last.inputs_of(tree) {
@@ -666,11 +666,12 @@ impl Var for Overlaid {
 }
 
 /// [`Var::used`] of `tree`, the overlay of `layers` whose trees were
-/// `trees` (bottom first). For contents, each layer whose tree holds what
-/// the overlay holds at `at` is told, or each if a layer's contents were
-/// still to come. For an identity, none is: what is at a path of an overlay
-/// is identified by the overlay, and that by its layers. But if `tree` is
-/// just one of them, as the others are empty, that one is told.
+/// `trees` (bottom first). If `tree` is just one of them, as the others
+/// are empty, that one is told. Else its contents, at any path, are used
+/// with all of every layer: putting it together again in a later boot
+/// takes them all, also one with nothing at that path. Of an identity none
+/// is told: what is at a path of an overlay is identified by the overlay,
+/// and that by its layers.
 #[doc(hidden)]
 pub fn used_in_layers(
     layers: &[&'static dyn Var],
@@ -682,14 +683,13 @@ pub fn used_in_layers(
     if trees.len() != layers.len() {
         return;
     }
-    if what == Use::Identity {
-        for (l, t) in layers.iter().zip(trees).filter(|(_, t)| t.is(tree)) {
-            l.used(t, at, what);
+    match trees.iter().position(|t| t.is(tree)) {
+        Some(i) => layers[i].used(&trees[i], at, what),
+        None if what == Use::Contents => {
+            for (l, t) in layers.iter().zip(trees) {
+                l.used(t, b"", what);
+            }
         }
-        return;
-    }
-    let supplying = super::tree::supplying_layers(trees, at);
-    for i in supplying.unwrap_or_else(|| (0..layers.len()).collect()) {
-        layers[i].used(&trees[i], at, what);
+        None => {}
     }
 }

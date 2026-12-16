@@ -66,7 +66,7 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{OnceCell, RefCell};
-use core::task::Poll;
+use core::task::{Poll, ready};
 use core::str;
 
 use futures_util::future::{self, FutureExt, LocalBoxFuture, Shared, TryFutureExt};
@@ -360,14 +360,34 @@ enum Entry {
 /// What is at a path of a [`Tree`] ([`Tree::get`], [`Tree::walk`]).
 pub enum Item {
     Dir,
-    /// A file; `None` if its bytes aren't here yet ([`Fetch`]: a large
-    /// tree from the action cache) or can't be had. They're asked for,
-    /// but unlike a program's open, a look at a tree can't wait for them.
+    /// A file; `None` if its bytes aren't here yet ([`Fetch`]: a tree from
+    /// the action cache) or can't be had. They're asked for, but unlike a
+    /// program's open, a look at a tree can't wait for them
+    /// ([`Tree::whole`]).
     File { bytes: Option<Bytes> },
     Link(Rc<[u8]>),
 }
 
 impl Entry {
+    /// [`Tree::whole`] of what is here.
+    fn whole(&self) -> Poll<Result<(), Lost>> {
+        let dir = match self {
+            Entry::Dir(d) => ready!(d.entries.here())?,
+            Entry::File(f) => return f.contents.here().map_ok(drop),
+            Entry::Link(_) => return Poll::Ready(Ok(())),
+        };
+        // Each is asked, so that all are under way at once.
+        let mut all = Poll::Ready(Ok(()));
+        for e in dir.values() {
+            match e.whole() {
+                Poll::Ready(Ok(())) => {}
+                Poll::Ready(Err(Lost)) => return Poll::Ready(Err(Lost)),
+                Poll::Pending => all = Poll::Pending,
+            }
+        }
+        all
+    }
+
     /// What it is, its bytes if a file's are here.
     fn item(&self) -> Item {
         match self {
@@ -523,42 +543,6 @@ async fn cut(root: Entry, path: Rc<[u8]>, name: Option<Rc<str>>) -> Result<Entry
         );
     }
     Ok(Entry::Dir(Rc::new(Dir::default())))
-}
-
-/// Which of `layers` (bottom first) hold what their overlay holds at
-/// `path`, looked at from the top: a layer with nothing there is skipped;
-/// one with a file or a link supplies it unless a directory above does,
-/// and hides the layers below, as one with a file or a link above the path
-/// does. None where nothing is. `None` if one whose contents aren't here, or
-/// a directory's on the way, is reached first.
-pub(super) fn supplying_layers(layers: &[Tree], path: &[u8]) -> Option<Vec<usize>> {
-    let names = components(path);
-    let mut found = Vec::new();
-    'layers: for (i, t) in layers.iter().enumerate().rev() {
-        let mut cur = Some(t.root.came()?);
-        for name in &names {
-            cur = match cur {
-                Some(Entry::Dir(d)) => match d.entries.here() {
-                    Poll::Ready(Ok(e)) => e.get(name).cloned(),
-                    _ => return None,
-                },
-                Some(_) => break 'layers, // hidden by a file or link above
-                None => continue 'layers,
-            };
-        }
-        match cur {
-            None => {}
-            Some(Entry::Dir(_)) => found.push(i),
-            Some(_) => {
-                if found.is_empty() {
-                    found.push(i);
-                }
-                break;
-            }
-        }
-    }
-    found.reverse();
-    Some(found)
 }
 
 /// `path`'s components, normalized. Panics on a bad path: it's a
@@ -887,20 +871,34 @@ impl Tree {
         self.entry(path.as_bytes()).map(|e| e.item())
     }
 
-    /// The contents of the file at `path`, if there is one and its bytes
-    /// are here ([`Item::File`]). Links aren't followed.
+    /// The contents of the file at `path`, if there is one. Links aren't
+    /// followed. Panics if they aren't here yet ([`whole`](Self::whole)):
+    /// the file would silently be missing. If they can't be had it is, and
+    /// the log says so.
     pub fn read(&self, path: &str) -> Option<Bytes> {
-        match self.get(path)? {
-            Item::File { bytes: None } => {
-                purebin_machine::klog!(
-                    "tree: {path}'s bytes aren't here yet (a large tree from the action \
-                     cache): read as missing"
-                );
+        let bytes = match self.root() {
+            Poll::Ready(Ok(_)) => match self.entry(path.as_bytes())? {
+                Entry::File(f) => f.contents.here().map_ok(Bytes::clone),
+                _ => return None,
+            },
+            root => root.map_ok(|_| Bytes::EMPTY),
+        };
+        match bytes {
+            Poll::Ready(Ok(b)) => Some(b),
+            Poll::Ready(Err(Lost)) => {
+                purebin_machine::klog!("tree: {path} can't be had: read as missing");
                 None
             }
-            Item::File { bytes } => bytes,
-            _ => None,
+            Poll::Pending => panic!("tree: a read of {path}, whose bytes aren't here yet"),
         }
+    }
+
+    /// Asks for all of it, its contents and every file's bytes: ready once
+    /// they're here, so that code that can't wait can read it, or once
+    /// something of it can't be had. A harness gets a tree that is
+    /// (`purebin_run::tree`).
+    pub fn whole(&self) -> Poll<Result<(), Lost>> {
+        ready!(self.root())?.whole()
     }
 
     /// True if both have the same [`identity`](Self::identity), so they
@@ -1046,11 +1044,10 @@ impl Tree {
             None => {
                 let layers = flat.clone();
                 Root::later(async move {
-                    let mut entries = Vec::with_capacity(layers.len());
-                    for l in layers.iter() {
-                        entries.push(l.root.clone().get().await?);
-                    }
-                    merge(entries).await
+                    // All asked for at once, not one after another: a map
+                    // may have thousands of layers, each a round trip.
+                    let roots = layers.iter().map(|l| l.root.clone().get());
+                    merge(future::try_join_all(roots).await?).await
                 })
             }
         };

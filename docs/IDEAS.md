@@ -207,9 +207,7 @@ Reference paths are relative to the upstream repositories:
 - **Lazier trees**: a hit's whole manifest is read at once (afilio's
   `node_modules`: ~20 MiB). A manifest's chunks name their first paths, so
   a directory's lines could be read when it's opened, and the next packs
-  read ahead while a program walks a tree. The harness's `Tree::read`
-  can't wait, so a file of a lazily read result reads as missing there;
-  a node that fetches a tree's files would let a phase wait for them.
+  read ahead while a program walks a tree.
 - **More errnos in the summary**: its bitmask names errnos below 63 only.
 
 ## Node and npm

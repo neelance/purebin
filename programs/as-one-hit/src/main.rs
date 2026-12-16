@@ -13,15 +13,19 @@
 //! Then the same for a part that was only compared, never read: `part`'s
 //! output changes outside its `/out`, so its consumer hits. A later boot
 //! has `part`'s result without executing it. Last, for a folder cut from
-//! an overlay with `part`'s output in it. And for a small output, of
-//! whose part nothing is stored. See NOTES.md.
+//! an overlay with `part`'s output in it. And two that can't wait: a
+//! map's mapping and setup's own code, each given an output once its
+//! contents are here. See NOTES.md.
 
 #![no_std]
 #![no_main]
 
 extern crate alloc;
 
+use core::str;
+
 use purebin_machine::{Bytes, Failure, Kernel, Process, println};
+use purebin_map::Map;
 use purebin_net::Net;
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{Files, Source, Tree, Var};
@@ -127,27 +131,26 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
             ),
         )
         .run(&[]);
-    // A small output (`/out/new.txt`, 8 bytes), and a run reading its
-    // `/out`, with an input of its own.
-    let sum_bin = || {
-        Tree::empty().file(
-            "/sum",
-            purebin_machine::include_aligned!("../../cache-trees/bin/sum"),
+    // What the overlay has where `part` writes nothing: its input's file.
+    let beside = fs::at(fs::overlay(&[part_input, part.output()]), "/part.txt");
+    // A map over the output of `sum` with an argument, which writes that
+    // file: its mapping looks at the output's names.
+    let named = Source::new();
+    named.set(Tree::empty());
+    let writes = Tool::new(k, "/bin/sum", c_syscalls)
+        .mount("/out", named)
+        .mount_read_only(
+            "/bin",
+            Tree::empty().file(
+                "/sum",
+                purebin_machine::include_aligned!("../../cache-trees/bin/sum"),
+            ),
         )
-    };
-    let small_input = Source::new(); // whether the file is there before
-    small_input.set(Tree::empty());
-    let small = Tool::new(k, "/bin/sum", c_syscalls)
-        .mount("/out", small_input)
-        .mount_read_only("/bin", sum_bin())
         .run(&["/out/new.txt"]);
-    let beside = Source::new();
-    beside.set(Tree::empty());
-    let reads_small = Tool::new(k, "/bin/sum", c_syscalls)
-        .mount("/in", small.output().at("/out"))
-        .mount("/in/more", beside)
-        .mount_read_only("/bin", sum_bin())
-        .run(&[]);
+    let map = Map::new("names", writes.output(), move |tree| {
+        println!("the map sees {} file", tree.files().len());
+        [writes.output().at("/out").into()].into()
+    });
     async move {
         let mut edits = edits.into_iter();
         let mut step = 0;
@@ -235,34 +238,56 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
             );
         }
         let there = Tree::empty().file("/new.txt", b"before\n");
-        let more = Tree::empty().file("/more.txt", b"more\n");
-        for (label, before, more) in [
-            ("a small output: the first version", Tree::empty(), Tree::empty()),
-            ("a small output: its file was there", there, Tree::empty()),
-            (
-                "a small output: the first again, its consumer's other input, results forgotten",
-                Tree::empty(),
-                more,
-            ),
+        for (label, before) in [
+            ("a map over an output: the first version", Tree::empty()),
+            ("a map over an output: its file was there", there),
+            ("a map over an output: the first again, results forgotten", Tree::empty()),
         ] {
             println!("-- {label}");
             cache.evict(b"none");
-            small_input.set(before);
-            beside.set(more);
-            purebin_run::wait(reads_small).await?;
-            // All of it is stored with its result, and a hit reads that.
-            let all = small.output().tree();
+            named.set(before);
+            let tree = purebin_run::tree(map.reader()).await?;
             println!(
-                "small: ran {}x, {} hits; its consumer: ran {}x; stored: all of it {}, its /out {}",
-                small.executions(),
-                small.hits(),
-                reads_small.executions(),
-                cache.contents_kept(&all.hash()),
-                cache.contents_kept(&all.at("/out").hash())
+                "the map's input: ran {}x, {} hits; /new.txt has {} bytes",
+                writes.executions(),
+                writes.hits(),
+                tree.read("/new.txt").map_or(0, |b| b.len())
             );
+        }
+        println!("-- part: read in an overlay, where it has nothing; results forgotten");
+        for _ in 0..2 {
+            cache.evict(b"none"); // the second time, it was stored
+            part_input.set(part_version("3\n"));
+            let text = purebin_run::tree(beside).await?.read("");
+            println!(
+                "/part.txt: {:?}; part: ran {}x, {} hits",
+                text.as_deref().and_then(first_line),
+                part.executions(),
+                part.hits()
+            );
+            part_input.set(part_version("0\n"));
+            purebin_run::wait(part).await?;
+        }
+        println!("-- part: all of it read here, results forgotten: only its /out was stored");
+        for _ in 0..2 {
+            cache.evict(b"none"); // the second time, it was stored
+            part_input.set(part_version("2\n"));
+            let text = purebin_run::tree(part.output()).await?.read("/outside.txt");
+            println!(
+                "/outside.txt: {:?}; part: ran {}x, {} hits",
+                text.as_deref().and_then(first_line),
+                part.executions(),
+                part.hits()
+            );
+            part_input.set(part_version("0\n"));
+            purebin_run::wait(part).await?;
         }
         Ok(())
     }
+}
+
+fn first_line(b: &[u8]) -> Option<&str> {
+    str::from_utf8(b).ok()?.lines().next()
 }
 
 /// What `make` and `sum` (musl, stdio) call.

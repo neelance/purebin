@@ -14,7 +14,7 @@ use purebin_fetch::download::Downloads;
 use purebin_machine::{Failure, Kernel, Process, println};
 use purebin_net::Net;
 use purebin_posix::fd::Fds;
-use purebin_posix::fs::{Files, Tree, Var};
+use purebin_posix::fs::{Files, Tree};
 use purebin_posix::{fd, fs, mem, process};
 use purebin_run::Tool;
 
@@ -52,7 +52,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
     let ran = [a, b];
     async move {
         purebin_run::first_failure(&ran).await?;
-        let text = b.output().tree().read("/result.txt");
+        let text = purebin_run::tree(b.output()).await?.read("/result.txt");
         let text = text.as_deref().unwrap_or(b"(nothing)\n");
         println!(
             "b's output: {}",

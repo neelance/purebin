@@ -36,7 +36,7 @@ only gives each a key of its own. The input moves through five versions
    replaced when `make` stored it again, so it's a hit with that tree,
    and only the `sum`s execute.
 
-`make`'s output is over 1 MiB: its record holds its hash, and its
+`make`'s record holds its output's hash, and that output's
 contents are stored once a `sum` first reads it (`Var::used`); in the
 fourth phase `make`'s hit is known by its hash alone, and the `sum`s
 wait while its manifest is read (`Tree::stored`) before they decide.

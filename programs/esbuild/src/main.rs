@@ -8,7 +8,7 @@
 use purebin_fetch::download::Downloads;
 use purebin_machine::{Failure, Kernel};
 use purebin_net::Net;
-use purebin_posix::fs::{Tree, Var};
+use purebin_posix::fs::Tree;
 use purebin_posix::poll::Poll;
 use purebin_posix::{fs, mem, process, random, signal, thread, time};
 use purebin_run::Tool;
@@ -108,7 +108,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
     // host.
     async move {
         purebin_run::wait(run).await?;
-        let out = Var::tree(run.output());
+        let out = purebin_run::tree(run.output()).await?;
         fs::export_from(&out, "/out/bundle.js");
         fs::export_from(&out, "/out/meta.json");
         Ok(())

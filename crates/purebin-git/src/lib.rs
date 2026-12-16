@@ -27,10 +27,7 @@
 //! **Caching.** The tree of a commit is a record `ac/<key>` (`tree
 //! <sha256>`, the action cache's tree format) keyed by the commit id only,
 //! so every kernel and every checkout of the same commit shares it. It's
-//! stored from an executed clone's files. A clone that is a cache hit
-//! (the checkout's record missing, the clone's there) has its files in
-//! the cache without their bytes, so the checkout isn't stored then: the
-//! clone's record answers again in a later boot.
+//! stored from the clone's files.
 //!
 //! **Fetching.** A clone is `git clone --depth 1 --revision <commit> <url>
 //! /repo`, a run of the tool `git`; its output's `/repo` without `.git` is
@@ -82,7 +79,7 @@ use purebin_machine::hash::{hex, sha256};
 use purebin_machine::syscall::Errno;
 use purebin_machine::{Bytes, Failure, Kernel, leak_str};
 use purebin_net::{HostOutbound, Net, Sockets};
-use purebin_posix::fs::{Dev, Mounted, Tree, Var};
+use purebin_posix::fs::{Dev, MadeOf, Mounted, Tree, Use, Var};
 use purebin_posix::spawn::Processes;
 use purebin_run::{Run, Tool, Value};
 
@@ -142,20 +139,17 @@ pub struct Resolved {
     name: &'static str,
     /// `git ls-remote <url> <name>`, its stdout in its output.
     run: &'static Run,
+    /// The commit, or why it can't be had, and the output that said so.
+    found: RefCell<Option<(MadeOf, Result<String, String>)>>,
 }
 
 impl Resolved {
     /// The commit, once its run has its result, or why it can't be had.
     pub fn commit(&self) -> Option<Result<String, String>> {
-        let (status, out) = self.run.outcome()?;
-        if let Err(failure) = status {
-            return Some(Err(format!("listing the remote's refs failed ({failure})")));
-        }
-        let refs = out.read("/stdout").unwrap_or(Bytes::EMPTY);
-        Some(
-            Git::resolve_in(&String::from_utf8_lossy(&refs), self.name)
-                .ok_or_else(|| String::from("no such branch, tag or ref on the remote")),
-        )
+        let (_, out) = self.run.outcome()?;
+        let found = self.found.borrow();
+        let (of, commit) = found.as_ref()?;
+        (*of == MadeOf::now(&out)).then(|| commit.clone())
     }
 }
 
@@ -165,6 +159,25 @@ impl Node for Resolved {
     }
     fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
         each(self.run);
+    }
+    /// Reads what git listed, once it's here.
+    fn advance(&self) -> Step {
+        let (status, out) = match self.run.whole_outcome() {
+            Ok(outcome) => outcome,
+            Err(step) => return step,
+        };
+        let commit = match status {
+            Err(failure) => Err(format!("listing the remote's refs failed ({failure})")),
+            Ok(()) => {
+                // A later boot's hit reads it too.
+                self.run.output().used(&out, b"", Use::Contents);
+                let refs = out.read("/stdout").unwrap_or(Bytes::EMPTY);
+                Git::resolve_in(&String::from_utf8_lossy(&refs), self.name)
+                    .ok_or_else(|| String::from("no such branch, tag or ref on the remote"))
+            }
+        };
+        *self.found.borrow_mut() = Some((MadeOf::now(&out), commit));
+        Step::Moved
     }
 }
 
@@ -406,7 +419,12 @@ impl Git {
         world: &'static dyn Value,
     ) -> &'static Resolved {
         let run = self.tool.depends_on(world).run(&["ls-remote", url, name]);
-        Box::leak(Box::new(Resolved { url, name, run }))
+        Box::leak(Box::new(Resolved {
+            url,
+            name,
+            run,
+            found: RefCell::default(),
+        }))
     }
 
     /// `rev`'s commit in `git ls-remote` output, lines of `<id>\t<ref>`. An
@@ -526,20 +544,11 @@ impl Git {
         let commit = c.commit().expect("git: a commit");
         match Self::take_clone(&out, &commit) {
             Ok(tree) => {
-                // Stored from its files' bytes, an executed clone's. A
-                // clone that was a hit has its files in the cache without
-                // their bytes here, so its checkout isn't stored (`EIO`):
-                // a later boot's lookup misses and the clone hits again.
-                let stored = self.cache.put_named_tree(&Checkout::key(&commit), &tree);
-                match stored {
-                    Ok(()) => {}
-                    Err(Errno::EIO) => purebin_machine::klog!(
-                        "git: {commit} not stored: the clone was a cache hit"
-                    ),
-                    Err(e) => purebin_machine::klog!(
+                if let Err(e) = self.cache.put_named_tree(&Checkout::key(&commit), &tree) {
+                    purebin_machine::klog!(
                         "git: storing {commit} in the cache failed: errno {}",
                         e.0
-                    ),
+                    );
                 }
                 purebin_machine::klog!("git: {} at {commit} checked out", c.url);
                 c.finish(tree);
@@ -570,14 +579,14 @@ impl Node for Git {
         }
     }
 
-    /// Takes the clone's result once it has one. Otherwise the first
+    /// Takes the clone's result once it has one, here. Otherwise the first
     /// checkout that isn't done takes its next step; one that can't waits
     /// on the store paths, DNS or the remote, so the kernel stays up.
     fn advance(&self) -> Step {
-        let outcome = self.running.borrow().as_ref().map(|(_, run)| run.outcome());
+        let outcome = self.running.borrow().as_ref().map(|(_, run)| run.whole_outcome());
         match outcome {
-            Some(None) => return Step::Waits,
-            Some(Some((status, out))) => {
+            Some(Err(step)) => return step,
+            Some(Ok((status, out))) => {
                 let (c, _) = self.running.borrow_mut().take().unwrap();
                 self.cloned(c, status, out);
                 return Step::Moved;

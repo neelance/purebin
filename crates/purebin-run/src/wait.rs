@@ -31,13 +31,13 @@
 
 use alloc::boxed::Box;
 use core::fmt;
-use core::future::Future;
+use core::future::{Future, poll_fn};
 use core::pin::Pin;
 use core::task::{Context, Poll};
 
 use purebin_graph::Node;
 use purebin_machine::Failure;
-use purebin_posix::fs::{Tree, Var};
+use purebin_posix::fs::{Lost, Tree, Use, Var};
 
 use crate::{Run, graph};
 
@@ -131,7 +131,11 @@ pub fn shown(status: Option<Result<(), Failure>>) -> impl fmt::Display {
 /// failed (a map with no tree for its input, a checkout that can't be had,
 /// or behind a failure): the value can't be made because something it
 /// needs failed, as a run behind a failure gets 105. [`until`] over it,
-/// then its tree.
+/// then its tree, all of it here ([`Tree::whole`]), so what comes after
+/// reads it without waiting; a part of it is a variable of its own
+/// ([`fs::at`](purebin_posix::fs::at)). Reading it here is a use
+/// ([`Var::used`]), so a later boot has it too, which a harness that reads
+/// a run's `output().tree()` itself can't count on.
 ///
 /// ```ignore
 /// async move {
@@ -141,14 +145,24 @@ pub fn shown(status: Option<Result<(), Failure>>) -> impl fmt::Display {
 /// }
 /// ```
 pub fn tree(var: &'static dyn Var) -> impl Future<Output = Result<Tree, Failure>> + 'static {
-    let done = until(Box::new([var as &'static dyn Node]));
+    graph::graph();
     async move {
-        done.await;
-        if var.ready() {
-            Ok(var.tree())
-        } else {
-            Err(Failure::behind(Box::leak(Box::new(Behind(var)))))
+        loop {
+            until(Box::new([var as &'static dyn Node])).await;
+            if !var.ready() {
+                break;
+            }
+            let tree = var.tree();
+            match poll_fn(|_| tree.whole()).await {
+                Ok(()) => {
+                    var.used(&tree, b"", Use::Contents);
+                    return Ok(tree);
+                }
+                Err(Lost) if var.lost() => {} // made again
+                Err(Lost) => break,
+            }
         }
+        Err(Failure::behind(Box::leak(Box::new(Behind(var)))))
     }
 }
 

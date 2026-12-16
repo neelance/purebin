@@ -536,8 +536,9 @@ impl Node for Downloads {
     fn advance(&self) -> Step {
         use purebin_graph::Step::{Moved, MovedOn, Waits, WaitsOutside};
         if self.running.get() {
-            let Some((status, ran)) = self.run().outcome() else {
-                return Waits;
+            let (status, ran) = match self.run().whole_outcome() {
+                Ok(outcome) => outcome,
+                Err(step) => return step,
             };
             self.finish_run(status, ran);
             return Moved;

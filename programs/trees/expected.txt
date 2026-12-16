@@ -23,7 +23,7 @@ an empty layer to come: over a directory true, over a file true, alone true
 a directory to come: at it, by its hash true; over it and in it, to come true, then as here true
 2000 layers: /keep the bottom's true, /x the last's true
 an overlay of variables, a layer named: a new identity true, its layers' true
-fetched, not here: walk has no bytes true, get none true, read none true, an opened file EIO true, its contents none true
+fetched, not here: walk has no bytes true, get none true, all of it to come true, an opened file EIO true, its contents none true
 fetched, here: walk Some("abc"), read Some("abc"), the opened file Some("abc")
 names that aren't UTF-8, walked: true
 /data/src/a.txt: alpha

@@ -31,11 +31,16 @@ sum: 1 files, 1572864 bytes, fnv e652af6d208e53a0
 part: ran 5x, 5 hits; its consumer: ran 2x, 0 hits
 -- a folder of an overlay: the first again, results forgotten
 part: ran 5x, 6 hits; its consumer: ran 2x, 1 hits
--- a small output: the first version
-sum: 1 files, 8 bytes, fnv 95e4228e54c318c3
-small: ran 1x, 0 hits; its consumer: ran 1x; stored: all of it true, its /out false
--- a small output: its file was there
-small: ran 2x, 0 hits; its consumer: ran 1x; stored: all of it true, its /out false
--- a small output: the first again, its consumer's other input, results forgotten
-sum: 2 files, 13 bytes, fnv 9a95438603c2ddf2
-small: ran 2x, 1 hits; its consumer: ran 2x; stored: all of it true, its /out false
+-- a map over an output: the first version
+the map sees 1 file
+the map's input: ran 1x, 0 hits; /new.txt has 8 bytes
+-- a map over an output: its file was there
+the map's input: ran 2x, 0 hits; /new.txt has 8 bytes
+-- a map over an output: the first again, results forgotten
+the map's input: ran 2x, 1 hits; /new.txt has 8 bytes
+-- part: read in an overlay, where it has nothing; results forgotten
+/part.txt: Some("3"); part: ran 6x, 6 hits
+/part.txt: Some("3"); part: ran 6x, 8 hits
+-- part: all of it read here, results forgotten: only its /out was stored
+/outside.txt: Some("2"); part: ran 7x, 10 hits
+/outside.txt: Some("2"); part: ran 7x, 12 hits

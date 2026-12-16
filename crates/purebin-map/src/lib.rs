@@ -72,7 +72,7 @@
 //! when it started. Failed layers are a result too, without a tree, saying
 //! where each one's failure starts (a run that failed, one a layer is
 //! behind): its readers fail until the next change (`purebin_run::tree`
-//! of one answers `None`). Steps that depend on each other's whole outputs are several
+//! of one answers with a failure). Steps that depend on each other's whole outputs are several
 //! `Map`s, one's reader the next one's input.
 //!
 //! Shortcut: unless a tool has a label (`tool.identity`), the cache key is
@@ -89,10 +89,11 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::any::Any;
 use core::cell::{Cell, OnceCell, RefCell};
+use core::task::Poll;
 use core::{fmt, mem};
 
 use purebin_graph::{List, Node, Step};
-use purebin_posix::fs::{Hold, MadeOf, Tree, Use, Var};
+use purebin_posix::fs::{Hold, Lost, MadeOf, Tree, Use, Var};
 use purebin_run::{In, Run};
 
 /// A mapped build step.
@@ -196,10 +197,9 @@ impl Map {
     /// mapping returns. The last evaluation's holds stay while the mapping
     /// runs, so a run it asks for again is the same one with its result.
     /// Then they go: a run no layer holds any more lets go of its result.
-    fn evaluate(&self) {
-        let tree = self.input.tree();
-        self.seen.set(Some(MadeOf::now(&tree)));
-        let returned = purebin_run::mapping(|| (self.mapping)(&tree));
+    fn evaluate(&self, tree: &Tree) {
+        self.input.used(tree, b"", Use::Contents);
+        let returned = purebin_run::mapping(|| (self.mapping)(tree));
         let mut layers: Vec<Layer> = Vec::new();
         for i in returned {
             let var = i.var();
@@ -209,9 +209,16 @@ impl Map {
                 layers.push(Layer { var, _holds: holds });
             }
         }
+        self.evaluated_to(tree, layers, None);
+    }
+
+    /// It has `layers` for its input's `tree`, and `result` for now.
+    fn evaluated_to(&self, tree: &Tree, layers: Vec<Layer>, result: Option<Result<Tree, String>>) {
+        self.seen.set(Some(MadeOf::now(tree)));
         let old = mem::replace(&mut *self.layers.borrow_mut(), layers);
         drop(old);
-        *self.result.borrow_mut() = None;
+        self.made_from.borrow_mut().clear();
+        *self.result.borrow_mut() = result;
     }
 
     /// Called once every layer is ready or failed: sets them overlaid as
@@ -315,13 +322,23 @@ impl Node for Map {
         Some((self.name, found))
     }
 
-    /// A new evaluation if the input changed, else the result (its layers,
-    /// its inputs, are ready or failed).
+    /// A new evaluation if the input changed, once its contents are here
+    /// for the mapping to look at, else the result (its layers, its inputs,
+    /// are ready or failed).
     fn advance(&self) -> Step {
-        if !self.evaluated() {
-            self.evaluate();
-        } else {
+        if self.evaluated() {
             self.conclude();
+            return Step::Moved;
+        }
+        let tree = self.input.tree();
+        match tree.here() {
+            Poll::Pending => return Step::WaitsOutside,
+            Poll::Ready(Ok(())) => self.evaluate(&tree),
+            Poll::Ready(Err(Lost)) if self.input.lost() => {} // made again
+            Poll::Ready(Err(Lost)) => {
+                let why = Err(String::from("its input can't be had"));
+                self.evaluated_to(&tree, Vec::new(), Some(why));
+            }
         }
         Step::Moved
     }
@@ -370,7 +387,7 @@ impl Var for Reader {
             each(l);
         }
     }
-    /// Goes to the layers it concerns
+    /// Goes to its layers
     /// ([`used_in_layers`](purebin_posix::fs::used_in_layers)), if `tree`
     /// is the map's tree now.
     fn used(&self, tree: &Tree, at: &[u8], what: Use) {

@@ -131,15 +131,16 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
         // whose `p` line puts a file where its bytes aren't.
         read_back(&[forged]).await;
         forged.say();
+        let had = purebin_run::tree(forged).await.is_ok();
+        println!("the file's bytes: {}", if had { "had" } else { "can't be had" });
         Ok(())
     }
 }
 
 /// A tree of one file, `hello\n`, stored with a forged manifest: its `p`
 /// line says the file is at the start of `/large.bin`'s blob, where other
-/// bytes are. Read back, that slice doesn't have the file's hash, so the
-/// tree isn't read back (it would be, with `/large.bin`'s bytes as the
-/// file's).
+/// bytes are. Its manifest reads back, but that slice doesn't have the
+/// file's hash, so its bytes can't be had (they would be `/large.bin`'s).
 fn forged(cache: &'static Cache) -> &'static ReadBack {
     let tree = Tree::empty().file("/hello", b"hello\n");
     let hello = hash::hex(&hash::sha256(b"hello\n"));
@@ -180,8 +181,8 @@ fn c_syscalls(p: &'static Process, fds: &'static Fds, files: &'static Files) {
 
 /// 3000 small files in 40 directories (`/pkg-NN/lib/fNNNN.js`, packed), a
 /// file of 400 KiB (a blob of its own), a symbolic link and `sum`
-/// (`user/sum.rs`) at `/bin/sum`. The tree is over the cache's `EAGER`, so
-/// read back, its files are fetched when opened.
+/// (`user/sum.rs`) at `/bin/sum`. Read back, its files are fetched when
+/// opened.
 fn tree() -> Tree {
     let mut b = TreeBuilder::new();
     b.file_bytes(

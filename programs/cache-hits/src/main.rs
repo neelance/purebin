@@ -45,7 +45,7 @@ use purebin_graph::Node;
 use purebin_machine::{Failure, Kernel, Process, println};
 use purebin_net::Net;
 use purebin_posix::fd::Fds;
-use purebin_posix::fs::{Files, Source, Tree, Var};
+use purebin_posix::fs::{Files, Source, Tree};
 use purebin_posix::{fd, mem, process, thread};
 use purebin_run::{Run, Tool, Value, first_failure, shown, wait};
 
@@ -57,8 +57,8 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
     cache.use_for_runs();
     println!("== two tools, then their input edited");
     let hits = hits(k);
-    let (argv, argv_report) = argv(k);
-    let (labelled, labelled_report) = labelled(k);
+    let argv = argv(k);
+    let labelled = labelled(k);
     let k_mounts = mounts_tools(k);
     let value = value(k);
     // Each part's report once it's done, before the next starts.
@@ -66,16 +66,15 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
         hits.await?;
         println!("== runs that differ only in their arguments");
         argv.await?;
-        argv_report();
         println!("== a labelled tool's key");
         labelled.await?;
-        labelled_report();
         println!("== a label for a tool's mounts");
         let (e, f) = mounts_labelled(k_mounts);
         wait(e).await?;
         wait(f).await?;
         for (name, run, what) in [("e", e, "conf2"), ("f", f, "conf, the same label")] {
-            println!("{name} ({what}): status {}, out: {}", shown(run.status()), conf_out(run));
+            let out = conf_out(run).await;
+            println!("{name} ({what}): status {}, out: {out}", shown(run.status()));
         }
         println!("== a value a run depends on");
         value.await
@@ -135,7 +134,7 @@ fn copy(k: &mut Kernel) -> &'static Tool {
 
 /// Part 2: runs of the tool "echo" (`user/echo.rs`, which writes its
 /// argument into `/said.txt`) with argv `one` and `two`, and their report.
-fn argv(k: &mut Kernel) -> (impl Future<Output = Result<(), Failure>> + use<>, impl Fn() + use<>) {
+fn argv(k: &mut Kernel) -> impl Future<Output = Result<(), Failure>> + use<> {
     let echo = Tool::new(k, "/bin/echo", c_syscalls).mount_read_only(
         "/bin",
         Tree::empty().file("/echo", purebin_machine::include_aligned!("../bin/echo")),
@@ -143,8 +142,9 @@ fn argv(k: &mut Kernel) -> (impl Future<Output = Result<(), Failure>> + use<>, i
     let a = echo.run(&["one"]);
     let b = echo.run(&["two"]);
     let runs = [a, b];
-    (async move { first_failure(&runs).await }, move || {
-        let said = b.output().tree().read("/said.txt");
+    async move {
+        first_failure(&runs).await?;
+        let said = purebin_run::tree(b.output()).await?.read("/said.txt");
         let said = said.as_deref().unwrap_or(b"(nothing)\n");
         println!("b said: {}", str::from_utf8(said).unwrap_or("?").trim_end());
         println!(
@@ -154,13 +154,12 @@ fn argv(k: &mut Kernel) -> (impl Future<Output = Result<(), Failure>> + use<>, i
             b.executions(),
             b.hits()
         );
-    })
+        Ok(())
+    }
 }
 
 /// Part 3: four labelled tools "conf", and their report.
-fn labelled(
-    k: &mut Kernel,
-) -> (impl Future<Output = Result<(), Failure>> + use<>, impl Fn() + use<>) {
+fn labelled(k: &mut Kernel) -> impl Future<Output = Result<(), Failure>> + use<> {
     let elf = purebin_machine::include_aligned!("../bin/conf");
     let a = conf(k, elf, b"one\n");
     let b = conf(k, elf, b"one\n");
@@ -171,23 +170,26 @@ fn labelled(
         b"one\n",
     );
     let runs = [a, b, c, d];
-    (async move { first_failure(&runs).await }, move || {
+    async move {
+        first_failure(&runs).await?;
         for (name, run, what) in [
             ("a", a, "the first"),
             ("b", b, "the same"),
             ("c", c, "another /etc/conf.txt"),
             ("d", d, "another binary"),
         ] {
-            println!("{name} ({what}): status {}, out: {}", shown(run.status()), conf_out(run));
+            let out = conf_out(run).await;
+            println!("{name} ({what}): status {}, out: {out}", shown(run.status()));
         }
-    })
+        Ok(())
+    }
 }
 
 /// What `run` of "conf" wrote, else `-`.
-fn conf_out(run: &'static Run) -> String {
-    run.output()
-        .tree()
-        .read("/conf.txt")
+async fn conf_out(run: &'static Run) -> String {
+    let out = purebin_run::tree(run.output()).await;
+    out.ok()
+        .and_then(|t| t.read("/conf.txt"))
         .map(|b| String::from_utf8_lossy(&b[..]).trim_end().into())
         .unwrap_or(String::from("-"))
 }

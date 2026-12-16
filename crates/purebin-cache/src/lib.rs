@@ -53,16 +53,16 @@
 //!   - A level-1 key, a shape, and the read sets found in those ways
 //!     ([`Reads`]: paths, kinds, sizes, content hashes, misses; one per
 //!     input, each by its hash) give a level-2 key. Its record is the
-//!     result: the output tree's hash and how many bytes its files hold,
-//!     the exit status and the terminal output.
+//!     result: the output tree's hash, the exit status and the terminal
+//!     output.
 //!   - A tree's hash gives the key of its contents' record, `tree
 //!     <sha256> <size>` (its manifest). It's written when the tree is
-//!     used, unless the host has it: a small output (up to 1 MiB of files)
-//!     when it's stored, else the part of an output an execution has as
-//!     an input and reads (`Engine::keep`, from the first read: `Var::used`),
-//!     all of it or the tree at a path of it (`purebin_posix::fs::at`),
-//!     under that part's own hash, once the cache is next polled. What
-//!     nobody reads isn't written.
+//!     used, unless the host has it: the part of an output an execution
+//!     has as an input and reads (from the first read), a map looks at or
+//!     the harness asks for (`purebin_run::tree`), all of it or the tree
+//!     at a path of it (`purebin_posix::fs::at`), under that part's own
+//!     hash, once the cache is next polled (`Engine::keep`, `Var::used`).
+//!     What nobody reads isn't written.
 //!   - A tree's hash and a path give the key of a record holding the hash
 //!     of the tree at that path, written with that part's contents. A
 //!     later boot then knows the part's identity without its contents
@@ -109,14 +109,11 @@
 //! **What's stored of a tree.** A tree's contents are stored for a later
 //! boot only where something needs them; a hit needs only its record
 //! (the output's hash, the read sets).
-//! - Only a tree that's used is stored: one an execution reads, or the
-//!   harness (`Tree::read`, an export).
+//! - Only a tree that's used is stored: one an execution reads, a map
+//!   looks at, or the harness asks for (`purebin_run::tree`).
 //! - Only the part that's used: for a consumer of a part of an output
 //!   (`purebin_posix::fs::at`), that subtree, under its own hash, not the
 //!   whole output.
-//! - Nothing of a part of a small output (up to 1 MiB of files): the
-//!   output is stored with its result and read whole with a hit, so its
-//!   parts and their identities are known from it.
 //! - A part is stored whole once anything in it is read: it's the unit
 //!   the harness named, and smaller units are what packs already are.
 //! - What made a tree decides: a run's output (executed or a hit) knows
@@ -136,27 +133,25 @@
 //! lookup read goes with it, but blobs many lookups read (read sets,
 //! manifests' chunks) are kept for the boot and read once.
 //!
-//! **Trees.** A large hit's tree is known by its hash alone
+//! **Trees.** A hit's tree is known by its hash alone
 //! (`Tree::stored_in_parts`). A run that needs it, to decide or to execute, waits
 //! while its manifest is read (`Cache::trees`); if it can't be read, it's
-//! lost and its run made again (`Var::lost`). A result whose blob the host
-//! lost is a miss. A program that opens a file whose bytes can't be had is
+//! lost and its run made again (`Var::lost`). A result whose tree was found lost
+//! is a miss. A program that opens a file whose bytes can't be had is
 //! aborted; the producer of that file executes again, then the program's
 //! run. With nothing to make the file again, the open fails with `EIO`
 //! (`programs/lost-blob`). A tree read has its files by hash and size, so
 //! its hash, and what runs read of it, are known without their bytes. A
 //! blob (a pack, a large file) is read when a program opens one of its
-//! files, and the open waits (`purebin_posix::fs::Fetch`). A small hit's
-//! tree (up to 1 MiB of files, its result says) is read whole with the
-//! hit, and any other tree of up to 1 MiB of blobs at once: the harness
-//! reads results' files (`Tree::read`) and can't wait. A tree read from
+//! files, and the open waits (`purebin_posix::fs::Fetch`). The
+//! harness reads files without waiting (`Tree::read`), so it's given a
+//! tree once all of it is here (`purebin_run::tree`). A tree read from
 //! the host, or a part of one (a hit's output an execution uses), is
 //! stored again by its manifest's lines under that part's path, which say
 //! where its files are, not by their bytes: the cache keeps the manifests
 //! it read for the boot. Any other tree is stored by its files' bytes: a
 //! run's output holds what it wrote, with its bytes. A tree mixing the
-//! two, such as a checkout cut from a hit's clone (`purebin_git`), isn't
-//! stored (`EIO`).
+//! two is stored only if all its bytes are here, else not (`EIO`).
 //!
 //! Shortcuts:
 //! - The kernel image hash changes with every rebuild of the kernel, so a
@@ -168,11 +163,9 @@
 //! - A hit's manifest is read whole; its directories could be read as
 //!   they're opened.
 //! - A blob is read when first opened, one wait each; nothing reads ahead.
-//! - A small output (up to 1 MiB of files) is stored with its result,
-//!   used or not, since a hit reads it whole.
-//! - The harness's reads of an output (`Tree::read`, an export) don't
-//!   count as its use: a tree doesn't know what made it, so that would
-//!   take an API that reads through the variable.
+//! - A harness that reads a run's `output().tree()` itself, not through
+//!   `purebin_run::tree`, doesn't count as its use: a tree doesn't know
+//!   what made it. A later boot's hit can't have its files then.
 
 #![no_std]
 
@@ -265,30 +258,6 @@ macro_rules! host_cache {
 const PACKED: usize = 64 << 10;
 /// A pack's most bytes.
 const PACK_MAX: usize = 4 << 20;
-/// A stored tree with up to this many bytes is read whole at once
-/// ([`read_whole`]). A larger one's files are read when a program opens
-/// them ([`Cache::tree`]).
-const EAGER: u64 = 1 << 20;
-
-/// True if a stored tree of `bytes` is read whole with its manifest: a
-/// hit's measured by its files ([`Stored`]), any other tree's by its
-/// blobs ([`Read::BySize`]).
-fn read_whole(bytes: u64) -> bool {
-    bytes <= EAGER
-}
-
-/// How [`Cache::tree`] reads a tree's files.
-#[derive(Clone, Copy)]
-enum Read {
-    /// All of them, with the manifest: the caller decided. A hit decides
-    /// by its result's measure ([`Cache::result`]), and its tree must then
-    /// be read whole whatever its blobs hold (files in another tree's
-    /// packs), or the harness would find its files missing.
-    Whole,
-    /// All of them if its blobs hold up to [`EAGER`] bytes, else each when
-    /// a program opens it.
-    BySize,
-}
 /// A manifest's chunks' expected size ([`Cache::put_lines`]). A manifest
 /// of up to this many bytes is one blob.
 const CHUNK: usize = 64 << 10;
@@ -335,10 +304,6 @@ pub struct Cache {
     /// start if a run stored it. One found lost stays so until it's stored
     /// again ([`StoredTree::lost`]).
     trees: RefCell<BTreeMap<[u8; 32], Rc<StoredTree>>>,
-    /// The outputs a hit reads whole ([`read_whole`]), by hash: their
-    /// results' records are all a later boot needs of them, so nothing is
-    /// stored of their parts ([`keep`](Engine::keep)).
-    whole: RefCell<BTreeSet<[u8; 32]>>,
     /// The `(hash, path)` records the host has ([`keep`](Engine::keep)).
     kept_at: RefCell<BTreeSet<Vec<u8>>>,
     /// Parts of outputs used, to keep ([`keep`](Engine::keep)): stored
@@ -481,7 +446,6 @@ pub fn open(k: &mut Kernel, net: &'static Net, _rec: &'static HostCache) -> &'st
         evicted: RefCell::default(),
         kept: RefCell::default(),
         trees: RefCell::default(),
-        whole: RefCell::default(),
         kept_at: RefCell::default(),
         to_keep: RefCell::default(),
         loaded: Cell::new(0),
@@ -700,25 +664,12 @@ impl Cache {
             self.results.borrow_mut().insert(l2.to_vec(), result);
         }
         let result = self.results.borrow()[l2].clone();
-        if read_whole(result.bytes) {
-            self.whole.borrow_mut().insert(result.output);
-        }
         let hash = result.output;
-        let known = self.trees.borrow().get(&hash).cloned();
-        if known.as_ref().is_some_and(|t| t.lost()) {
+        let tree = self.stored(hash);
+        if tree.lost() {
             return Poll::Ready(None); // its files can't all be had
         }
-        // A small one's contents are read with the hit, a large one's when
-        // a run needs them.
-        if read_whole(result.bytes) && !known.is_some_and(|t| t.is_here()) {
-            let read = ready!(self.contents(l, &hash, Read::Whole));
-            let there = read.is_some();
-            self.put_stored(StoredTree::read(self, hash, read));
-            if !there {
-                return Poll::Ready(None);
-            }
-        }
-        Poll::Ready(Some((result, self.stored(hash).tree())))
+        Poll::Ready(Some((result, tree.tree())))
     }
 
     /// For tests: acts as if the host lost the blob with SHA-256 `hash`
@@ -732,7 +683,7 @@ impl Cache {
         self.trees.borrow_mut().clear();
     }
 
-    /// For tests: how many large hits' outputs' contents were read,
+    /// For tests: how many hits' outputs' contents were read,
     /// because a run needed them.
     #[doc(hidden)]
     pub fn contents_read(&self) -> usize {
@@ -748,15 +699,10 @@ impl Cache {
 
     /// The tree whose hash is `hash`, from its contents' record
     /// ([`put_contents`](Self::put_contents)), with the blobs its files
-    /// are in, read as `read` says.
-    fn contents(
-        &self,
-        l: &Rc<Lookup>,
-        hash: &[u8; 32],
-        read: Read,
-    ) -> Poll<Option<(Tree, ReadFrom)>> {
+    /// are in.
+    fn contents(&self, l: &Rc<Lookup>, hash: &[u8; 32]) -> Poll<Option<(Tree, ReadFrom)>> {
         let got = match self.named(l, &contents_key(hash), "tree ") {
-            Poll::Ready(Some(r)) => match self.tree(l, &r.text(), read) {
+            Poll::Ready(Some(r)) => match self.tree(l, &r.text()) {
                 Poll::Ready(Some((tree, _))) if tree.hash() != *hash => {
                     purebin_machine::klog!(
                         "cache: the tree stored as {} doesn't have that hash",
@@ -886,8 +832,7 @@ impl Cache {
     /// `hash` (a stored output, or a part of one an execution used).
     #[doc(hidden)]
     pub fn stored_tree(&self, l: &Rc<Lookup>, hash: &[u8; 32]) -> Poll<Option<Tree>> {
-        self.contents(l, hash, Read::BySize)
-            .map(|t| t.map(|(tree, _)| tree))
+        self.contents(l, hash).map(|t| t.map(|(tree, _)| tree))
     }
 
     /// The file stored under `key` ([`put_named_blob`](Self::put_named_blob)).
@@ -910,11 +855,12 @@ impl Cache {
     #[doc(hidden)]
     pub fn named_tree(&'static self, l: &Rc<Lookup>, key: &[u8]) -> Poll<Option<Tree>> {
         match self.named(l, key, "tree ") {
-            Poll::Ready(Some(r)) => self.tree(l, &r.text(), Read::BySize).map(|t| {
+            Poll::Ready(Some(r)) => self.tree(l, &r.text()).map(|t| {
                 let (tree, from) = t?;
                 // What is made of it is stored by its manifest.
-                let read = Some((tree.clone(), from));
-                self.put_stored(StoredTree::read(self, tree.hash(), read));
+                let here = future::ready(Ok(tree.clone()));
+                let from = Rc::new(OnceCell::from(from));
+                self.put_stored(StoredTree::new(self, tree.hash(), here, from));
                 Some(tree)
             }),
             other => other.map(|_| None),
@@ -950,7 +896,7 @@ impl Cache {
         reads: &[ReadSet],
         status: u32,
         terminal: &[u8],
-    ) -> Result<(), Errno> {
+    ) {
         let mut refs = b"refs\n".to_vec();
         let mut shapes = Vec::new();
         for set in reads.iter().map(ReadSet::shape) {
@@ -966,20 +912,11 @@ impl Cache {
         self.shape_sets
             .borrow_mut()
             .insert(shape.clone(), Rc::from(shapes));
-        // Small contents are stored now, since a hit reads them whole. A
-        // larger output's are stored once an execution uses it
-        // ([`keep`](Engine::keep)).
-        let bytes = tree_bytes(output)?;
-        if read_whole(bytes) {
-            self.whole.borrow_mut().insert(output.hash());
-            self.put_contents(output, output, b"")?;
-        }
         // Its end, as runs keep it: the record stays within one message
         // (`cycle::RESULT_MAX`) whatever the engine is given.
         let terminal = &terminal[terminal.len().saturating_sub(TERMINAL_KEPT)..];
         let result = Stored {
             output: output.hash(),
-            bytes,
             status,
             terminal: terminal.to_vec(),
         };
@@ -1007,7 +944,6 @@ impl Cache {
                 .or_default()
                 .push(shape);
         }
-        Ok(())
     }
 
     /// Writes `data` as `dir/name` once the writes before it are done: a
@@ -1147,14 +1083,8 @@ impl Cache {
     /// The tree whose manifest `manifest` refers to ([`Ref`]), read from
     /// the manifest and its chunks ([`put_lines`](Self::put_lines)). Its
     /// files' bytes are read when a program opens one ([`Blob`]: a file's
-    /// own blob, or a pack, read once for all its files), or at once as
-    /// `read` says.
-    fn tree(
-        &self,
-        l: &Rc<Lookup>,
-        manifest: &[u8],
-        read: Read,
-    ) -> Poll<Option<(Tree, ReadFrom)>> {
+    /// own blob, or a pack, read once for all its files).
+    fn tree(&self, l: &Rc<Lookup>, manifest: &[u8]) -> Poll<Option<(Tree, ReadFrom)>> {
         let Some(r) = Ref::parse(manifest) else {
             return Poll::Ready(None);
         };
@@ -1217,7 +1147,6 @@ impl Cache {
                     cache: l.cache,
                     r: blob,
                     parts: RefCell::default(),
-                    got: OnceCell::new(),
                 });
                 (blob.clone(), blob.load())
             });
@@ -1232,27 +1161,6 @@ impl Cache {
         let hashes: Vec<Vec<u8>> = blobs.keys().cloned().collect();
         if self.lost_any(&hashes) {
             return Poll::Ready(None);
-        }
-        let whole = match read {
-            Read::Whole => true,
-            Read::BySize => read_whole(blobs.values().map(|(b, _)| b.r.size).sum()),
-        };
-        if whole {
-            // Read with the manifest, by this lookup.
-            let mut pending = false;
-            for (b, _) in blobs.values() {
-                match l.blob(&b.r) {
-                    Poll::Pending => pending = true,
-                    Poll::Ready(data) => {
-                        if b.fill(data.as_deref().map(|d| &d[..])).is_none() {
-                            return Poll::Ready(None);
-                        }
-                    }
-                }
-            }
-            if pending {
-                return Poll::Pending;
-            }
         }
         let from = ReadFrom {
             manifest: r,
@@ -1349,21 +1257,21 @@ impl Engine for Cache {
         output: &Tree,
         reads: &[ReadSet],
         terminal: &[u8],
-    ) -> Result<(), Errno> {
+    ) {
         let (l1, per) = self.key(key);
         per.flight.runner.set(None);
         let Ended::Exited(status) = ended else {
-            return Ok(());
+            return;
         };
-        self.store_result(&l1, output, reads, status, terminal)
+        self.store_result(&l1, output, reads, status, terminal);
     }
     /// Stores the hash of the tree at `path` of `output`, if that's a part
     /// of it, under `output`'s hash and `path`; and if its contents were
     /// used, those under the part's own hash; unless the host has them (a
     /// hit's). A later boot then has the part's identity without its
     /// contents, and its contents without the rest
-    /// ([`Cache::stored_part`]). Nothing is stored of a part of a small
-    /// output: a hit reads it whole. If they can't be had, a later boot's execution using them makes them again.
+    /// ([`Cache::stored_part`]). If they can't be had, a later boot's
+    /// execution using them makes them again.
     /// Called in the read that used it, it only notes it: storing walks
     /// the tree, and is done when the cache is next polled.
     fn keep(&'static self, output: &Tree, path: &[u8], what: Use) {
@@ -1389,10 +1297,8 @@ impl Cache {
 
     /// Stores the part at `path` of `output` ([`keep`](Engine::keep)).
     fn keep_part(&self, output: &Tree, path: &[u8], what: Use) {
-        if !path.is_empty() && self.whole.borrow().contains(&output.hash()) {
-            return; // a hit has it with the whole
-        }
-        // Of a hit not read as a whole, the part was read by its records.
+        // Of a hit whose contents nothing asked for, the part was read by its
+        // records.
         if !output.is_here() {
             return;
         }
@@ -1410,13 +1316,9 @@ impl Cache {
     }
 
     /// Stores the `(hash, path)` record that the tree at `path` of the one
-    /// whose hash is `whole` has hash `part`, unless the host has it or
-    /// a hit reads the whole tree.
+    /// whose hash is `whole` has hash `part`, unless the host has it.
     /// Where nothing is, that's an empty directory's.
     fn keep_hash(&self, whole: &[u8; 32], path: &[u8], part: &[u8; 32]) {
-        if self.whole.borrow().contains(whole) {
-            return;
-        }
         let key = at_key(whole, path);
         if self.kept_at.borrow_mut().insert(key.clone()) {
             self.put(b"ac", &key, [hex(part).as_bytes(), b"\n"].concat());
@@ -1435,7 +1337,7 @@ impl Cache {
             .clone()
     }
 
-    /// Puts a tree that was read, or can't be had, in its place.
+    /// Puts a tree that is here in its place.
     fn put_stored(&self, tree: StoredTree) {
         let _ = tree.contents.clone().now_or_never(); // here from now on
         self.trees.borrow_mut().insert(tree.hash, Rc::new(tree));
@@ -1554,7 +1456,10 @@ impl StoredTree {
         let from = Rc::new(OnceCell::new());
         let read_from = from.clone();
         let contents = async move {
-            let read = cache.reading(|l| cache.contents(l, &hash, Read::BySize));
+            if hash == Tree::empty().hash() {
+                return Ok(Tree::empty()); // not stored: the hash says it all
+            }
+            let read = cache.reading(|l| cache.contents(l, &hash));
             let (tree, from) = read.await.ok_or(Lost)?;
             let _ = read_from.set(from);
             cache.loaded.set(cache.loaded.get() + 1);
@@ -1563,24 +1468,11 @@ impl StoredTree {
         StoredTree::new(cache, hash, contents, from)
     }
 
-    /// One that was `read`, or can't be had.
-    fn read(cache: &'static Cache, hash: [u8; 32], read: Option<(Tree, ReadFrom)>) -> StoredTree {
-        let (tree, from) = match read {
-            Some((tree, from)) => (Ok(tree), OnceCell::from(from)),
-            None => (Err(Lost), OnceCell::new()),
-        };
-        StoredTree::new(cache, hash, future::ready(tree), Rc::new(from))
-    }
-
     /// Its tree, and the trees at its paths by their records.
     fn tree(self: Rc<Self>) -> Tree {
         Tree::stored_in_parts(self.hash, self.contents.clone(), move |path| {
             self.cache.part_of(&self, path.to_vec())
         })
-    }
-
-    fn is_here(&self) -> bool {
-        matches!(self.contents.peek(), Some(Ok(_)))
     }
 
     /// True if it can't be had, or a blob its files are in was lost, or
@@ -1603,18 +1495,6 @@ fn at_key(hash: &[u8; 32], path: &[u8]) -> Vec<u8> {
 /// is `hash`.
 fn contents_key(hash: &[u8; 32]) -> Vec<u8> {
     ac_key("contents", [&hash[..]])
-}
-
-/// How many bytes `tree`'s files hold, counted without fetching them.
-fn tree_bytes(tree: &Tree) -> Result<u64, Errno> {
-    let view = tree.view();
-    let bytes = fs::walk(&view)?
-        .iter()
-        .map(|&(_, node)| view.stat(node))
-        .filter(|st| st.file_type() != S_IFDIR && st.file_type() != S_IFLNK)
-        .map(|st| st.size as u64)
-        .sum();
-    Ok(bytes)
 }
 
 /// A level-1 key's execution in flight and lookup going on.
@@ -1708,14 +1588,9 @@ struct Blob {
     r: Ref,
     /// Where each of its files is in it, and its bytes' SHA-256: a
     /// manifest's `p` line names the file and the place apart, so a wrong
-    /// offset would be wrong bytes under the file's hash ([`fill`]
-    /// checks).
-    ///
-    /// [`fill`]: Self::fill
+    /// offset would be wrong bytes under the file's hash
+    /// ([`files`](Self::files) checks).
     parts: RefCell<Vec<(Range<usize>, [u8; 32])>>,
-    /// Its files' bytes once read: by its [`load`](Self::load), or with
-    /// the manifest (a tree read whole). `None` if it's missing or damaged.
-    got: OnceCell<Option<Rc<[Bytes]>>>,
 }
 
 /// A blob's files' bytes, to come ([`Blob::load`]), [`Lost`] if it's
@@ -1724,20 +1599,16 @@ type BlobBytes = Shared<LocalBoxFuture<'static, Result<Rc<[Bytes]>, Lost>>>;
 
 impl Blob {
     /// Its files' bytes: once a file is opened, read by a lookup of its
-    /// own, unless they came with the manifest (filled before any file's
-    /// future is polled: in the same [`Cache::tree`] call).
+    /// own.
     fn load(self: Rc<Self>) -> BlobBytes {
         async move {
-            if self.got.get().is_none() && !self.cache.evicted.borrow().contains(&self.r.hash) {
-                let data = self.cache.reading(|l| {
-                    l.on_demand.set(true);
-                    l.take(&self.r)
-                });
-                let data = data.await;
-                self.fill(data.as_deref());
-            }
-            // Already filled, or missing (evicted).
-            self.fill(None).clone().ok_or(Lost)
+            let evicted = self.cache.evicted.borrow().contains(&self.r.hash);
+            let data = self.cache.reading(|l| {
+                l.on_demand.set(true);
+                l.take(&self.r)
+            });
+            let data = if evicted { None } else { data.await };
+            self.files(data.as_deref()).ok_or(Lost)
         }
         .boxed_local()
         .shared()
@@ -1749,27 +1620,25 @@ impl Blob {
     /// recorded lost: a miss for every tree in it this boot, never a
     /// wrong byte. A part that is the whole blob under the blob's own
     /// hash (an `f` line) isn't hashed again.
-    fn fill(&self, data: Option<&[u8]>) -> &Option<Rc<[Bytes]>> {
-        self.got.get_or_init(|| {
-            let parts = self.parts.borrow();
-            let own = unhex(&self.r.hash);
-            let ok = |d: &[u8], (at, sha): &(Range<usize>, [u8; 32])| {
-                at.end <= d.len()
-                    && (*at == (0..d.len()) && own == Some(*sha) || sha256(&d[at.clone()]) == *sha)
-            };
-            let got = data.filter(|d| parts.iter().all(|p| ok(d, p))).and_then(|d| {
-                Bytes::pack(&parts.iter().map(|(at, _)| &d[at.clone()]).collect::<Vec<_>>())
-                    .map(Rc::from)
-            });
-            if got.is_none() {
-                purebin_machine::klog!(
-                    "cache: blob {} missing or damaged: its files can't be read",
-                    String::from_utf8_lossy(&self.r.hash)
-                );
-                self.cache.lost.borrow_mut().insert(self.r.hash.clone());
-            }
-            got
-        })
+    fn files(&self, data: Option<&[u8]>) -> Option<Rc<[Bytes]>> {
+        let parts = self.parts.borrow();
+        let own = unhex(&self.r.hash);
+        let ok = |d: &[u8], (at, sha): &(Range<usize>, [u8; 32])| {
+            at.end <= d.len()
+                && (*at == (0..d.len()) && own == Some(*sha) || sha256(&d[at.clone()]) == *sha)
+        };
+        let got = data.filter(|d| parts.iter().all(|p| ok(d, p))).and_then(|d| {
+            Bytes::pack(&parts.iter().map(|(at, _)| &d[at.clone()]).collect::<Vec<_>>())
+                .map(Rc::from)
+        });
+        if got.is_none() {
+            purebin_machine::klog!(
+                "cache: blob {} missing or damaged: its files can't be read",
+                String::from_utf8_lossy(&self.r.hash)
+            );
+            self.cache.lost.borrow_mut().insert(self.r.hash.clone());
+        }
+        got
     }
 }
 
@@ -1855,10 +1724,11 @@ fn level2(l1: &[u8], shape: &[u8], reads: &[ReadSet]) -> Vec<u8> {
 }
 
 /// The version of how [`ac_key`] encodes a key's parts, and of what a
-/// record promises: the contents of a part read are stored under its own
-/// hash, which its `(hash, path)` record holds. A key made in another
+/// record promises: the contents of an output, or of a part of it, are
+/// stored under its own hash once used, and a part's `(hash, path)` record
+/// holds that hash. A key made in another
 /// version is another key, so its record is a miss, never misread.
-const KEYS: &str = "parts stored on their own";
+const KEYS: &str = "contents stored once used";
 
 /// The key (hex) in `ac` of a record of kind `kind` about `parts`: the
 /// hash of [`KEYS`], the kind and the parts, each after its length, so
@@ -1874,23 +1744,20 @@ fn ac_key<'a>(kind: &'a str, parts: impl IntoIterator<Item = &'a [u8]>) -> Vec<u
 }
 
 /// A stored execution's result: its output tree, exit status and terminal
-/// output. The tree is its hash, under which its contents are stored, and
-/// how many bytes its files hold.
+/// output. The tree is its hash, under which its contents are stored.
 #[derive(Clone)]
 struct Stored {
     output: [u8; 32],
-    bytes: u64,
     status: u32,
     terminal: Vec<u8>,
 }
 
 impl Stored {
-    /// `output <sha256> <bytes>`, `status <n>`, `terminal <len>` and `len` bytes.
+    /// `output <sha256>`, `status <n>`, `terminal <len>` and `len` bytes.
     fn bytes(&self) -> Vec<u8> {
         let mut r = format!(
-            "output {} {}\nstatus {}\nterminal {}\n",
+            "output {}\nstatus {}\nterminal {}\n",
             hex(&self.output),
-            self.bytes,
             self.status,
             self.terminal.len()
         )
@@ -1908,15 +1775,12 @@ impl Stored {
             *at = end + 1;
             Some(text)
         };
-        let (output, bytes) = line(&mut at)?.strip_prefix("output ")?.split_once(' ')?;
-        let output = unhex(output.as_bytes())?;
-        let bytes = bytes.parse().ok()?;
+        let output = unhex(line(&mut at)?.strip_prefix("output ")?.as_bytes())?;
         let status = line(&mut at)?.strip_prefix("status ")?.parse().ok()?;
         let len: usize = line(&mut at)?.strip_prefix("terminal ")?.parse().ok()?;
         let terminal = r.get(at..at + len)?.to_vec();
         Some(Stored {
             output,
-            bytes,
             status,
             terminal,
         })

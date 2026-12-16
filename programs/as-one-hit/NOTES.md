@@ -11,13 +11,13 @@ another input: the last one's `/out`, still here, doesn't do); `sum` (`cache-tre
 and the input at `/in/src`. The input moves through three versions
 (a `Source` setup's `async` block sets to each):
 
-1. both execute. `make`'s output is over 1 MiB: its record holds its
-   hash. Once `sum` reads its `/out` (`Var::used`), that part's
-   contents are stored under its own hash, and its hash under the
-   output's hash and the path (`Engine::keep`, a `(hash, path)`
-   record). The rest of the output isn't, though a run of `make` given
-   all of it (`again`, at `/given`) executes first: it doesn't read it
-   (the harness checks: `Cache::contents_kept`);
+1. both execute. `make`'s record holds its output's hash. Once `sum`
+   reads its `/out` (`Var::used`), that part's contents are stored under
+   its own hash, and its hash under the output's hash and the path
+   (`Engine::keep`, a `(hash, path)` record). The rest of the output
+   isn't, though a run of `make` given all of it (`again`, at `/given`)
+   executes first: it doesn't read it (the harness checks:
+   `Cache::contents_kept`);
 2. `/make.txt` edited: both execute again;
 3. `/make.txt` back, and this boot's results forgotten (`Cache::evict`
    of a blob nobody has: results are read from the host again). `make`'s
@@ -61,17 +61,17 @@ executes for the second though its `/out` is the same: the overlay is
 another. Back at the first version, this boot's results forgotten, both
 hit: nothing is fetched or made again to learn the folder's identity.
 
-Last, a small output: `small` (`sum` with an argument, which writes that
-file) writes `/out/new.txt`, 8 bytes, and `reads_small` (`sum`) reads its
-`/out`. Outputs up to 1 MiB are stored whole with their result and read
-whole with a hit, so nothing is stored of the part (the harness checks:
-`Cache::contents_kept`). A harness whose one run reads thousands of small
-outputs (a map's) would otherwise write three entries for each, in every
-boot, and lookups wait for writes. `small` executes again
-once the file is there before. Back at the first version, this boot's
-results forgotten and the consumer's other input changed, `small` hits
-and the consumer executes over the part of the output read with the
-hit.
+Last, code that can't wait for contents. A map is over the output of
+`writes` (`sum` with an argument, which writes `/out/new.txt`). Back at
+the first version, this boot's results forgotten, `writes` hits, and the
+map calls its mapping once the output's names came from the host: they
+were stored when the map first looked. Then setup reads a file of
+`part`'s input through an overlay with `part`'s output, which has
+nothing there. It's a layer all the same, so it's stored: forgotten, it
+hits. At the end it reads `part`'s `/outside.txt` (`purebin_run::tree`).
+Only `/out` was stored of that output, so its hit can't be had whole and
+`part` executes again. Read once, all of it is stored: the second time
+it hits.
 
 `expected.txt` is the kernel's output (checked by hand: the counts of
 each phase after a forgotten result).

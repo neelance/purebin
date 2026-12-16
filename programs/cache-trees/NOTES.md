@@ -2,19 +2,18 @@
 
 Kernel for trees stored in the action cache and read back from the host,
 with no program of its own. The harness makes a tree of 3084 entries
-(3000 small files in 40 directories, which go into packs; a 400 KiB file,
-a blob of its own; three symbolic links, two with names that aren't
-UTF-8: over 1 MiB of blobs, so a tree read
-back has its files fetched when opened, `EAGER`), so its manifest is larger than a
-chunk (`purebin_cache`, `CHUNK`): it is stored in chunks and a
-list of them. The same tree without `/pkg-07` is stored too: most of its
-chunks are the first tree's. Each is stored under a key made from its
-hash (`Cache::put_named_tree`, as `purebin_git` stores a checkout) and
-read back (`Cache::named_tree`, which always asks the host: no tree is
-kept in memory for it); the output says whether what was read has the
-tree's hash (known from the manifest, without the files' bytes), and
-how many files it has (counted without fetching any).
-`expected.txt` was written by hand.
+(3000 small files in 40 directories, which go into packs; a 400 KiB
+file, a blob of its own; three symbolic links, two with names that
+aren't UTF-8), so its manifest is larger than a chunk (`purebin_cache`,
+`CHUNK`): it is stored in chunks and a list of them. The same tree
+without `/pkg-07` is stored too: most of its chunks are the first
+tree's. Each is stored under a key made from its hash
+(`Cache::put_named_tree`, as `purebin_git` stores a checkout) and read
+back (`Cache::named_tree`, which always asks the host: no tree is kept
+in memory for it); the output says whether what was read has the tree's
+hash (known from the manifest, without the files' bytes), and how many
+files it has (counted without fetching any). `expected.txt` was written
+by hand.
 
 Then the second tree as read back, none of its files here (nothing has
 read its packs yet), is stored again under a key of its own and read
@@ -47,10 +46,10 @@ computed on the Mac from the same files.
 Last, a tree of one file is stored with a `p` line that puts the file
 at the start of `/large.bin`'s blob, where other bytes are (a manifest
 the harness writes itself: what a damaged or forged one would hold).
-Read back, the slice doesn't have the file's hash, so the tree isn't read
-back; without that check it was, with `/large.bin`'s bytes as the file's.
-It comes last because the blob is then lost for the boot (a miss for any
-tree in it).
+The manifest reads back, but the slice doesn't have the file's hash, so
+the file's bytes can't be had (`purebin_run::tree` fails); without that
+check they would be `/large.bin`'s. It comes last because the blob is
+then lost for the boot.
 
 The keys and blobs are the same in every boot and every test (the key is
 the tree's hash), so a later boot reads what an earlier one wrote: the

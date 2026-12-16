@@ -321,6 +321,23 @@ impl Run {
         }
     }
 
+    /// Its [`outcome`](Self::outcome) with its whole output here
+    /// ([`Tree::whole`]), for a node that reads it; until then, the node's
+    /// step. One that can't be had is made again. (A harness:
+    /// [`tree`](crate::tree).)
+    #[doc(hidden)]
+    pub fn whole_outcome(&self) -> Result<(Result<(), Failure>, Tree), Step> {
+        let (status, output) = self.outcome().ok_or(Step::Waits)?;
+        match output.whole() {
+            Poll::Pending => Err(Step::WaitsOutside),
+            Poll::Ready(Ok(())) => Ok((status, output)),
+            Poll::Ready(Err(Lost)) => {
+                self.lost();
+                Err(Step::Moved)
+            }
+        }
+    }
+
     /// Its output as a variable, ready once the run is ready and succeeded.
     /// `run.into()` gives the same, as an input or a mount.
     pub fn output(&'static self) -> &'static RunOutput {

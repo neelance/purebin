@@ -1450,10 +1450,8 @@ impl Worker {
         };
         let reads: Vec<ReadSet> = self.reads.iter().map(|r| r.read_set()).collect();
         let stored = &reads[run.stage.covered..];
-        if !run.stops
-            && let Err(e) = engine().store(&run.started_key(), ended, &output, stored, &terminal)
-        {
-            purebin_machine::klog!("{}: storing `{label}` failed: errno {}", run.name(), e.0);
+        if !run.stops {
+            engine().store(&run.started_key(), ended, &output, stored, &terminal);
         }
         process.release_when_idle();
         {
@@ -1507,22 +1505,12 @@ impl Worker {
         };
         // An abort is no result: the engine only ends the claim (a
         // startup has none).
-        if !run.stops
-            && let Err(e) = engine().store(
-            &run.started_key(),
-            Ended::Aborted(purebin_machine::Abort {
+        if !run.stops {
+            let cancelled = Ended::Aborted(purebin_machine::Abort {
                 why: CANCELLED,
                 retry: true,
-            }),
-            &Tree::empty(),
-            &[],
-            &[],
-        ) {
-            purebin_machine::klog!(
-                "tool {}: ending a cancelled execution's claim failed: errno {}",
-                self.shape.name,
-                e.0
-            );
+            });
+            engine().store(&run.started_key(), cancelled, &Tree::empty(), &[], &[]);
         }
         program.abort(CANCELLED, true);
         program.release_when_idle();
