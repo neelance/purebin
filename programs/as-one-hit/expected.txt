@@ -9,3 +9,14 @@ make: ran 2x, 1 hits; sum: ran 2x, 1 hits; make's contents read 0x
 -- /sum.txt edited; this boot's results forgotten
 sum: 4 files, 1572887 bytes, fnv 8e31cc3e064cff32
 make: ran 2x, 1 hits; sum: ran 3x, 1 hits; make's contents read 1x
+-- part: the first version
+sum: 1 files, 1572864 bytes, fnv e652af6d208e53a0
+part: ran 1x, 0 hits; its consumer: ran 1x, 0 hits
+-- part: the second, only /outside.txt differs
+part: ran 2x, 0 hits; its consumer: ran 1x, 0 hits
+-- part: the third, so too
+part: ran 3x, 0 hits; its consumer: ran 1x, 0 hits
+-- part: the first again, results forgotten: its /out was read
+part: ran 3x, 1 hits; its consumer: ran 1x, 1 hits
+-- part: the second again, results forgotten: its /out was compared
+part: ran 3x, 2 hits; its consumer: ran 1x, 2 hits

@@ -30,5 +30,16 @@ and the input at `/in/src`. The input moves through three versions
    the `(hash, path)` record holds, from that part's own contents
    (`Load::load_at`): read once.
 
-`expected.txt` is the kernel's output (checked by hand: the last
-two phases' counts).
+Then a part that is only compared. `part` (`user/part.rs`) copies its
+input to `/outside.txt` and writes the same `/out/big.bin` for every
+input. Its consumer (`sum` again) is given its `/out`, and its `/none`,
+where nothing is, each cached as one. The input moves through three
+versions: `part` executes for each, its consumer only for the first, as
+`/out` stays the same, so the later outputs' `/out` is never read. Back
+at the first version and then the second, this boot's results forgotten
+each time, `part` hits: the hash of each output's `/out` and `/none` was
+kept when the consumer decided by it (`Use::Identity`), not only when it
+read it. Without that, `part` executes again, in every boot.
+
+`expected.txt` is the kernel's output (checked by hand: the counts of
+each phase after a forgotten result).

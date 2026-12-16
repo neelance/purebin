@@ -203,7 +203,7 @@ use purebin_posix::fs::Load;
 mod cycle;
 use purebin_machine::hash::{hex, sha256};
 use purebin_posix::fd::{S_IFDIR, S_IFLNK};
-use purebin_posix::fs::{FileSystem, Lost, Reads, Tree, TreeBuilder};
+use purebin_posix::fs::{FileSystem, Lost, Reads, Tree, TreeBuilder, Use};
 use purebin_run::execution::TERMINAL_KEPT;
 use purebin_run::{Answer, Engine, RunKey, Set};
 
@@ -339,7 +339,7 @@ pub struct Cache {
     kept_at: RefCell<BTreeSet<Vec<u8>>>,
     /// Parts of outputs used, to keep ([`keep`](Engine::keep)): stored
     /// when the cache is next polled, not in the read that used them.
-    to_keep: RefCell<Vec<(Tree, Vec<u8>)>>,
+    to_keep: RefCell<Vec<(Tree, Vec<u8>, Use)>>,
     /// The manifests of the trees read this boot, by the tree's hash
     /// ([`cut`](Self::cut)). Their blobs are in `shared`.
     manifests: RefCell<BTreeMap<[u8; 32], Ref>>,
@@ -1355,16 +1355,22 @@ impl Engine for Cache {
         let exported: Vec<Vec<u8>> = reads.iter().map(|r| r.export()).collect();
         self.store_result(&l1, output, &exported, status, terminal)
     }
-    /// Stores the contents of the tree at `path` of `output` under that
-    /// part's own hash, and for a part, its hash under `output`'s hash and
-    /// `path`, unless the host has them (a hit's). A later boot then has
-    /// the part's identity without its contents (`TreeLoad::hash_at`), and
-    /// its contents without the rest (`TreeLoad::load_at`). If they can't
+    /// Stores the hash of the tree at `path` of `output`, if that's a part
+    /// of it, under `output`'s hash and `path`; and if its contents were
+    /// used, those under the part's own hash; unless the host has them (a
+    /// hit's). A later boot then has the part's identity without its
+    /// contents (`TreeLoad::hash_at`), and its contents without the rest
+    /// (`TreeLoad::load_at`). If they can't
     /// be had, a later boot's execution using them makes them again.
     /// Called in the read that used it, it only notes it: storing walks
     /// the tree, and is done when the cache is next polled.
-    fn keep(&'static self, output: &Tree, path: &[u8]) {
-        self.to_keep.borrow_mut().push((output.clone(), path.to_vec()));
+    fn keep(&'static self, output: &Tree, path: &[u8], what: Use) {
+        if what == Use::Identity && path.is_empty() {
+            return; // its result has it
+        }
+        self.to_keep
+            .borrow_mut()
+            .push((output.clone(), path.to_vec(), what));
     }
 }
 
@@ -1373,32 +1379,48 @@ impl Cache {
     /// True if there were any.
     fn keep_used(&self) -> bool {
         let used = mem::take(&mut *self.to_keep.borrow_mut());
-        for (output, path) in &used {
-            self.keep_part(output, path);
+        for (output, path, what) in &used {
+            self.keep_part(output, path, *what);
         }
         !used.is_empty()
     }
 
     /// Stores the part at `path` of `output` ([`keep`](Engine::keep)).
-    fn keep_part(&self, output: &Tree, path: &[u8]) {
+    fn keep_part(&self, output: &Tree, path: &[u8], what: Use) {
         let part = match path {
             [] => output.clone(),
             _ => output.at(&String::from_utf8_lossy(path)),
         };
-        // Here once read (a hit's part, loaded on its own: at once).
-        if part.here() != Poll::Ready(Ok(())) || !part.contains("") {
+        // An identity's is here if this boot made it, else its record is
+        // read, or made from the contents (`TreeLoad::hash_at`): nothing
+        // is asked for it here. Contents are here once read (a hit's part,
+        // loaded on its own: at once).
+        let here = match what {
+            Use::Identity => part.is_here(),
+            Use::Contents => part.here() == Poll::Ready(Ok(())),
+        };
+        if !here {
             return;
         }
-        if let Err(e) = self.put_contents(&part, output, path) {
+        if what == Use::Contents
+            && part.contains("")
+            && let Err(e) = self.put_contents(&part, output, path)
+        {
             purebin_machine::klog!("cache: an output's contents can't be stored: {e:?}");
             return;
         }
-        if path.is_empty() {
-            return;
+        if !path.is_empty() {
+            self.keep_hash(&output.hash(), path, &part.hash());
         }
-        let key = at_key(&output.hash(), path);
+    }
+
+    /// Stores the `(hash, path)` record that the tree at `path` of the one
+    /// whose hash is `whole` has hash `part`, unless the host has it.
+    /// Nothing at a path has a hash too.
+    fn keep_hash(&self, whole: &[u8; 32], path: &[u8], part: &[u8; 32]) {
+        let key = at_key(whole, path);
         if self.kept_at.borrow_mut().insert(key.clone()) {
-            self.put(b"ac", &key, [hex(&part.hash()).as_bytes(), b"\n"].concat());
+            self.put(b"ac", &key, [hex(part).as_bytes(), b"\n"].concat());
         }
     }
 }
@@ -1511,11 +1533,14 @@ impl Load for TreeLoad {
     }
 
     /// Read from its `(hash, path)` record, one read and no contents, or
-    /// else from the tree's contents.
+    /// else from the tree's contents, and recorded for the next boot.
     fn hash_at(&self, path: &[u8]) -> Poll<Result<[u8; 32], Lost>> {
         let from_contents = || {
-            self.load()
-                .map_ok(|t| t.at(&String::from_utf8_lossy(path)).hash())
+            self.load().map_ok(|t| {
+                let hash = t.at(&String::from_utf8_lossy(path)).hash();
+                self.cache.keep_hash(&self.hash, path, &hash);
+                hash
+            })
         };
         if let Some(Some(_)) = self.got.get() {
             return from_contents();
@@ -1829,9 +1854,9 @@ fn level2<'a>(l1: &[u8], shape: &[u8], reads: impl Iterator<Item = &'a [u8; 32]>
 }
 
 /// The version of how [`ac_key`] encodes a key's parts, and of what a
-/// record promises: a `(hash, path)` record comes with that part's own
-/// contents. A key made in another version is another key, so its record
-/// is a miss, never misread.
+/// record promises: the contents of a part read are stored under its own
+/// hash, which its `(hash, path)` record holds. A key made in another
+/// version is another key, so its record is a miss, never misread.
 const KEYS: &str = "parts stored on their own";
 
 /// The key (hex) in `ac` of a record of kind `kind` about `parts`: the

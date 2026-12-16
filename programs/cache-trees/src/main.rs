@@ -28,7 +28,7 @@ use purebin_graph::{Node, Step};
 use purebin_machine::{Bytes, Failure, Kernel, Process, hash, println};
 use purebin_net::Net;
 use purebin_posix::fd::Fds;
-use purebin_posix::fs::{Files, Tree, TreeBuilder, Var};
+use purebin_posix::fs::{Files, Tree, TreeBuilder, Use, Var};
 use purebin_posix::{fd, mem, process};
 use purebin_run::{Engine, Tool};
 
@@ -241,7 +241,7 @@ impl Node for ReadBack {
             let stored = match self.part {
                 "" => self.cache.put_named_tree(&self.key, &got),
                 part => {
-                    self.cache.keep(&got, part.as_bytes()); // stored once polled
+                    self.cache.keep(&got, part.as_bytes(), Use::Contents); // stored once polled
                     Ok(())
                 }
             };

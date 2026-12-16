@@ -75,7 +75,7 @@ use purebin_graph::{Node, Step};
 use purebin_machine::{Failure, KernelLocked, clock, hash};
 use purebin_posix::fs;
 use purebin_posix::fs::{
-    FileSystem, Held, Hold, Lost, Mounted, Reads, Subtree, Tree, Var,
+    FileSystem, Held, Hold, Lost, Mounted, Reads, Subtree, Tree, Use, Var,
 };
 use tool::Worker;
 pub use tool::{Tool, mapping};
@@ -1013,9 +1013,9 @@ impl Var for RunOutput {
     fn lost(&self) -> bool {
         self.0.lost()
     }
-    /// The engine keeps that part ([`Engine::keep`]).
-    fn used(&self, tree: &Tree, at: &[u8]) {
-        engine::engine().keep(tree, at);
+    /// The engine keeps what was used ([`Engine::keep`]).
+    fn used(&self, tree: &Tree, at: &[u8], what: Use) {
+        engine::engine().keep(tree, at, what);
     }
     /// The run, which keeps its result while its consumers hold it.
     fn hold(&self, holds: &mut Vec<Hold>) {

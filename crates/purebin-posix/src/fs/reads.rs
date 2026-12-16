@@ -61,7 +61,7 @@ use purebin_machine::hash;
 use purebin_machine::hash::{Sha256, sha256};
 use purebin_machine::syscall::Errno;
 
-use super::{Access, FileSystem, Tree, under};
+use super::{Access, FileSystem, Tree, Use, under};
 use crate::fd::{OpenFile, S_IFDIR, S_IFLNK, Stat};
 
 /// What was seen of one path. `None`: not observed that way.
@@ -212,7 +212,7 @@ impl Reads {
             return;
         }
         if let (Some(var), Some(tree)) = (self.var, self.shows.and_then(|s| s.bound_tree())) {
-            var.used(&tree, b"");
+            var.used(&tree, b"", Use::Contents);
         }
     }
 

@@ -9,7 +9,7 @@ use core::cell::Cell;
 use purebin_graph::Node;
 use purebin_machine::syscall::Errno;
 use purebin_machine::{Ended, KernelLocked, hash};
-use purebin_posix::fs::{Reads, Tree};
+use purebin_posix::fs::{Reads, Tree, Use};
 
 /// What a run is looked up and stored under: its stage's part and its
 /// arguments (the engine adds what else says what the run does, such as
@@ -117,14 +117,17 @@ pub trait Engine {
         terminal: &[u8],
     ) -> Result<(), Errno>;
     /// The tree at `path` (normalized; `b""` for all of it) of `output`,
-    /// a run's output (its result's), is read by an execution (called in
-    /// its first read: note it, and store it later): kept where
-    /// a later boot's executions can have its contents (stored if it
-    /// wasn't), under that part's own hash, and its identity under
-    /// `output`'s and `path`, for a later boot to have without the
-    /// contents ([`Load::hash_at`](purebin_posix::fs::Load::hash_at)).
+    /// a run's output (its result's), is used by a run ([`Var::used`];
+    /// called in an execution's first read: note it, and store it later).
+    /// Its identity is kept under `output`'s and `path`, for a later boot
+    /// to have without the contents
+    /// ([`Load::hash_at`](purebin_posix::fs::Load::hash_at)). If its
+    /// contents are used, they are kept too (stored if they weren't), under
+    /// that part's own hash, where a later boot's executions can have them.
     /// Nothing by default.
-    fn keep(&'static self, _output: &Tree, _path: &[u8]) {}
+    ///
+    /// [`Var::used`]: purebin_posix::fs::Var::used
+    fn keep(&'static self, _output: &Tree, _path: &[u8], _what: Use) {}
 }
 
 /// The plain engine: every run is executed, nothing is kept.

@@ -8,7 +8,11 @@
 //! output's `/out` (a `(hash, path)` record), without reading `make`'s
 //! contents. Then `sum.txt` changes, also forgotten: `sum` executes, over
 //! the part of `make`'s output it used, which alone was stored: another
-//! run given all of it didn't read it. See NOTES.md.
+//! run given all of it didn't read it.
+//!
+//! Then the same for a part that was only compared, never read: `part`'s
+//! output changes outside its `/out`, so its consumer hits. A later boot
+//! has `part`'s result without executing it. See NOTES.md.
 
 #![no_std]
 #![no_main]
@@ -64,6 +68,29 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
             ),
         )
         .run(&[]);
+    // `part`'s output changes with its input outside `/out` only. Its
+    // consumer is given `/out`, and `/none`, where nothing is.
+    let part_input = Source::new();
+    let part_version = |text| Tree::empty().file("/part.txt", text);
+    part_input.set(part_version(b"0\n"));
+    let part = Tool::new(k, "/bin/part", c_syscalls)
+        .mount("/src", part_input)
+        .mount_read_only(
+            "/bin",
+            Tree::empty().file("/part", purebin_machine::include_aligned!("../bin/part")),
+        )
+        .run(&[]);
+    let compares = Tool::new(k, "/bin/sum", c_syscalls)
+        .mount("/in", fs::cache_as_one(part.output().at("/out")))
+        .mount("/none", fs::cache_as_one(part.output().at("/none")))
+        .mount_read_only(
+            "/bin",
+            Tree::empty().file(
+                "/sum",
+                purebin_machine::include_aligned!("../../cache-trees/bin/sum"),
+            ),
+        )
+        .run(&[]);
     async move {
         let mut edits = edits.into_iter();
         let mut step = 0;
@@ -92,12 +119,36 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
                 cache.evict(b"none");
             }
             let Some((label, tree)) = edits.next() else {
-                return status;
+                status?;
+                break;
             };
             input.set(tree);
             println!("-- {label}");
             step += 1;
         }
+        let steps: [(&str, &'static [u8], bool); 5] = [
+            ("part: the first version", b"0\n", false),
+            ("part: the second, only /outside.txt differs", b"1\n", false),
+            ("part: the third, so too", b"2\n", false),
+            ("part: the first again, results forgotten: its /out was read", b"0\n", true),
+            ("part: the second again, results forgotten: its /out was compared", b"1\n", true),
+        ];
+        for (label, text, forget) in steps {
+            println!("-- {label}");
+            if forget {
+                cache.evict(b"none");
+            }
+            part_input.set(part_version(text));
+            purebin_run::wait(compares).await?;
+            println!(
+                "part: ran {}x, {} hits; its consumer: ran {}x, {} hits",
+                part.executions(),
+                part.hits(),
+                compares.executions(),
+                compares.hits()
+            );
+        }
+        Ok(())
     }
 }
 

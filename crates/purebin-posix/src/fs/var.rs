@@ -28,6 +28,15 @@ use super::{Access, Fetch, FileSystem, Tree};
 use crate::fd::{OpenFile, Stat};
 use crate::idle;
 
+/// What a run used of a tree it was given ([`Var::used`]).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Use {
+    /// Its identity, to decide by ([`cache_as_one`]), read or not.
+    Identity,
+    /// What it holds: an execution read it.
+    Contents,
+}
+
 /// A variable holding a tree. As a node of the kernel's graph, it's ready
 /// when its tree is the value to use.
 pub trait Var: Node {
@@ -69,15 +78,16 @@ pub trait Var: Node {
 
     /// Called when a run uses the tree at `at` (a normalized path, `b""`
     /// for all of it) of `tree`, a tree it held, which a run was given:
-    /// at the run's first read of it, inside the syscall, so it's quick
+    /// its identity once it's there to decide by, its contents at an
+    /// execution's first read of it, inside the syscall, so it's quick
     /// (a run's output only notes it for the engine).
-    /// What made that part keeps its contents where a later execution
-    /// can have them; for a run's output, the engine stores it if it
+    /// What made that part keeps what was used where a later boot can have
+    /// it; for a run's output, the engine stores it if it
     /// hasn't. A wrapper says which part of which of its parts' trees
     /// that is; by default each part is told the same, for a wrapper
     /// whose tree is its part's.
-    fn used(&self, tree: &Tree, at: &[u8]) {
-        self.parts(&mut |v| v.used(tree, at));
+    fn used(&self, tree: &Tree, at: &[u8], what: Use) {
+        self.parts(&mut |v| v.used(tree, at, what));
     }
 
     /// Adds to `holds` a [`Hold`] on what makes its tree, so that it keeps
@@ -456,7 +466,7 @@ impl Var for Subtree {
     }
     /// The part at its path joined with `at` of the tree `tree` was cut
     /// from. Nothing if `tree` is no longer the last it cut.
-    fn used(&self, tree: &Tree, at: &[u8]) {
+    fn used(&self, tree: &Tree, at: &[u8], what: Use) {
         let Some(base) = self.last.inputs_of(tree) else {
             return;
         };
@@ -467,11 +477,15 @@ impl Var for Subtree {
             [] => path.as_bytes().to_vec(),
             _ => super::join(path.as_bytes(), at),
         };
-        self.var.used(&base[0], &path);
+        self.var.used(&base[0], &path, what);
     }
 }
 
-pub struct AsOne(&'static dyn Var);
+pub struct AsOne {
+    var: &'static dyn Var,
+    /// The last tree whose identity `var` was told is used ([`Var::used`]).
+    told: RefCell<Option<Tree>>,
+}
 
 /// What `var` holds, cached as one: a run that reads anything of it has
 /// read all of it, its identity ([`Tree::identity`]). The identity is
@@ -482,24 +496,36 @@ pub struct AsOne(&'static dyn Var);
 /// execution reading it. For a tree that changes rarely and as a whole.
 /// Lives for the rest of the boot.
 pub fn cache_as_one(var: &'static dyn Var) -> &'static AsOne {
-    Box::leak(Box::new(AsOne(var)))
+    Box::leak(Box::new(AsOne {
+        var,
+        told: RefCell::new(None),
+    }))
 }
 
 impl Node for AsOne {
     fn ready(&self) -> bool {
-        self.0.ready()
+        self.var.ready()
     }
     fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
-        each(self.0);
+        each(self.var);
     }
 }
 
 impl Var for AsOne {
+    /// Whoever looks at it compares its identity: what made it is told, once
+    /// per tree. Here, as a run whose input is another tree of the same
+    /// identity keeps its result without asking for one.
     fn tree(&self) -> Tree {
-        self.0.tree()
+        let tree = self.var.tree();
+        let told = self.told.borrow().as_ref().is_some_and(|t| t.is(&tree));
+        if !told && self.ready() {
+            *self.told.borrow_mut() = Some(tree.clone());
+            self.var.used(&tree, b"", Use::Identity);
+        }
+        tree
     }
     fn parts(&self, each: &mut dyn FnMut(&'static dyn Var)) {
-        each(self.0);
+        each(self.var);
     }
     fn as_one(&self) -> bool {
         true
@@ -557,11 +583,11 @@ impl Var for Overlaid {
             each(l);
         }
     }
-    /// Goes to the layers that supply `at` ([`used_in_layers`]). Nothing
+    /// Goes to the layers it concerns ([`used_in_layers`]). Nothing
     /// if `tree` is no longer the last it overlaid.
-    fn used(&self, tree: &Tree, at: &[u8]) {
+    fn used(&self, tree: &Tree, at: &[u8], what: Use) {
         if let Some(trees) = self.last.inputs_of(tree) {
-            used_in_layers(&self.layers, &trees, at);
+            used_in_layers(&self.layers, &trees, at, what);
         }
     }
 }
@@ -569,14 +595,18 @@ impl Var for Overlaid {
 /// [`Var::used`] of an overlay of `layers` whose trees were `trees` (bottom
 /// first): each layer whose tree holds what the overlay holds at `at` is
 /// told, with its own tree. Each is, if a layer's contents were still to
-/// come.
+/// come, or for an identity: an overlay's is made of every layer's.
 #[doc(hidden)]
-pub fn used_in_layers(layers: &[&'static dyn Var], trees: &[Tree], at: &[u8]) {
+pub fn used_in_layers(layers: &[&'static dyn Var], trees: &[Tree], at: &[u8], what: Use) {
     if trees.len() != layers.len() {
         return;
     }
     let all = || (0..layers.len()).collect();
-    for i in super::tree::supplying_layers(trees, at).unwrap_or_else(all) {
-        layers[i].used(&trees[i], at);
+    let supplying = match what {
+        Use::Identity => None,
+        Use::Contents => super::tree::supplying_layers(trees, at),
+    };
+    for i in supplying.unwrap_or_else(all) {
+        layers[i].used(&trees[i], at, what);
     }
 }

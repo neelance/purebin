@@ -92,7 +92,7 @@ use core::cell::{Cell, OnceCell, RefCell};
 use core::{fmt, mem};
 
 use purebin_graph::{List, Node, Step};
-use purebin_posix::fs::{Hold, Tree, Var};
+use purebin_posix::fs::{Hold, Tree, Use, Var};
 use purebin_run::{In, Run};
 
 /// A mapped build step.
@@ -374,16 +374,16 @@ impl Var for Reader {
             each(l);
         }
     }
-    /// Goes to the layers that supply `at`
+    /// Goes to the layers it concerns
     /// ([`used_in_layers`](purebin_posix::fs::used_in_layers)), if `tree`
     /// is the map's tree now.
-    fn used(&self, tree: &Tree, at: &[u8]) {
+    fn used(&self, tree: &Tree, at: &[u8], what: Use) {
         if !matches!(&*self.0.result.borrow(), Some(Ok(t)) if t.is(tree)) {
             return;
         }
         let layers = self.0.layers();
         let trees: Vec<Tree> = layers.iter().map(|l| l.tree()).collect();
-        purebin_posix::fs::used_in_layers(&layers, &trees, at);
+        purebin_posix::fs::used_in_layers(&layers, &trees, at, what);
     }
     /// Nothing: the map holds its layers, and lets go of one its mapping
     /// no longer returns.
