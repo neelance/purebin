@@ -47,3 +47,9 @@ exec: ok
 /d/gone/f: errno 5
 /d/gone: errno 5
 mkdir /d/gone/new: errno 5
+-- a tree that can't be had:
+/d/gone: errno 5
+/d/gone/f: errno 5
+/d/gone/f: errno 5
+/d/gone: errno 5
+mkdir /d/gone/new: errno 5

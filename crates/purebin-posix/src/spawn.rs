@@ -516,7 +516,7 @@ pub mod handlers {
             // Checked in the caller's files, though the new image's setup
             // decides its own (mostly the same). Without the binary, nothing
             // changes.
-            if program.binary_for(me).is_none() {
+            if files.wait_for_program(ctx, program)?.is_none() {
                 return Err(Errno::ENOENT);
             }
             // Only the first arguments are logged: a compiler's file list

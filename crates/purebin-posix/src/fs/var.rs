@@ -19,13 +19,14 @@ use alloc::rc::Rc;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 use core::slice;
-use core::task::Poll;
+
+use futures_util::FutureExt;
 
 use purebin_graph::{Node, Step};
 use purebin_machine::{Bytes, KernelLocked};
 use purebin_machine::syscall::Errno;
 
-use super::{Access, Coming, FileSystem, Lost, Miss, Tree};
+use super::{Access, Coming, Fetch, FileSystem, Lost, Miss, Tree};
 use crate::fd::{OpenFile, Stat};
 use crate::idle;
 
@@ -210,7 +211,6 @@ impl Shows {
     /// each look when live.
     pub(super) fn bind(&self) {
         let tree = self.var.tree();
-        let _ = tree.here(); // contents to come: asked for (a run waited for them)
         let same = self
             .shown
             .borrow()
@@ -464,6 +464,8 @@ pub struct Subtree {
     path: &'static str,
     /// The last tree `var` held whose part was known, and that part.
     last: Derived,
+    /// What the part of `var`'s last tree that had to be asked for will be.
+    asked: RefCell<Option<(MadeOf, Fetch<Tree>)>>,
     kept: Answers,
 }
 
@@ -477,6 +479,7 @@ pub fn at(var: &'static dyn Var, path: &'static str) -> &'static Subtree {
         var,
         path,
         last: Derived::default(),
+        asked: RefCell::default(),
         kept: Answers::default(),
     }))
 }
@@ -488,8 +491,8 @@ impl Subtree {
         if let Some(part) = self.last.of(slice::from_ref(&base)) {
             return Some(part);
         }
-        base.parts_known()
-            .then(|| self.last.get(alloc::vec![base], |base| base[0].at(self.path)))
+        let part = base.known_at(self.path.as_bytes())?;
+        Some(self.last.get(alloc::vec![base], |_| part))
     }
 }
 
@@ -509,11 +512,21 @@ impl Node for Subtree {
             return Step::Waits;
         }
         let base = self.var.tree();
-        let part = match base.part(self.path) {
-            Poll::Pending => return Step::WaitsOutside,
-            Poll::Ready(Ok(part)) => part,
-            Poll::Ready(Err(Lost)) if self.var.lost() => return Step::Moved,
-            Poll::Ready(Err(Lost)) => {
+        let of = MadeOf::now(&base);
+        let mut asked = self.asked.borrow_mut();
+        let (_, part) = match asked.take() {
+            Some(a) if a.0 == of => asked.insert(a),
+            _ => asked.insert((of, base.part(self.path))),
+        };
+        let Some(part) = part.clone().now_or_never() else {
+            return Step::WaitsOutside;
+        };
+        *asked = None; // one that can't be had is asked for anew
+        drop(asked);
+        let part = match part {
+            Ok(part) => part,
+            Err(Lost) if self.var.lost() => return Step::Moved,
+            Err(Lost) => {
                 purebin_machine::klog!("fs: what is at {} can't be had: empty", self.path);
                 Tree::empty()
             }

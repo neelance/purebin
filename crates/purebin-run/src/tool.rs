@@ -930,6 +930,7 @@ impl Tool {
             me: OnceCell::new(),
             output: OnceCell::new(),
             binary: OnceCell::new(),
+            binary_found: Cell::new(false),
             contents: OnceCell::new(),
             executions: Cell::new(0),
             cancels: Cell::new(0),

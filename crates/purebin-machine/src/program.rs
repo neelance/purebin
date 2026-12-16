@@ -177,6 +177,15 @@ impl Program {
         self.state().envp = envp;
     }
 
+    /// Where its binary is in its files, if it isn't embedded.
+    #[doc(hidden)]
+    pub fn path(&self) -> Option<&'static str> {
+        match self.state().binary {
+            Binary::Elf(_) => None,
+            Binary::Path(path) => Some(path),
+        }
+    }
+
     /// Its binary for process `p`: the embedded one, or the file at its path
     /// in `p`'s files ([`Subsystem::file`]). The pages a process maps from
     /// it hold the bytes. `None`, logged, if it isn't there.

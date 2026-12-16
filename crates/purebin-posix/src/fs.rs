@@ -61,23 +61,25 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 use core::sync::atomic::{AtomicU64, Ordering};
+use core::task::{Poll, ready};
 use core::{fmt, mem, str};
 
 pub use dev::Dev;
+use futures_util::FutureExt;
 pub use generated::Generated;
 use overlay::{Resolved, Under, Written};
 use purebin_graph::Node;
 use purebin_machine::args::{FdNum, UserPtr};
 use purebin_machine::line::Line;
-use purebin_machine::process::Label;
+use purebin_machine::process::{Label, dynamic_loader};
 use purebin_machine::subsystem::Subsystem;
 use purebin_machine::syscall::{Ctx, Errno};
-use purebin_machine::{Bytes, Process, console, handler, nr, subsystem};
+use purebin_machine::{Bytes, Process, Program, console, handler, nr, subsystem};
 use ram::Ram;
 pub use reads::{ReadSet, Reads};
 pub use source::Source;
 pub use tree::{
-    Coming, Fetch, Item, Listed, Listing, Load, Lost, Tree, TreeBuilder, TreeFs,
+    Coming, Fetch, Item, Listed, Listing, Lost, Tree, TreeBuilder, TreeFs,
 };
 pub use var::{
     AsOne, Held, Hold, LastReady, MadeOf, Overlaid, Subtree, Use, Var, at, cache_as_one, last_ready,
@@ -462,6 +464,68 @@ pub fn walk(fs: &dyn FileSystem) -> Result<Vec<(Vec<u8>, usize)>, Errno> {
     }
     out.sort();
     Ok(out)
+}
+
+/// The bytes of the file at `path`, as a process with `mounts` (absolute
+/// paths, `/` among them) would find it, links followed; `None` if there is
+/// none, or they can't be had. Asks for what isn't here, the directories on
+/// the way too, and is pending until it is.
+#[doc(hidden)]
+pub fn file_at(mounts: &[(&str, TreeFs)], path: &[u8]) -> Poll<Option<Bytes>> {
+    // The next component is the last, as in `Files::walk_steps`.
+    let steps = |p: &[u8]| -> Vec<Vec<u8>> {
+        let names = p.split(|&b| b == b'/').filter(|c| !c.is_empty() && *c != b".");
+        names.rev().map(<[u8]>::to_vec).collect()
+    };
+    let mut todo = steps(path);
+    let mut cur = Vec::new();
+    let mut links = 0;
+    loop {
+        match todo.pop() {
+            Some(c) if c == b".." => cur.truncate(parent(&cur).len()),
+            Some(c) => cur = join(&cur, &c),
+            None => return Poll::Ready(None), // a directory
+        }
+        // On the way to a mount point: a directory, whatever is mounted
+        // above it.
+        if mounts.iter().any(|(m, _)| under(m.trim_matches('/').as_bytes(), &cur)) {
+            continue;
+        }
+        let at = |m: &str| m.trim_matches('/').len();
+        let Some((m, fs)) = mounts
+            .iter()
+            .filter(|(m, _)| under(&cur, m.trim_matches('/').as_bytes()))
+            .max_by_key(|(m, _)| at(m))
+        else {
+            return Poll::Ready(None);
+        };
+        // Waits for a node's contents; false if they can't be had.
+        let come = |node| match fs.fetch(node).map(FutureExt::now_or_never) {
+            Some(None) => Poll::Pending,
+            Some(Some(Err(Lost))) => Poll::Ready(false),
+            None | Some(Some(Ok(()))) => Poll::Ready(true),
+        };
+        let node = loop {
+            match fs.lookup(&cur[at(m)..]) {
+                Ok(node) => break node,
+                Err(Miss::Contents(node)) if ready!(come(node)) => {}
+                Err(_) => return Poll::Ready(None),
+            }
+        };
+        if let Some(target) = fs.readlink(node) {
+            links += 1;
+            if links > MAX_LINKS {
+                return Poll::Ready(None);
+            }
+            match target.first() {
+                Some(b'/') => cur.clear(),
+                _ => cur.truncate(parent(&cur).len()),
+            }
+            todo.extend(steps(&target));
+        } else if todo.is_empty() {
+            return Poll::Ready(ready!(come(node)).then(|| fs.contents(node)).flatten());
+        }
+    }
 }
 
 /// Announces `data` as exported file `path`. The host copies it from RAM
@@ -987,6 +1051,23 @@ impl Files {
             }
             _ => Ok(()),
         }
+    }
+
+    /// Waits for the files `program` starts from, its binary and its dynamic
+    /// loader ([`wait_at`](Self::wait_at)); the binary, if it's there.
+    pub(crate) fn wait_for_program(
+        &self,
+        ctx: &mut Ctx<'_>,
+        program: &Program,
+    ) -> Result<Option<Bytes>, Errno> {
+        if let Some(path) = program.path() {
+            self.wait_at(ctx, path.as_bytes())?;
+        }
+        let binary = program.binary_for(ctx.caller());
+        if let Some(loader) = binary.as_ref().and_then(dynamic_loader) {
+            self.wait_at(ctx, loader.as_slice())?;
+        }
+        Ok(binary)
     }
 
     /// What `look` finds, for a syscall: if it needs a directory whose

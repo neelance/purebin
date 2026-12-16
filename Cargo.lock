@@ -604,6 +604,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "late-loader"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "purebin-cache",
+ "purebin-fetch",
+ "purebin-graph",
+ "purebin-machine",
+ "purebin-net",
+ "purebin-posix",
+ "purebin-run",
+]
+
+[[package]]
 name = "lazy"
 version = "0.1.0"
 dependencies = [

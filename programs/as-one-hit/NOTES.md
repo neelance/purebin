@@ -24,12 +24,14 @@ and the input at `/in/src`. The input moves through three versions
    first result is a hit known by its hash alone (`Tree::stored`).
    `sum`'s first result read `/in` as one, its identity: it's known
    from `make`'s output's hash and the path by one record
-   (`Tree::part`, `Load::hash_at`), so `sum` hits without
-   `make`'s contents: read 0 times (`Cache::contents_read`);
+   (`Tree::part`), so `sum` hits without
+   `make`'s contents: read 0 times (`Cache::contents_read`). Its
+   binary is in that input too, and isn't looked for either before
+   `sum` must execute;
 4. `/sum.txt` edited, and this boot's results forgotten again: `make`
    hits, `sum` executes. Its input, `make`'s `/out`, is read by the hash
    the `(hash, path)` record holds, from that part's own contents
-   (`Load::load_at`): read once.
+  : read once.
 
 Then a part that is only compared. `part` (`user/part.rs`) copies its
 input to `/outside.txt` and writes the same `/out/big.bin` for every

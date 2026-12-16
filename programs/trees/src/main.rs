@@ -13,6 +13,7 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::Cell;
+use core::future::poll_fn;
 use core::str;
 use core::task::Poll;
 
@@ -22,7 +23,7 @@ use purebin_machine::syscall::{Ctx, Errno, SysResult};
 use purebin_machine::{Bytes, Failure, Kernel, Process, hash, println};
 use purebin_posix::fd::{Fds, S_IFDIR, S_IFLNK};
 use purebin_posix::fs::{
-    Access, FileSystem, Files, Item, Listed, Listing, Load, Lost, Source, Tree,
+    Access, FileSystem, Fetch, Files, Item, Listed, Listing, Lost, Source, Tree,
     TreeBuilder, TreeFs, Var,
 };
 use purebin_posix::{fd, mem, process};
@@ -133,39 +134,36 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
     // at a path of it is there once its hash is known. An overlay over it
     // comes later too, and so does the tree at a path of that, with the
     // identities they have once here.
-    let late = Rc::new(Late(Cell::new(false), t2.clone()));
-    let t = Tree::stored(t2.hash(), late.clone());
+    let (came, late) = coming(&t2);
+    let t = Tree::stored(t2.hash(), late);
     let over = Tree::overlay(&[t.clone(), upper.clone()]);
     let early = over.at("/src");
     println!(
         "to come: {}, /src not known yet {}; the overlay's identity already {}, its /src's {}",
         t.here().is_pending(),
-        t.part("/src").is_pending(),
+        t.part("/src").now_or_never().is_none(),
         over.identity() == o.identity(),
         early.here().is_pending() && early.identity() == o.at("/src").identity()
     );
-    late.0.set(true);
+    came.set(true);
     println!(
         "here: {}, /src as t2's {}, the overlay as t2's {}, its /src too {}",
         over.here() == Poll::Ready(Ok(())),
-        matches!(t.part("/src"), Poll::Ready(Ok(s)) if s.identity() == t2.at("/src").identity()),
+        matches!(t.part("/src").now_or_never(), Some(Ok(s)) if s.identity() == t2.at("/src").identity()),
         over.hash() == o.hash(),
         early.here() == Poll::Ready(Ok(())) && early.hash() == o.at("/src").hash()
     );
 
     // A named tree whose contents come later: named, hashed and the same
     // at a path of it as one whose contents are here.
-    let late = Rc::new(Late(Cell::new(false), t2.clone()));
-    let (named, here) = (
-        Tree::stored(t2.hash(), late.clone()).named("n"),
-        t2.clone().named("n"),
-    );
+    let (came, late) = coming(&t2);
+    let (named, here) = (Tree::to_come("n", late), t2.clone().named("n"));
     let same = |a: &Tree, b: &Tree| {
         a.identity() == b.identity() && a.hash() == b.hash() && a.digest() == b.digest()
     };
     let (src, src_here) = (named.at("/src"), here.at("/src"));
     let before = same(&named, &here) && same(&src, &src_here) && src.here().is_pending();
-    late.0.set(true);
+    came.set(true);
     println!(
         "named, to come: as if here {}, once here too {}",
         before,
@@ -200,8 +198,8 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
 
     // A middle layer to come: what is at any path comes later, then is
     // what it'd have been.
-    let late_mid = Rc::new(Late(Cell::new(false), middle.clone()));
-    let mid = Tree::stored(middle.hash(), late_mid.clone());
+    let (came, late) = coming(&middle);
+    let mid = Tree::stored(middle.hash(), late);
     let waiting = Tree::overlay(&[bottom.clone(), mid, top.clone()]);
     let (y, keep) = (waiting.at("/a/y"), waiting.at("/keep"));
     println!(
@@ -209,7 +207,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
         y.here().is_pending(),
         keep.here().is_pending()
     );
-    late_mid.0.set(true);
+    came.set(true);
     println!(
         "middle here: {}, /a/y the top's {}, /keep the bottom's {}, the whole as three's {}",
         waiting.here() == Poll::Ready(Ok(())) && keep.here() == Poll::Ready(Ok(())),
@@ -221,13 +219,33 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
     // An empty directory adds nothing to an overlay, whatever is below it,
     // known by its hash before its contents come; of only such layers it's
     // one.
-    let late = Rc::new(Late(Cell::new(false), Tree::empty()));
-    let nothing = Tree::stored(Tree::empty().hash(), late);
+    let nothing = Tree::stored(Tree::empty().hash(), coming(&Tree::empty()).1);
     println!(
         "an empty layer to come: over a directory {}, over a file {}, alone {}",
         id(Tree::overlay(&[upper.clone(), nothing.clone()])) == id(upper.clone()),
         id(Tree::overlay(&[file.clone(), nothing.clone()])) == id(file.clone()),
         id(Tree::overlay(&[nothing, Tree::empty()])) == id(Tree::empty())
+    );
+
+    // A tree that is here, but for the directory `/src` in it: an overlay
+    // over that directory and the tree at a path in it wait for it, each
+    // as with it here from the start.
+    let (came, src) = coming(&t2.at("/src"));
+    let mut b = TreeBuilder::new();
+    b.dir_fetched("/src", t2.at("/src").hash(), src);
+    let part = b.finish();
+    let over = Tree::overlay(&[part.clone(), upper.clone()]);
+    let asked = part.part("/src/a.txt");
+    let pending = over.here().is_pending() && asked.clone().now_or_never().is_none();
+    let src = part.at("/src").hash() == t2.at("/src").hash();
+    came.set(true);
+    println!(
+        "a directory to come: at it, by its hash {}; over it and in it, to come {}, then as here {}",
+        src,
+        pending,
+        over.here() == Poll::Ready(Ok(()))
+            && hash(over.at("/src")) == hash(o.at("/src"))
+            && matches!(asked.now_or_never(), Some(Ok(a)) if hash(a.clone()) == hash(t2.at("/src/a.txt")))
     );
 
     // Two thousand layers, folded one at a time as a chain of runs does:
@@ -333,17 +351,15 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
     p
 }
 
-/// Contents that come once the harness says so.
-struct Late(Cell<bool>, Tree);
-
-impl Load for Late {
-    fn load(&self) -> Poll<Result<Tree, Lost>> {
-        if self.0.get() {
-            Poll::Ready(Ok(self.1.clone()))
-        } else {
-            Poll::Pending
-        }
-    }
+/// `tree` as contents that come once the harness sets the flag.
+fn coming(tree: &Tree) -> (Rc<Cell<bool>>, Fetch<Tree>) {
+    let came = Rc::new(Cell::new(false));
+    let (flag, tree) = (came.clone(), tree.clone());
+    let contents = poll_fn(move |_| match flag.get() {
+        true => Poll::Ready(Ok(tree.clone())),
+        false => Poll::Pending,
+    });
+    (came, contents.boxed_local().shared())
 }
 
 /// A directory of two links, named by bytes that aren't UTF-8.

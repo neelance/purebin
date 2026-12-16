@@ -51,7 +51,8 @@ use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::cell::{Cell, OnceCell, RefCell};
+use core::cell::{Cell, RefCell};
+use core::future::poll_fn;
 use core::ops::Range;
 use core::task::Poll;
 use core::{fmt, str};
@@ -60,7 +61,7 @@ use purebin_cache::{Cache, Lookup};
 use purebin_graph::{Node, Step};
 use purebin_machine::hash::{hex, sha256};
 use purebin_machine::{Bytes, Subsystem, record, subsystem};
-use purebin_posix::fs::{Load, Lost, Tree, TreeBuilder, Var};
+use purebin_posix::fs::{Tree, TreeBuilder, Var};
 
 use crate::download::{Downloads, Fetch, Hash};
 
@@ -585,14 +586,14 @@ impl StoreTree {
         name: Rc<str>,
         make: impl Fn() -> Tree + 'static,
     ) -> &'static StoreTree {
-        let contents = FromStore {
-            closures: closures.clone(),
-            make,
-            made: OnceCell::new(),
-        };
+        let of = closures.clone();
+        let contents = poll_fn(move |_| match all_here(&of) {
+            true => Poll::Ready(Ok(make())),
+            false => Poll::Pending,
+        });
         Box::leak(Box::new(StoreTree {
             closures,
-            tree: Tree::to_come(name, Rc::new(contents)),
+            tree: Tree::to_come(name, contents),
         }))
     }
 }
@@ -617,22 +618,6 @@ impl Var for StoreTree {
 
 fn all_here(closures: &[&'static Closure]) -> bool {
     closures.iter().all(|c| c.ready())
-}
-
-/// A [`StoreTree`]'s contents, for it and the trees at its paths.
-struct FromStore<F> {
-    closures: Vec<&'static Closure>,
-    make: F,
-    made: OnceCell<Tree>,
-}
-
-impl<F: Fn() -> Tree> Load for FromStore<F> {
-    fn load(&self) -> Poll<Result<Tree, Lost>> {
-        if !all_here(&self.closures) {
-            return Poll::Pending;
-        }
-        Poll::Ready(Ok(self.made.get_or_init(&self.make).clone()))
-    }
 }
 
 /// A narinfo's fields.

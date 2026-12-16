@@ -23,7 +23,7 @@ layer, over a directory or a file, also one to come, as its hash says
 so; of only such layers, the overlay is one. Two thousand layers folded
 one at a time make one flat overlay (nested, they overflowed the
 kernel's stack). Of a tree whose contents come later (`Tree::stored`,
-with a `Load` of the harness's that holds them back until told), the
+with a future of the harness's that holds them back until told), the
 tree at a path is there once its hash is known (`Tree::part`); an
 overlay with it and the tree at a path of that have their identities
 from the start, and the contents they should once those come. A named

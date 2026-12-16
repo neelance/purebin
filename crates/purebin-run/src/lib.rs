@@ -72,15 +72,14 @@ use core::cell::{Cell, OnceCell, RefCell};
 use core::task::Poll;
 use core::{fmt, iter, mem, ptr, str};
 
-use futures_util::FutureExt;
-
 pub use engine::{Answer, Engine, RunKey, Shape, StageKey, use_engine};
 use execution::{Execution, State as ExecutionState, TERMINAL_KEPT};
 use purebin_graph::{Node, Step};
+use purebin_machine::process::dynamic_loader;
 use purebin_machine::{Failure, KernelLocked, clock, hash};
 use purebin_posix::fs;
 use purebin_posix::fs::{
-    FileSystem, Held, Hold, Lost, Miss, Mounted, ReadSet, Reads, Subtree, Tree, Use, Var,
+    Held, Hold, Lost, Mounted, ReadSet, Reads, Subtree, Tree, Use, Var,
 };
 use tool::Worker;
 pub use tool::{Tool, mapping};
@@ -269,6 +268,10 @@ pub struct Run {
     me: OnceCell<&'static Run>,
     output: OnceCell<&'static RunOutput>,
     binary: OnceCell<&'static Binary>,
+    /// [`binary_here`](Self::binary_here) found it's here, for the inputs it
+    /// is waiting to execute with: a run may wait long for room, and is asked
+    /// at every step.
+    binary_found: Cell<bool>,
     contents: OnceCell<&'static Contents>,
     executions: Cell<u32>,
     cancels: Cell<u32>,
@@ -699,6 +702,9 @@ impl Run {
     /// Asks the engine for its result: a stored one, an execution in
     /// flight to wait for, or a new execution.
     fn ask(&self) {
+        if !matches!(*self.state.borrow(), State::Fetching) {
+            self.binary_found.set(false);
+        }
         // Its key holds the values: an unknown one is waited for (`inputs`).
         let given = self.given();
         if !given.values_known() {
@@ -759,11 +765,13 @@ impl Run {
         // action cache fetches them on demand) and room.
         let here = inputs.iter().filter(|i| i.named()).all(|i| i.var().ready())
             && self.tool.values.iter().all(|v| v.ready())
-            && self.binary_here()
             && inputs
                 .iter()
                 .filter(|i| !i.named())
-                .all(|i| i.var().tree().is_here())
+                .all(|i| i.var().tree().settled())
+            // Last: it asks for an input that isn't here, which a hit
+            // doesn't need.
+            && self.binary_here()
             && self.tool.has_room()
             && self.continues.is_none_or(|s| s.ready() && s.has_domain());
         // A startup's domain can't be stored: it executes.
@@ -923,6 +931,7 @@ impl Node for Run {
             self.cancels.set(self.cancels.get() + 1);
             w.cancel();
             *self.seen.borrow_mut() = now;
+            self.binary_found.set(false);
             self.state_changed();
             self.again.set(true);
             self.ask();
@@ -936,6 +945,7 @@ impl Node for Run {
                 && self.still_holds();
             let again = self.seen.borrow().is_some();
             *self.seen.borrow_mut() = now;
+            self.binary_found.set(false);
             self.state_changed();
             if stands {
                 return Step::MovedOn;
@@ -988,42 +998,25 @@ impl Run {
         Some(was.clone().unwrap_or_default().into_bytes())
     }
 
-    /// Asks for its tool's binary's bytes if its input (the one mounted
-    /// deepest above the binary's path) doesn't have them yet: a tree from
-    /// the action cache ([`FileSystem::fetch`]). False while they're
-    /// coming.
+    /// Asks for the files its execution starts from, its tool's binary and
+    /// the dynamic loader that names, if its inputs don't have them yet: a
+    /// tree from the action cache ([`fs::file_at`]). False while they're
+    /// coming. One that can't be had, its execution says so.
     fn binary_here(&self) -> bool {
-        let (shape, inputs) = (self.tool.shape, &self.tool.inputs);
-        let path = shape.path;
-        let under = |at: &str| -> Option<&str> {
-            if at == "/" {
-                return Some(path.trim_start_matches('/'));
-            }
-            path.strip_prefix(at)?.strip_prefix('/')
-        };
-        let Some((rel, input)) = shape
-            .points
-            .iter()
-            .zip(inputs)
-            .filter_map(|((at, _), i)| Some((at.len(), under(at)?, i)))
-            .max_by_key(|(len, ..)| *len)
-            .map(|(_, rel, i)| (rel, i))
-        else {
+        if self.binary_found.get() {
             return true;
-        };
-        let view = input.var().tree().view();
-        // Then the directories above it, each once the one before is here.
-        loop {
-            let (Ok(node) | Err(Miss::Contents(node))) = view.lookup(rel.as_bytes()) else {
-                return true;
-            };
-            match view.fetch(node).map(FutureExt::now_or_never) {
-                None => return true,
-                Some(None) => return false,
-                Some(Some(Ok(()))) => {}
-                Some(Some(Err(Lost))) => return true, // its execution says so
-            }
         }
+        let shape = self.tool.shape;
+        let views = self.tool.inputs.iter().map(|i| i.var().tree().view());
+        let mounts: Vec<_> = shape.points.iter().map(|(at, _)| *at).zip(views).collect();
+        let here = match fs::file_at(&mounts, shape.path.as_bytes()) {
+            Poll::Pending => false,
+            Poll::Ready(None) => true,
+            Poll::Ready(Some(binary)) => dynamic_loader(&binary)
+                .is_none_or(|loader| fs::file_at(&mounts, loader.as_slice()).is_ready()),
+        };
+        self.binary_found.set(here);
+        here
     }
 }
 
@@ -1042,7 +1035,7 @@ impl Node for Contents {
     }
 }
 
-/// A run's tool's binary's bytes as a node, ready once they're here
+/// What a run's execution starts from as a node, ready once they're here
 /// ([`Run::binary_here`]).
 struct Binary(&'static Run);
 
@@ -1186,8 +1179,7 @@ impl purebin_machine::exit::Cause for Run {
 /// cached by the tree's digest and the shape's hash: runs over the same inputs (a
 /// map's items, a chain's steps) check the same shapes, and a lookup
 /// checks again each time it asks the host. Not cached while the tree's
-/// contents are still coming, unless the input is named or cached as one
-/// (its identity is then all it shows).
+/// contents are still coming.
 fn observed(var: &dyn Var, shape: &Shape) -> Option<ReadSet> {
     let tree = var.tree();
     let key = (tree.digest(), shape.hash);
@@ -1195,7 +1187,7 @@ fn observed(var: &dyn Var, shape: &Shape) -> Option<ReadSet> {
         return v.clone();
     }
     let v = Reads::values_in(var, &shape.text);
-    if v.is_some() && (tree.is_here() || tree.name().is_some() || var.as_one()) {
+    if v.is_some() {
         let mut kept = OBSERVED.borrow_mut();
         if kept.len() >= OBSERVED_KEPT {
             kept.clear();

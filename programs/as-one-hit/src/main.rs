@@ -58,17 +58,16 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
         .mount("/given", make.output())
         .mount_read_only("/bin", bin)
         .run(&["a line"]);
-    let out = fs::cache_as_one(make.output().at("/out"));
+    // `sum`'s binary is in its input too, as a package's in `node_modules`.
+    let sum_in = Source::new();
+    sum_in.set(Tree::empty().file(
+        "/bin/sum",
+        purebin_machine::include_aligned!("../../cache-trees/bin/sum"),
+    ));
+    let out = fs::overlay(&[make.output().at("/out"), sum_in]);
     let sum = Tool::new(k, "/in/bin/sum", c_syscalls)
-        .mount("/in", out)
+        .mount("/in", fs::cache_as_one(out))
         .mount("/in/src", input)
-        .mount_read_only(
-            "/in/bin",
-            Tree::empty().file(
-                "/sum",
-                purebin_machine::include_aligned!("../../cache-trees/bin/sum"),
-            ),
-        )
         .run(&[]);
     // `part`'s output changes with its input outside `/out` only. Its
     // consumer is given `/out`, and `/none`, where nothing is: over `/out`

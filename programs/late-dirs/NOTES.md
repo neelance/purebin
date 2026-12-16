@@ -19,7 +19,9 @@ write and read the same.
 
 `ops gone` looks into a directory whose entries can't be had, in a tree
 nothing can make again: `EIO`, and the directory itself can still be
-`stat`ed. It isn't taken for an empty one.
+`stat`ed. It isn't taken for an empty one. The same for a whole tree
+that can't be had, whose root can't be `stat`ed either: the run starts
+and finds that out, rather than wait for it forever.
 
 ## Shortcuts taken
 

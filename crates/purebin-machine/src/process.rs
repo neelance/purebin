@@ -28,6 +28,7 @@ use crate::{cores, mmu, nr, thread};
 mod load;
 pub use load::{
     Addr, BRK_MAX, INTERP_BASE, MMAP_BASE, PID, PIE_BASE, ProcessInfo, STACK_TOP, add_module,
+    dynamic_loader,
 };
 pub(crate) use load::{Modules, load_program};
 

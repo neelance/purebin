@@ -1,5 +1,6 @@
 //! Loading the program: ELF segments, initial stack, and the jump to EL0.
 
+use core::ops::Range;
 use core::sync::atomic::Ordering;
 use core::{fmt, ptr, str};
 
@@ -152,6 +153,52 @@ struct Phdr {
     memsz: usize,
 }
 
+impl Phdr {
+    /// Where its bytes are, if they're in the file.
+    fn range(&self, elf: &[u8]) -> Option<Range<usize>> {
+        let end = self.offset.checked_add(self.filesz)?;
+        (end <= elf.len()).then_some(self.offset..end)
+    }
+
+    /// The path a `PT_INTERP` names, without its NUL.
+    fn path(&self, file: &Bytes) -> Option<Bytes> {
+        let at = self.range(file.as_slice())?;
+        let last = *file.as_slice()[at.clone()].last()?;
+        Some(file.slice(at.start..at.end - usize::from(last == 0)))
+    }
+}
+
+/// The program headers of `elf`, at least a 64-byte ELF header. `None` if
+/// the table is bad.
+fn phdrs(elf: &[u8]) -> Option<impl ExactSizeIterator<Item = Phdr>> {
+    let phoff = u64_at(elf, 32);
+    let phnum = u16_at(elf, 56) as usize;
+    let end = phoff.checked_add(phnum * 56)?; // phnum < 2^16
+    (u16_at(elf, 54) == 56 && end <= elf.len()).then(|| {
+        (0..phnum).map(move |i| {
+            let o = phoff + i * 56;
+            Phdr {
+                kind: u32_at(elf, o),
+                offset: u64_at(elf, o + 8),
+                vaddr: u64_at(elf, o + 16),
+                filesz: u64_at(elf, o + 32),
+                memsz: u64_at(elf, o + 40),
+            }
+        })
+    })
+}
+
+/// The path of the dynamic loader the program `file` names (`PT_INTERP`).
+/// `None` for a static one, or no ELF file.
+#[doc(hidden)]
+pub fn dynamic_loader(file: &Bytes) -> Option<Bytes> {
+    let elf = file.as_slice();
+    if elf.len() < 64 || &elf[0..4] != b"\x7fELF" {
+        return None;
+    }
+    phdrs(elf)?.find(|p| p.kind == PT_INTERP)?.path(file)
+}
+
 /// What [`load`] put in memory.
 struct Loaded {
     /// Entry point (with bias).
@@ -163,8 +210,6 @@ struct Loaded {
     /// Address of the program headers, and their count.
     phdr: usize,
     phnum: usize,
-    /// The `PT_INTERP` path (the dynamic loader), without its NUL.
-    interp: Option<Bytes>,
 }
 
 /// Maps one `PT_LOAD` segment: file bytes `offset..offset+filesz` at
@@ -233,42 +278,17 @@ fn load(file: &Bytes, bias: usize, what: &str) -> Result<Loaded, Bad> {
     if u16_at(elf, 18) != arch::ELF_MACHINE {
         return Err(bad(what, "not an ELF for this architecture (e_machine)"));
     }
-    let phoff = u64_at(elf, 32);
-    let phentsize = u16_at(elf, 54) as usize;
-    let phnum = u16_at(elf, 56) as usize;
-    let table_end = (phnum * 56).checked_add(phoff); // phnum < 2^16
-    if phentsize != 56 || table_end.is_none_or(|e| e > elf.len()) {
+    let Some(phdrs) = phdrs(elf) else {
         return Err(bad(what, "bad program header table"));
-    }
-    // A segment's bytes, if they're in the file.
-    let in_file =
-        |offset: usize, size: usize| offset.checked_add(size).is_some_and(|e| e <= elf.len());
-
-    let phdr = |i: usize| {
-        let o = phoff + i * phentsize;
-        Phdr {
-            kind: u32_at(elf, o),
-            offset: u64_at(elf, o + 8),
-            vaddr: u64_at(elf, o + 16),
-            filesz: u64_at(elf, o + 32),
-            memsz: u64_at(elf, o + 40),
-        }
     };
+    let (phoff, phnum) = (u64_at(elf, 32), phdrs.len());
 
     let mut end = 0;
     let mut lowest = usize::MAX;
     let mut phdr_addr = None;
-    let mut interp = None;
-    for i in 0..phnum {
-        let p = phdr(i);
+    for p in phdrs {
         match p.kind {
-            PT_INTERP => {
-                if !in_file(p.offset, p.filesz) || p.filesz == 0 {
-                    return Err(bad(what, "bad PT_INTERP"));
-                }
-                let nul = elf[p.offset + p.filesz - 1] == 0;
-                interp = Some(file.slice(p.offset..p.offset + p.filesz - usize::from(nul)));
-            }
+            PT_INTERP if p.path(file).is_none() => return Err(bad(what, "bad PT_INTERP")),
             PT_PHDR => phdr_addr = Some(p.vaddr.wrapping_add(bias)),
             PT_LOAD => {
                 let start = p.vaddr.checked_add(bias);
@@ -276,7 +296,7 @@ fn load(file: &Bytes, bias: usize, what: &str) -> Result<Loaded, Bad> {
                 let (Some(start), Some(seg_end)) = (start, seg_end) else {
                     return Err(bad(what, "a PT_LOAD segment past the address space"));
                 };
-                if !in_file(p.offset, p.filesz) || p.filesz > p.memsz {
+                if p.range(elf).is_none() || p.filesz > p.memsz {
                     return Err(bad(what, "bad PT_LOAD segment"));
                 }
                 if p.memsz > 0 && !mmu::user_span(start, seg_end) {
@@ -302,7 +322,6 @@ fn load(file: &Bytes, bias: usize, what: &str) -> Result<Loaded, Bad> {
         end,
         phdr,
         phnum,
-        interp,
     })
 }
 
@@ -349,7 +368,7 @@ pub(crate) fn load_program(p: &'static Process, file: &Bytes) -> Result<TrapFram
 
     // The dynamic loader, if any: the program starts in it, and it finds the
     // program through AT_PHDR/AT_ENTRY and itself through AT_BASE.
-    let (start_pc, interp_base) = match program.interp {
+    let (start_pc, interp_base) = match dynamic_loader(file) {
         None => (entry, 0),
         Some(path) => {
             let path = path.as_slice();

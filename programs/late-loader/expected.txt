@@ -1,0 +1,4 @@
+hello, run as a tool
+asked for: hello ld-linux-aarch64.so.1 libc.so.6
+hello, exec'd
+asked for: hello ld-linux-aarch64.so.1 libc.so.6

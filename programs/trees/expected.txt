@@ -20,6 +20,7 @@ three layers: ["/a/y", "/keep"]; grouped either way, the same identity: true
 middle to come: /a/y to come true, /keep to come true
 middle here: true, /a/y the top's true, /keep the bottom's true, the whole as three's true
 an empty layer to come: over a directory true, over a file true, alone true
+a directory to come: at it, by its hash true; over it and in it, to come true, then as here true
 2000 layers: /keep the bottom's true, /x the last's true
 an overlay of variables, a layer named: a new identity true, its layers' true
 fetched, not here: walk has no bytes true, get none true, read none true, an opened file EIO true, its contents none true

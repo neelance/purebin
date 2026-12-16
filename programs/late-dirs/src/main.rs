@@ -93,13 +93,15 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
         });
         tool.run(&[])
     });
-    let on_gone = tool
-        .mount("/d", Tree::empty().file("/exec/ops", OPS))
-        .mount("/d/gone", gone.at("/gone"))
-        .run(&["gone"]);
+    let whole = Tree::stored([0; 32], async { Err(Lost) }.boxed_local().shared());
+    let [on_gone, on_whole_gone] = [gone.at("/gone"), whole].map(|gone| {
+        tool.mount("/d", Tree::empty().file("/exec/ops", OPS))
+            .mount("/d/gone", gone)
+            .run(&["gone"])
+    });
 
     async move {
-        purebin_run::first_failure(&[on_here, on_late, on_gone]).await?;
+        purebin_run::first_failure(&[on_here, on_late, on_gone, on_whole_gone]).await?;
         let printed = |run: &'static purebin_run::Run| run.output().tree().read("/printed");
         let (a, b) = (printed(on_here), printed(on_late));
         print(b.as_deref());
@@ -114,6 +116,8 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
         println!("   asked for {} directories: {}", times, asked.join(" "));
         println!("-- entries that can't be had:");
         print(printed(on_gone).as_deref());
+        println!("-- a tree that can't be had:");
+        print(printed(on_whole_gone).as_deref());
         Ok(())
     }
 }

@@ -40,11 +40,13 @@
 //! come.
 //!
 //! A whole tree may come later ([`Tree::stored`]), e.g. a run's output
-//! the action cache has by its hash. Until [`here`](Tree::here) says it's
-//! here, it has no contents to look at, and an overlay with it comes
-//! later too. The tree at a path of it exists once its store said its
-//! hash ([`Tree::part`]), and comes from the store on its own
-//! ([`Load::load_at`]). A run waits for its inputs to be here before it
+//! the action cache has by its hash: what brings it is a shared future of
+//! a tree ([`Fetch`]), asked for on the first look ([`here`](Tree::here)).
+//! What is made of such a tree needs nothing of its own to come later: an
+//! overlay awaits its layers and the tree at a path of one awaits the
+//! directories on the way. The tree at a path of a stored tree exists once
+//! its hash is known, which its store may know without the contents
+//! ([`Tree::part`]). A run waits for its inputs to be here before it
 //! decides.
 //!
 //! A file may be here only by its hash and size, its bytes fetched when a
@@ -59,16 +61,16 @@
 //! ([`Tree::view`], a [`TreeFs`]). A variable makes one per tree it shows
 //! and frees it once the next is shown and the kernel is idle.
 
+use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::borrow::Borrow;
 use core::cell::{OnceCell, RefCell};
-use core::task::{Poll, ready};
+use core::task::Poll;
 use core::str;
 
-use futures_util::future::{FutureExt, LocalBoxFuture, Shared, TryFutureExt};
+use futures_util::future::{self, FutureExt, LocalBoxFuture, Shared, TryFutureExt};
 
 use purebin_machine::hash::{Sha256, sha256};
 use purebin_machine::syscall::Errno;
@@ -80,81 +82,89 @@ use crate::fd::{OpenFile, S_IFDIR, S_IFLNK, S_IFREG, Stat, copy_at};
 /// An immutable tree of files, directories and links, as a value.
 #[derive(Clone)]
 pub struct Tree {
-    /// `None` if the contents come later.
-    root: Option<Entry>,
+    root: Root,
     id: Id,
-    later: Option<Rc<Later>>,
 }
 
-/// Where a tree's contents come from when they come later
-/// ([`Tree::stored`]).
-pub trait Load {
-    /// The tree, once here (or [`Lost`]); else asks for it and is
-    /// pending: whoever needs it asks again once what it comes from moved
-    /// (the graph, after the cache's step).
-    fn load(&self) -> Poll<Result<Tree, Lost>>;
+/// What a tree holds.
+#[derive(Clone)]
+enum Root {
+    Here(Entry),
+    /// What the tree it brings holds, once that comes.
+    Fetched(Fetch<Tree>),
+}
 
-    /// The hash of the tree at `path` (normalized) of the tree it loads,
-    /// answering as [`load`](Self::load) does. By default it's computed
-    /// from the tree loaded; a store may know it without the contents.
-    /// Once it has answered, it answers at once when asked again.
-    fn hash_at(&self, path: &[u8]) -> Poll<Result<[u8; 32], Lost>> {
-        self.load().map_ok(|t| t.at_bytes(path).hash())
+impl Root {
+    /// What `entry` gives, asked for when something looks.
+    fn later(entry: impl Future<Output = Result<Entry, Lost>> + 'static) -> Root {
+        Root::Fetched(entry.map_ok(Tree::holding).boxed_local().shared())
     }
 
-    /// The tree at `path` (normalized) of the tree it loads, answering as
-    /// [`load`](Self::load) does: what a program reading only that part
-    /// needs. By default it's cut from the tree loaded; a store may have
-    /// the part on its own.
-    fn load_at(&self, path: &[u8]) -> Poll<Result<Tree, Lost>> {
-        self.load().map_ok(|t| t.at_bytes(path))
+    /// What `entry` gives, asked for now: here, if it's there at once.
+    fn now(entry: impl Future<Output = Result<Entry, Lost>> + 'static) -> Root {
+        let root = Root::later(entry);
+        match root.look() {
+            Poll::Ready(Ok(e)) => Root::Here(e),
+            _ => root,
+        }
+    }
+
+    /// It, if here; asked for if not.
+    fn look(&self) -> Poll<Result<Entry, Lost>> {
+        match self {
+            Root::Here(e) => Poll::Ready(Ok(e.clone())),
+            Root::Fetched(f) => match f.peek().cloned().or_else(|| f.clone().now_or_never()) {
+                None => Poll::Pending,
+                Some(t) => t?.root.look(),
+            },
+        }
+    }
+
+    /// It, if it came. Asks for nothing.
+    fn came(&self) -> Option<Entry> {
+        match self {
+            Root::Here(e) => Some(e.clone()),
+            Root::Fetched(f) => f.peek()?.as_ref().ok()?.root.came(),
+        }
+    }
+
+    /// True if it came or can't be had. Asks for nothing.
+    fn settled(&self) -> bool {
+        match self {
+            Root::Here(_) => true,
+            Root::Fetched(f) => match f.peek() {
+                None => false,
+                Some(t) => t.as_ref().map_or(true, |t| t.root.settled()),
+            },
+        }
+    }
+
+    async fn get(self) -> Result<Entry, Lost> {
+        let mut root = self;
+        loop {
+            match root {
+                Root::Here(e) => return Ok(e),
+                Root::Fetched(f) => root = f.await?.root,
+            }
+        }
     }
 }
 
-/// Contents to come ([`Tree::here`]) and what they are once here.
-struct Later {
-    how: How,
-    got: OnceCell<Option<Entry>>,
-}
+/// What gives the trees at the paths (normalized) of a stored tree, each
+/// once its hash is known ([`Tree::stored_in_parts`]).
+type Parts = dyn Fn(&[u8]) -> Fetch<Tree>;
 
-enum How {
-    /// A tree whose hash is known, brought by a [`Load`].
-    Stored([u8; 32], Rc<dyn Load>),
-    /// The tree at a path of one that comes later, not a stored one.
-    At(Tree, Rc<[u8]>),
-    /// An overlay ([`Tree::overlay`]) of these layers, one of which comes
-    /// later.
-    Overlay(Rc<[Tree]>),
-}
-
-impl Later {
-    fn new(how: How) -> Option<Rc<Later>> {
-        Some(Rc::new(Later {
-            how,
-            got: OnceCell::new(),
-        }))
-    }
-}
-
-/// The part at a path of what a store brings.
-struct Part(Rc<dyn Load>, Rc<[u8]>);
-
-impl Load for Part {
-    fn load(&self) -> Poll<Result<Tree, Lost>> {
-        self.0.load_at(&self.1)
-    }
-    fn hash_at(&self, path: &[u8]) -> Poll<Result<[u8; 32], Lost>> {
-        self.0.hash_at(&join(&self.1, path))
-    }
-    fn load_at(&self, path: &[u8]) -> Poll<Result<Tree, Lost>> {
-        self.0.load_at(&join(&self.1, path))
-    }
+struct Stored {
+    hash: [u8; 32],
+    parts: Option<Box<Parts>>,
 }
 
 #[derive(Clone)]
 enum Id {
-    /// Its hash.
+    /// Its hash, over what it holds.
     Merkle,
+    /// Its hash, known before what it holds.
+    Stored(Rc<Stored>),
     Named(Rc<Named>),
     /// The layers an [`overlay`](Tree::overlay) put together.
     Overlay(Rc<Overlay>),
@@ -247,6 +257,13 @@ impl<T: Clone + 'static> Contents<T> {
         }
     }
 
+    async fn get(&self) -> Result<T, Lost> {
+        match self {
+            Contents::Here(t) => Ok(t.clone()),
+            Contents::Fetched(f) => f.clone().await,
+        }
+    }
+
     /// What to wait for until they're here ([`FileSystem::fetch`]).
     fn coming(&self) -> Option<Coming> {
         match self {
@@ -265,8 +282,8 @@ impl<T: Clone + 'static> Contents<T> {
 /// `bytes.boxed_local().shared()` (`futures_util::FutureExt`). Every
 /// program that opens the file awaits a clone, the bytes are asked for
 /// once (on the first poll), and once they came every clone has them.
-/// A directory's entries come the same way
-/// ([`TreeBuilder::dir_fetched`]).
+/// A directory's entries ([`TreeBuilder::dir_fetched`]) and whole trees
+/// ([`Tree::stored`]) come the same way.
 pub type Fetch<T = Bytes> = Shared<LocalBoxFuture<'static, Result<T, Lost>>>;
 
 /// Ready once a file's bytes or a directory's entries are here
@@ -496,47 +513,65 @@ fn hash_entries(entries: &BTreeMap<Rc<[u8]>, Entry>) -> [u8; 32] {
     h.finish()
 }
 
-/// The root of `layers` (bottom first, at least one, all here) overlaid
-/// ([`merge`]).
-fn merged_root<T: Borrow<Tree>>(layers: &[T]) -> Entry {
-    let roots: Vec<Entry> = layers.iter().filter_map(|t| t.borrow().root()).collect();
-    merge(&roots)
-}
-
 /// `entries` (bottom first, at least one) overlaid: the topmost file or
 /// link wins, and hides what's below it; the directories above it are
 /// overlaid name by name. An entry only one of them has is shared. Goes
-/// as deep as the directories, however many entries there are.
-fn merge(entries: &[Entry]) -> Entry {
+/// as deep as the directories, however many entries there are. Waits for
+/// those of the directories it overlays.
+async fn merge(mut entries: Vec<Entry>) -> Result<Entry, Lost> {
     let start = entries
         .iter()
         .rposition(|e| !matches!(e, Entry::Dir(_)))
         .map_or(0, |i| i + 1);
-    let dirs = &entries[start..];
-    match dirs {
-        [] => entries[entries.len() - 1].clone(),
-        [one] => one.clone(),
-        _ => {
-            let mut by_name: BTreeMap<Rc<[u8]>, Vec<Entry>> = BTreeMap::new();
-            for d in dirs {
-                let Entry::Dir(d) = d else { unreachable!() };
-                for (name, e) in d.entries() {
-                    by_name.entry(name.clone()).or_default().push(e.clone());
-                }
-            }
-            let entries = by_name
-                .into_iter()
-                .map(|(name, es)| {
-                    let e = match &es[..] {
-                        [one] => one.clone(),
-                        _ => merge(&es),
-                    };
-                    (name, e)
-                })
-                .collect();
-            Entry::Dir(Rc::new(Dir::of(entries)))
+    if entries.len() - start <= 1 {
+        return Ok(entries.pop().expect("something to overlay"));
+    }
+    let mut by_name: BTreeMap<Rc<[u8]>, Vec<Entry>> = BTreeMap::new();
+    for d in &entries[start..] {
+        let Entry::Dir(d) = d else { unreachable!() };
+        for (name, e) in d.entries.get().await?.iter() {
+            by_name.entry(name.clone()).or_default().push(e.clone());
         }
     }
+    let mut merged = BTreeMap::new();
+    for (name, mut es) in by_name {
+        let e = match es.len() {
+            1 => es.remove(0),
+            _ => merge(es).boxed_local().await?,
+        };
+        merged.insert(name, e);
+    }
+    Ok(Entry::Dir(Rc::new(Dir::of(merged))))
+}
+
+/// What is at `path` (normalized) of what `root` holds, waiting for the
+/// directories on the way; where nothing is, an empty directory, and the
+/// log says so. `name`: the tree's, if it has one.
+async fn cut(root: Entry, path: Rc<[u8]>, name: Option<Rc<str>>) -> Result<Entry, Lost> {
+    let mut cur = Some(root.clone());
+    for name in components(&path) {
+        cur = match cur {
+            Some(Entry::Dir(d)) => d.entries.get().await?.get(&name).cloned(),
+            _ => None,
+        };
+    }
+    if let Some(e) = cur {
+        return Ok(e);
+    }
+    // An empty tree says nothing about the path: it's a variable's that
+    // isn't ready, or of a run that wrote nothing.
+    let empty = match &root {
+        Entry::Dir(d) => d.entries.get().await?.is_empty(),
+        _ => false,
+    };
+    if !empty {
+        purebin_machine::klog!(
+            "tree: nothing at /{} of {}: an empty directory instead",
+            String::from_utf8_lossy(&path),
+            name.as_deref().unwrap_or("a tree")
+        );
+    }
+    Ok(Entry::Dir(Rc::new(Dir::default())))
 }
 
 /// Which of `layers` (bottom first) hold what their overlay holds at
@@ -549,10 +584,7 @@ pub(super) fn supplying_layers(layers: &[Tree], path: &[u8]) -> Option<Vec<usize
     let names = components(path);
     let mut found = Vec::new();
     'layers: for (i, t) in layers.iter().enumerate().rev() {
-        if t.pending() {
-            return None;
-        }
-        let mut cur = t.root();
+        let mut cur = Some(t.root.came()?);
         for name in &names {
             cur = match cur {
                 Some(Entry::Dir(d)) => match d.entries.here() {
@@ -620,89 +652,76 @@ impl Tree {
     }
 
     fn of(root: Rc<Dir>) -> Tree {
+        Tree::holding(Entry::Dir(root))
+    }
+
+    fn holding(root: Entry) -> Tree {
         Tree {
-            root: Some(Entry::Dir(root)),
+            root: Root::Here(root),
             id: Id::Merkle,
-            later: None,
         }
     }
 
-    /// The tree whose hash is `hash`, its contents brought by `load` when
-    /// something asks ([`here`](Self::here)). Until then it has none to
-    /// look at. E.g. a run's output the action cache has stored.
-    pub fn stored(hash: [u8; 32], load: Rc<dyn Load>) -> Tree {
+    /// The tree whose hash is `hash`, what it holds brought by `contents`
+    /// when something looks ([`here`](Self::here)). E.g. a run's output the
+    /// action cache has stored.
+    pub fn stored(hash: [u8; 32], contents: Fetch<Tree>) -> Tree {
         Tree {
-            root: None,
-            id: Id::Merkle,
-            later: Later::new(How::Stored(hash, load)),
+            root: Root::Fetched(contents),
+            id: Id::Stored(Rc::new(Stored { hash, parts: None })),
         }
     }
 
-    /// The tree named `name` ([`named`](Self::named)), its contents brought
-    /// by `load` when something asks, as a [`stored`](Self::stored) tree's
-    /// are. E.g. a store path, once it's fetched.
-    pub fn to_come(name: impl Into<Rc<str>>, load: Rc<dyn Load>) -> Tree {
-        let name = name.into();
-        Tree::stored(sha256(name.as_bytes()), load).named(name)
+    /// [`stored`](Self::stored), in a store that may know the tree at a path
+    /// of it without its contents: `part` gives that one once its hash is
+    /// known, what it holds still to come ([`part`](Self::part)).
+    pub fn stored_in_parts(
+        hash: [u8; 32],
+        contents: Fetch<Tree>,
+        part: impl Fn(&[u8]) -> Fetch<Tree> + 'static,
+    ) -> Tree {
+        let parts: Option<Box<Parts>> = Some(Box::new(part));
+        Tree {
+            root: Root::Fetched(contents),
+            id: Id::Stored(Rc::new(Stored { hash, parts })),
+        }
     }
 
-    /// Ready once its contents are here (or [`Lost`]). If they come later
-    /// and aren't here yet, asks for them and is pending. Until then it has
-    /// none to look at.
+    /// The tree named `name` ([`named`](Self::named)), what it holds brought
+    /// by `contents` when something looks. E.g. a store path, once it's
+    /// fetched.
+    pub fn to_come(
+        name: impl Into<Rc<str>>,
+        contents: impl Future<Output = Result<Tree, Lost>> + 'static,
+    ) -> Tree {
+        Tree {
+            root: Root::Fetched(contents.boxed_local().shared()),
+            id: Named::id(name.into()),
+        }
+    }
+
+    /// Ready once its contents are here (or [`Lost`]), asked for if they
+    /// aren't. Until then it has none to look at.
     pub fn here(&self) -> Poll<Result<(), Lost>> {
-        self.come(true)
+        self.root().map_ok(drop)
     }
 
-    /// [`here`](Self::here), and its contents kept once they are. `ask`:
-    /// asks its store for what isn't here; else only looks (pending then).
-    fn come(&self, ask: bool) -> Poll<Result<(), Lost>> {
-        let Some(l) = &self.later else { return Poll::Ready(Ok(())) };
-        if l.got.get().is_some() {
-            return Poll::Ready(Ok(()));
-        }
-        let root = match &l.how {
-            How::Stored(_, load) if ask => ready!(load.load())?.root(),
-            How::Stored(..) => return Poll::Pending,
-            How::At(t, p) => {
-                ready!(t.come(ask))?;
-                Some(t.cut(p))
-            }
-            How::Overlay(layers) => {
-                for l in layers.iter() {
-                    ready!(l.come(ask))?;
-                }
-                Some(merged_root(layers))
-            }
-        };
-        let _ = l.got.set(root);
-        Poll::Ready(Ok(()))
-    }
-
-    /// True if its contents are here, made so if what they come from is.
-    /// Asks for nothing; [`here`](Self::here) asks.
-    fn settle(&self) -> bool {
-        self.come(false) == Poll::Ready(Ok(()))
-    }
-
-    /// True if its contents are here. Asks for nothing;
+    /// True if its contents came. Asks for nothing;
     /// [`here`](Self::here) asks.
     pub fn is_here(&self) -> bool {
-        self.settle()
+        self.root.came().is_some()
     }
 
-    fn pending(&self) -> bool {
-        !self.settle()
+    /// True if its contents came or can't be had: nothing to wait for. Asks
+    /// for nothing.
+    #[doc(hidden)]
+    pub fn settled(&self) -> bool {
+        self.root.settled()
     }
 
-    /// What it holds; `None` while its contents are to come.
-    fn root(&self) -> Option<Entry> {
-        match &self.later {
-            None => self.root.clone(),
-            Some(l) => {
-                self.settle();
-                l.got.get().cloned().flatten()
-            }
-        }
+    /// What it holds, asked for if it isn't here.
+    fn root(&self) -> Poll<Result<Entry, Lost>> {
+        self.root.look()
     }
 
     /// Its [`identity`](Self::identity) as 32 bytes, to compare it or look
@@ -710,7 +729,7 @@ impl Tree {
     #[doc(hidden)]
     pub fn digest(&self) -> [u8; 32] {
         match &self.id {
-            Id::Merkle | Id::Named(_) => self.hash(),
+            Id::Merkle | Id::Stored(_) | Id::Named(_) => self.hash(),
             Id::Overlay(o) => *o.digest.get_or_init(|| {
                 let mut h = Sha256::new();
                 h.update(b"o\0");
@@ -738,13 +757,10 @@ impl Tree {
     /// silently start from an empty tree (a harness bug:
     /// [`here`](Self::here) first).
     fn root_dir(&self, what: core::fmt::Arguments<'_>) -> Rc<Dir> {
-        assert!(
-            !self.pending(),
-            "tree: {what} on a tree whose contents aren't here yet"
-        );
-        match &self.root() {
-            Some(Entry::Dir(d)) => d.clone(),
-            _ => Rc::new(Dir::default()),
+        match self.root() {
+            Poll::Ready(Ok(Entry::Dir(d))) => d,
+            Poll::Ready(Ok(_)) => Rc::new(Dir::default()),
+            _ => panic!("tree: {what} on a tree whose contents aren't here yet"),
         }
     }
 
@@ -758,7 +774,6 @@ impl Tree {
         Tree {
             root: self.root,
             id: Named::id(name.into()),
-            later: self.later,
         }
     }
 
@@ -784,7 +799,7 @@ impl Tree {
     pub fn identity(&self) -> String {
         let kind = match &self.id {
             Id::Named(n) => return alloc::format!("name:{}", n.name),
-            Id::Merkle => "sha256",
+            Id::Merkle | Id::Stored(_) => "sha256",
             Id::Overlay(_) => "overlay",
             Id::Folder(_) => "at",
         };
@@ -808,21 +823,26 @@ impl Tree {
 
     /// [`at`](Self::at), for a path of bytes.
     pub(super) fn at_bytes(&self, path: &[u8]) -> Tree {
+        self.known_at(path).unwrap_or_else(|| {
+            let path = String::from_utf8_lossy(path);
+            panic!("tree: {path} of a tree whose contents aren't here yet")
+        })
+    }
+
+    /// [`at`](Self::at), if the identity of what is there is known: for a
+    /// tree identified by its hash, once it and the directories on the way
+    /// are here. Doesn't ask for the tree.
+    pub(super) fn known_at(&self, path: &[u8]) -> Option<Tree> {
         let path = Path::parse(path).unwrap_or_else(|_| panic!("tree: path too long"));
         let p = path.as_bytes();
         if p.is_empty() {
-            return self.clone();
+            return Some(self.clone());
         }
+        let came = self.root.came();
         let id = match &self.id {
-            Id::Folder(f) => return f.overlay.at_bytes(&join(&f.path, p)),
-            Id::Merkle => {
-                assert!(
-                    !self.pending(),
-                    "tree: {} of a tree whose contents aren't here yet",
-                    String::from_utf8_lossy(p)
-                );
-                Id::Merkle
-            }
+            Id::Folder(f) => return f.overlay.known_at(&join(&f.path, p)),
+            Id::Merkle | Id::Stored(_) if came.is_none() => return None,
+            Id::Merkle | Id::Stored(_) => Id::Merkle,
             Id::Named(n) => {
                 let path = String::from_utf8_lossy(p);
                 Named::id(Rc::from(alloc::format!("{}/{path}", n.name)))
@@ -833,44 +853,36 @@ impl Tree {
                 digest: OnceCell::new(),
             })),
         };
-        let (root, how) = if !self.pending() {
-            (Some(self.cut(p)), None)
-        } else {
-            let how = match self.later.as_ref().map(|l| &l.how) {
-                // Only the part, from its store.
-                Some(How::Stored(hash, load)) => {
-                    How::Stored(*hash, Rc::new(Part(load.clone(), Rc::from(p))))
-                }
-                _ => How::At(self.clone(), Rc::from(p)),
-            };
-            (None, Some(how))
+        let root = match came {
+            Some(root) => Root::now(cut(root, Rc::from(p), self.name().cloned())),
+            None => Root::later(self.cut(p)),
         };
-        Tree {
-            root,
-            id,
-            later: how.and_then(Later::new),
+        match (&id, &root) {
+            (Id::Merkle, Root::Fetched(_)) => None, // its hash says what it is
+            _ => Some(Tree { root, id }),
         }
     }
 
-    /// True if [`part`](Self::part) has nothing to ask for.
-    pub(super) fn parts_known(&self) -> bool {
-        !matches!(self.id, Id::Merkle) || !self.pending()
+    /// What is at `path` (normalized) of it, waited for ([`cut`]).
+    fn cut(&self, path: &[u8]) -> impl Future<Output = Result<Entry, Lost>> + use<> {
+        let (root, path, name) = (self.root.clone(), Rc::from(path), self.name().cloned());
+        async move { cut(root.get().await?, path, name).await }
     }
 
-    /// [`at`](Self::at) of any tree: ready once the part's identity is
-    /// known, else it's asked for, answering as [`here`](Self::here) does.
-    /// Only a stored tree's has to be, its hash, which the store knows
-    /// ([`Load::hash_at`]). The part's contents may still be to come.
-    pub fn part(&self, path: &str) -> Poll<Result<Tree, Lost>> {
+    /// [`at`](Self::at) of any tree, once the identity of what is there is
+    /// known. Only a tree identified by its hash may have to wait for that,
+    /// for its contents or for its store, which may know the part's hash
+    /// without them ([`stored_in_parts`](Self::stored_in_parts)). What the
+    /// part holds may still be to come.
+    pub fn part(&self, path: &str) -> Fetch<Tree> {
         let parsed = Path::parse(path.as_bytes()).unwrap_or_else(|_| panic!("tree: path too long"));
         let p = parsed.as_bytes();
-        match self.later.as_ref().map(|l| &l.how) {
-            Some(How::Stored(_, load)) if !p.is_empty() && !self.parts_known() => {
-                let hash = ready!(load.hash_at(p))?;
-                let part = Part(load.clone(), Rc::from(p));
-                Poll::Ready(Ok(Tree::stored(hash, Rc::new(part))))
-            }
-            _ => Poll::Ready(Ok(self.at(path))),
+        if let Some(t) = self.known_at(p) {
+            return future::ready(Ok(t)).boxed_local().shared();
+        }
+        match &self.id {
+            Id::Stored(s) if let Some(part) = &s.parts && !self.is_here() => part(p),
+            _ => self.cut(p).map_ok(Tree::holding).boxed_local().shared(),
         }
     }
 
@@ -921,30 +933,12 @@ impl Tree {
     }
 
     fn entry(&self, path: &[u8]) -> Option<Entry> {
-        let mut cur = self.root()?;
+        let Poll::Ready(Ok(mut cur)) = self.root() else { return None };
         for name in components(path) {
             let Entry::Dir(d) = cur else { return None };
             cur = d.get(&name)?;
         }
         Some(cur)
-    }
-
-    /// What [`at`](Self::at) gives of it, whose contents are here.
-    fn cut(&self, path: &[u8]) -> Entry {
-        self.entry(path).unwrap_or_else(|| {
-            // An empty tree says nothing about the path: it's a variable's
-            // that isn't ready, or of a run that wrote nothing.
-            let empty = matches!(self.root(), Some(Entry::Dir(d)) if d.entries().is_empty());
-            if !empty {
-                let name = self.name().map_or("a tree", |n| n);
-                let path = String::from_utf8_lossy(path);
-                purebin_machine::klog!(
-                    "tree: nothing at /{} of {name}: an empty directory instead",
-                    path.trim_start_matches('/')
-                );
-            }
-            Entry::Dir(Rc::new(Dir::default()))
-        })
     }
 
     /// What is at `path`; links aren't followed.
@@ -996,7 +990,7 @@ impl Tree {
         if self.name() != other.name() {
             return None;
         }
-        let (mut a, mut b) = (self.root()?, other.root()?);
+        let (mut a, mut b) = (self.root.came()?, other.root.came()?);
         let mut end = 0;
         loop {
             if a.identical(&b) {
@@ -1032,17 +1026,15 @@ impl Tree {
     /// overlay, or the tree at a path of one, whose contents are to come:
     /// to compare trees, use the [`identity`](Self::identity).
     pub fn hash(&self) -> [u8; 32] {
-        if let Id::Named(n) = &self.id {
-            return n.hash();
+        match &self.id {
+            Id::Named(n) => return n.hash(),
+            Id::Stored(s) => return s.hash,
+            _ => {}
         }
-        if let Some(l) = &self.later
-            && let How::Stored(hash, _) = &l.how
-        {
-            return *hash;
+        match self.root() {
+            Poll::Ready(Ok(e)) => e.hash(),
+            _ => panic!("tree: its contents aren't here yet: no hash"),
         }
-        self.root()
-            .expect("tree: its contents aren't here yet: no hash")
-            .hash()
     }
 
     /// Each absolute path in it and what is there, parents first. Each
@@ -1091,7 +1083,7 @@ impl Tree {
         let empty = Tree::empty().hash();
         let layers: Vec<&Tree> = layers
             .iter()
-            .filter(|t| !matches!(t.id, Id::Merkle) || t.hash() != empty)
+            .filter(|t| !matches!(t.id, Id::Merkle | Id::Stored(_)) || t.hash() != empty)
             .collect();
         match layers[..] {
             [] => return Tree::empty(),
@@ -1105,18 +1097,28 @@ impl Tree {
                 _ => flat.push((*t).clone()),
             }
         }
-        // The given trees' roots, an overlay's already merged: folding one
-        // layer at a time merges only what's new.
-        let root = (!layers.iter().any(|t| t.pending())).then(|| merged_root(&layers));
         let flat: Rc<[Tree]> = flat.into();
-        let later = root.is_none().then(|| Later::new(How::Overlay(flat.clone())));
+        // Of the given trees, an overlay's already merged, if they're here:
+        // folding one layer at a time merges only what's new.
+        let root = match layers.iter().map(|t| t.root.came()).collect() {
+            Some(entries) => Root::now(merge(entries)),
+            None => {
+                let layers = flat.clone();
+                Root::later(async move {
+                    let mut entries = Vec::with_capacity(layers.len());
+                    for l in layers.iter() {
+                        entries.push(l.root.clone().get().await?);
+                    }
+                    merge(entries).await
+                })
+            }
+        };
         Tree {
             root,
             id: Id::Overlay(Rc::new(Overlay {
                 layers: flat,
                 digest: OnceCell::new(),
             })),
-            later: later.flatten(),
         }
     }
 
@@ -1137,16 +1139,13 @@ impl Tree {
     /// This tree as a file system of its own, to look at it (`lookup`,
     /// `contents`, [`walk`](super::walk)). It's freed when dropped, but
     /// files opened from it stay readable after it goes. Its root is node
-    /// 0, whatever its kind. While its contents aren't here, every lookup is
-    /// `ENOENT`.
+    /// 0, whatever its kind. While its contents aren't here, a lookup waits
+    /// for them as for a directory's ([`Miss::Contents`] of node 0).
     pub fn view(&self) -> TreeFs {
-        let root = self.root();
-        let to_come = root.is_none();
-        let root = root.unwrap_or_else(|| Entry::Dir(Rc::new(Dir::default())));
         TreeFs(Rc::new(View {
             dev: super::next_dev(),
-            to_come,
-            nodes: RefCell::new(alloc::vec![(root, 0)]),
+            root: self.root.clone(),
+            nodes: RefCell::default(),
             index: RefCell::default(),
         }))
     }
@@ -1257,17 +1256,14 @@ impl TreeBuilder {
     /// match the hash, they can't be had ([`Lost`]).
     pub fn dir_fetched(&mut self, path: &str, hash: [u8; 32], fetch: Fetch<Tree>) {
         let d = Dir::fetched(hash, async move {
-            let Some(Entry::Dir(d)) = fetch.await?.root() else {
+            let Entry::Dir(d) = fetch.await?.root.get().await? else {
                 return Err(Lost);
             };
             if d.hash() != hash {
                 purebin_machine::klog!("tree: a directory's entries don't match its hash");
                 return Err(Lost);
             }
-            match &d.entries {
-                Contents::Here(e) => Ok(e.clone()),
-                Contents::Fetched(f) => f.clone().await,
-            }
+            d.entries.get().await
         });
         self.put(path, Some(Build::Done(Entry::Dir(Rc::new(d)))));
     }
@@ -1281,7 +1277,9 @@ impl TreeBuilder {
     /// `tree` at `path`, whatever its kind, shared, not copied. Panics if
     /// its contents aren't here yet ([`Tree::here`]).
     pub fn tree(&mut self, path: &str, tree: Tree) {
-        let root = tree.root().expect("tree: added to another before its contents are here");
+        let Poll::Ready(Ok(root)) = tree.root() else {
+            panic!("tree: added to another before its contents are here");
+        };
         self.put(path, Some(Build::Done(root)));
     }
 
@@ -1312,14 +1310,25 @@ pub struct TreeFs(Rc<View>);
 
 struct View {
     dev: u64,
-    /// The tree's contents weren't here, so there's no node 0.
-    to_come: bool,
-    /// Each node's entry and its parent's node; node 0 is the root.
+    root: Root,
+    /// Each node's entry and its parent's node. Node 0 is the root, there
+    /// once a lookup found it here.
     nodes: RefCell<Vec<(Entry, usize)>>,
     index: RefCell<BTreeMap<(usize, Rc<[u8]>), usize>>,
 }
 
 impl View {
+    /// True if node 0 is there: what the tree holds is here.
+    fn begun(&self) -> bool {
+        let mut nodes = self.nodes.borrow_mut();
+        if nodes.is_empty()
+            && let Poll::Ready(Ok(root)) = self.root.look()
+        {
+            nodes.push((root, 0));
+        }
+        !nodes.is_empty()
+    }
+
     /// The node of `name`, holding `entry`, in directory `parent`.
     fn node(&self, parent: usize, name: &Rc<[u8]>, entry: &Entry) -> usize {
         if let Some(&n) = self.index.borrow().get(&(parent, name.clone())) {
@@ -1356,8 +1365,8 @@ impl View {
 
 impl FileSystem for TreeFs {
     fn lookup(&self, path: &[u8]) -> Result<usize, Miss> {
-        if self.0.to_come {
-            return Err(Errno::ENOENT.into());
+        if !self.0.begun() {
+            return Err(Miss::Contents(0));
         }
         let mut cur = 0;
         for name in path.split(|&b| b == b'/').filter(|c| !c.is_empty()) {
@@ -1401,6 +1410,9 @@ impl FileSystem for TreeFs {
         }
     }
     fn fetch(&self, node: usize) -> Option<Coming> {
+        if !self.0.begun() {
+            return Some(self.0.root.clone().get().map_ok(drop).boxed_local());
+        }
         match self.0.entry(node) {
             Entry::File(f) => f.contents.coming(),
             Entry::Dir(d) => d.entries.coming(),

@@ -113,8 +113,7 @@ pub trait Engine {
     /// a run's output (its result's), is used by a run ([`Var::used`];
     /// called in an execution's first read: note it, and store it later).
     /// Its identity is kept under `output`'s and `path`, for a later boot
-    /// to have without the contents
-    /// ([`Load::hash_at`](purebin_posix::fs::Load::hash_at)). If its
+    /// to have without the contents ([`Tree::part`]). If its
     /// contents are used, they are kept too (stored if they weren't), under
     /// that part's own hash, where a later boot's executions can have them.
     /// Nothing by default.
