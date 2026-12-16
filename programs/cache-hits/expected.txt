@@ -18,3 +18,7 @@ d (another binary): status ok, out: v2 one
 == a label for a tool's mounts
 e (conf2): status ok, out: v2 one
 f (conf, the same label): status ok, out: v2 one
+== a value a run depends on
+one: ran 1x, 0 cache hits
+two: ran 2x, 0 cache hits
+one: ran 2x, 1 cache hits

@@ -7,21 +7,25 @@
 //! cancelled and the run executes again. For the other it edits the file
 //! the run hasn't read yet (`b.txt`): the execution goes on, reading
 //! `b.txt` as it was when it started. Once it ended, its result doesn't
-//! hold for the source as it is, so the run executes again. See NOTES.md.
+//! hold for the source as it is, so the run executes again.
+//!
+//! A third run depends on a value (`Tool::depends_on`), which the harness
+//! changes meanwhile: its execution is cancelled, though the program read
+//! nothing that changed. See NOTES.md.
 
 #![no_std]
 #![no_main]
 
 use alloc::boxed::Box;
 use alloc::string::String;
-use core::cell::Cell;
+use core::cell::{Cell, RefCell};
 
 use purebin_graph::{Node, Step};
 use purebin_machine::{Failure, Kernel, println};
 use purebin_posix::fs::{Source, Tree, Var};
 use purebin_posix::{fd, mem, process, thread};
 use purebin_run::execution::State;
-use purebin_run::{Run, Tool, graph};
+use purebin_run::{Run, Tool, Value, graph};
 
 purebin_machine::entry!(setup);
 
@@ -43,14 +47,35 @@ fn join(k: &mut Kernel) -> &'static Tool {
     )
 }
 
-/// A goal that sets `src` to `next` once `run`'s first
+/// A value a run depends on, changed by the harness.
+struct Setting(RefCell<&'static str>);
+
+impl Setting {
+    fn set(&self, value: &'static str) {
+        *self.0.borrow_mut() = value;
+        purebin_machine::subsystem::changed();
+    }
+}
+
+impl Node for Setting {
+    fn ready(&self) -> bool {
+        true
+    }
+}
+
+impl Value for Setting {
+    fn value(&self) -> Option<String> {
+        Some(String::from(*self.0.borrow()))
+    }
+}
+
+/// A goal that does `edit` once `run`'s first
 /// execution has read `a.txt` (it said so) and sleeps: an edit while it
 /// executes. Notes whether the execution runs on its inputs as they are
 /// (`execution_ready`) before and right after the edit.
 struct EditWhileRunning {
     run: &'static Run,
-    src: &'static Source,
-    next: Tree,
+    edit: Box<dyn Fn()>,
     done: Cell<bool>,
     ready: Cell<(bool, bool)>,
 }
@@ -65,7 +90,7 @@ impl Node for EditWhileRunning {
             return Step::Waits;
         }
         let before = self.run.execution_ready();
-        self.src.set(self.next.clone());
+        (self.edit)();
         self.ready.set((before, self.run.execution_ready()));
         self.done.set(true);
         Step::Moved
@@ -80,37 +105,44 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
     read.set(v0.clone());
     unread.set(v0.clone());
     let tool = join(k);
+    let setting: &'static Setting = Box::leak(Box::new(Setting(RefCell::new("one"))));
+    let (v1, v2) = (v0.file("/a.txt", b"a2\n"), v0.file("/b.txt", b"b2\n"));
+    let edited = |run, what, edit: Box<dyn Fn()>| -> (&'static Run, &'static str, &'static EditWhileRunning) {
+        let e = EditWhileRunning {
+            run,
+            edit,
+            done: Cell::new(false),
+            ready: Cell::new((false, false)),
+        };
+        (run, what, Box::leak(Box::new(e)))
+    };
     let runs = [
-        (
+        edited(
             tool.mount("/src", read).run(&[]),
-            read,
-            v0.file("/a.txt", b"a2\n"),
             "a.txt (read) edited",
+            Box::new(move || {
+                read.set(v1.clone());
+            }),
         ),
-        (
+        edited(
             tool.mount("/src", unread).run(&[]),
-            unread,
-            v0.file("/b.txt", b"b2\n"),
             "b.txt (not read yet) edited",
+            Box::new(move || {
+                unread.set(v2.clone());
+            }),
+        ),
+        edited(
+            tool.mount("/src", v0).depends_on(setting).run(&[]),
+            "the value it depends on changed",
+            Box::new(|| setting.set("two")),
         ),
     ];
-    let edits = runs
-        .clone()
-        .map(|(run, src, next, _)| -> &'static EditWhileRunning {
-            Box::leak(Box::new(EditWhileRunning {
-                run,
-                src,
-                next,
-                done: Cell::new(false),
-                ready: Cell::new((false, false)),
-            }))
-        });
-    for e in edits {
+    for (_, _, e) in runs {
         graph::goal(e);
     }
     async move {
-        purebin_run::first_failure(&[runs[0].0, runs[1].0]).await?;
-        for ((run, _, _, edit), e) in runs.iter().zip(edits) {
+        purebin_run::first_failure(&runs.map(|(run, ..)| run)).await?;
+        for (run, edit, e) in runs {
             let out = run
                 .output()
                 .tree()

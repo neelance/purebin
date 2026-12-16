@@ -519,12 +519,13 @@ impl Cache {
     /// The key holds everything that says what the run does but its
     /// inputs, whose reads a record must also match
     /// ([`decide`](Engine::decide)): its tool's shape unless the tool
-    /// is labelled, its arguments, environment and mount points (which
+    /// is labelled, its arguments, the values it depends on, its
+    /// environment and mount points (which
     /// its read sets follow), the kernel image (the
     /// cache's identity), and the kernel arguments given at boot
     /// ([`keyed`](purebin_machine::kernel_args::keyed)), and the version of
     /// the read sets' text ([`Reads::FORMAT`]).
-    fn key(&'static self, key: &RunKey) -> (Vec<u8>, &'static PerKey) {
+    fn key(&'static self, key: &RunKey<'_>) -> (Vec<u8>, &'static PerKey) {
         let stage = key.stage;
         let tool = stage.tool.to_le_bytes();
         let keyed = kernel_args::keyed();
@@ -560,6 +561,11 @@ impl Cache {
         for (count, list) in counts.iter().zip([argv, env, keyed, points]) {
             parts.push(count);
             parts.extend(list);
+        }
+        // Last, and only if there are any: most runs have none.
+        if !key.values.is_empty() {
+            parts.push(b"values");
+            parts.extend(key.values.iter().map(|v| v.as_bytes()));
         }
         let l1 = ac_key("shapes", parts);
         let per = *self.keys.borrow_mut().entry(l1.clone()).or_insert_with(|| {
@@ -1297,7 +1303,7 @@ impl Engine for Cache {
     /// (`Session`), and a claim is the key's `Flight`.
     fn decide(
         &'static self,
-        key: &RunKey,
+        key: &RunKey<'_>,
         observe: &dyn Fn(&[Set]) -> Option<Vec<Set>>,
         start: Option<&mut dyn FnMut() -> &'static dyn Node>,
     ) -> Answer {
@@ -1341,7 +1347,7 @@ impl Engine for Cache {
     /// ([`decide`](Engine::decide)) ends.
     fn store(
         &'static self,
-        key: &RunKey,
+        key: &RunKey<'_>,
         ended: Ended,
         output: &Tree,
         reads: &[&Reads],

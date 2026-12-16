@@ -25,9 +25,7 @@
 //! [`overlay`](Tree::overlay)'s is made of its layers' identities, so
 //! it's the same whether the runs behind them executed or hit. A named
 //! tree's identities are known before its contents are here (a store
-//! path's tree, before it's fetched), and an empty named tree can stand
-//! for a value (the world, what a server serves). Read tracking records
-//! a named tree by its identity alone ([`Reads`](super::Reads)). Several
+//! path's tree, before it's fetched). Read tracking records a named tree by its identity alone ([`Reads`](super::Reads)). Several
 //! identities for the same contents only cost a cache miss.
 //!
 //! A directory may be here only by its hash, its entries listed on the
@@ -858,8 +856,7 @@ impl Tree {
     /// ([`identity`](Self::identity)), and the tree at a path of it
     /// ([`at`](Self::at)) by the name and the path, not by their contents,
     /// which needn't be here yet. For contents a name already says: a
-    /// store path's (`/nix/store/<hash>-<name>`), or a value an empty tree
-    /// stands for (the world: `purebin_run::world`). An update makes an
+    /// store path's (`/nix/store/<hash>-<name>`). An update makes an
     /// unnamed tree.
     pub fn named(self, name: impl Into<Rc<str>>) -> Tree {
         Tree {

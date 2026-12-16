@@ -1,4 +1,5 @@
-//! [`world`]: the state of the world outside the kernel, as an input.
+//! [`world`]: the state of the world outside the kernel, for runs to
+//! depend on.
 
 use alloc::boxed::Box;
 use alloc::format;
@@ -7,23 +8,24 @@ use core::cell::OnceCell;
 
 use purebin_graph::Node;
 use purebin_machine::{KernelLocked, clock};
-use purebin_posix::fs::{Tree, Var};
+
+use crate::Value;
 
 /// The world's state for this boot ([`world`]).
 pub struct World {
-    /// An empty tree named by its value.
-    tree: Tree,
+    value: String,
 }
 
 /// The state of the world outside the kernel, one value for the whole
-/// kernel, as an input.
+/// kernel, for a run to depend on.
 ///
 /// ```ignore
+/// let run = tool.depends_on(purebin_run::world()).run(&["ls-remote", URL]);
 /// let master = git.resolve(URL, "master", purebin_run::world()); // the remote's master, as of the world
 /// ```
 ///
 /// A run whose result depends on more than its files (where a remote's
-/// branch points now) takes the world as an input: its value is part of
+/// branch points now) depends on the world: its value is part of
 /// the run's key, so the same world gives the same answer, from the
 /// action cache across kernels and boots, and the same run within one
 /// boot. Its value is the kernel argument `world=<value>` if given
@@ -47,8 +49,9 @@ pub fn world() -> &'static World {
                 v
             }
         };
-        let tree = Tree::empty().named(format!("world {value}"));
-        Box::leak(Box::new(World { tree }))
+        Box::leak(Box::new(World {
+            value: format!("world {value}"),
+        }))
     })
 }
 
@@ -58,11 +61,9 @@ impl Node for World {
     }
 }
 
-/// An empty tree named by the world's value: a run depends on it as a
-/// whole (what it read of it is nothing).
-impl Var for World {
-    fn tree(&self) -> Tree {
-        self.tree.clone()
+impl Value for World {
+    fn value(&self) -> Option<String> {
+        Some(self.value.clone())
     }
 }
 

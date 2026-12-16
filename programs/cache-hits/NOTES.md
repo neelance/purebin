@@ -1,6 +1,6 @@
 # cache-hits
 
-Kernel for the action cache's keys and hits, in three parts, one after
+Kernel for the action cache's keys and hits, in four parts, one after
 another (setup's `async` block), each with tools of its own and a
 header line in the output. `expected.txt` was written by hand.
 
@@ -52,6 +52,14 @@ which run executed depends on earlier runs: the output is each run's
 result, which a record of another run would get wrong. The programs
 print nothing for the same reason: only an execution's output reaches
 the terminal.
+
+## 4. A value a run depends on
+
+A run of `echo` depends on a value of the harness (`Tool::depends_on`),
+which is `one`, then `two`, then `one` again. The program sees nothing
+of it and reads the same each time, but the value is in the run's key:
+it executes for each of the two, and for `one` again it hits the first
+record.
 
 ## Where the binaries come from
 

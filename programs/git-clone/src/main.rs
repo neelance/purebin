@@ -181,12 +181,11 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
         .mount_read_only("/nix/store", store);
     let world = purebin_run::world();
     let empty: &'static dyn Var = Tree::empty().var();
-    // Its runs' program: every command mounts its repositories and the
-    // world at the same points.
+    // Its runs' program: every command mounts its repositories at the same
+    // points.
     let git_t = git_tool
         .mount("/repo", empty)
         .mount("/copy", empty)
-        .mount("/world", world)
         .program();
     // Its processes' children, until they exec git again.
     procs.adopt(git_t, move |p, fds, files| {
@@ -236,7 +235,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
     // The commands are a chain of runs. Each one's repositories are the
     // last one's with its output over them (`fs::overlay`); the clone
     // starts from empty ones. What a command deletes (`gc`'s loose objects)
-    // stays, since outputs have no deletions. The world is an input
+    // stays, since outputs have no deletions. They depend on the world
     // because the clone and the fetch read the remote as it is now. A
     // command that fails stops the chain: the next waits for an output
     // that never comes.
@@ -251,7 +250,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
             git_tool
                 .mount("/repo", repo)
                 .mount("/copy", copy)
-                .mount("/world", world)
+                .depends_on(world)
                 .run(args),
         );
     }

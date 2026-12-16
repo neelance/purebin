@@ -1,8 +1,8 @@
 //! Kernel for the dev-server scenario, as a test: npm installs the app's
 //! dependencies and a Node server runs (see `lib.rs`). The app is a
 //! source set to versions, each an edit of the last, stepped through as a
-//! client's run fetches from the server serving each one; the run's input
-//! is what's served. Which edits restart what is the test. See NOTES.md.
+//! client's run fetches from the server serving each one; the run
+//! depends on what's served. Which edits restart what is the test. See NOTES.md.
 
 #![no_std]
 #![no_main]
@@ -100,7 +100,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
 
     // The observer: `fetch`, a client in the server's network, gets `/`;
     // for the last version, the file tree program's view of a directory.
-    // Its response (its stdout) is its output. Its input is what the port
+    // Its response (its stdout) is its output. It depends on what the port
     // serves (`net.serving`), so it executes again only when that changes,
     // and is answered from the cache when it's what was served before.
     let fetch = Tool::new(k, "/bin/fetch", move |p, fds, _files| {
@@ -114,9 +114,9 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
     )
     .stdout_to("/response");
     let serving = s.net.serving(8080, s.server);
-    let get = fetch.mount("/serving", serving).run(&[]);
+    let get = fetch.depends_on(serving).run(&[]);
     let tree = fetch
-        .mount("/serving", s.net.serving(purebin_dashboard_files::PORT, s.files))
+        .depends_on(s.net.serving(purebin_dashboard_files::PORT, s.files))
         .run(&["7401", "/api/files?path=/node_modules/is-odd"]);
     // Each version is observed once the client has its answer, the server
     // serves and said so (it prints after it listens, maybe on another

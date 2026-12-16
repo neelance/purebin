@@ -14,11 +14,14 @@ use purebin_posix::fs::{Reads, Tree, Use};
 /// What a run is looked up and stored under: its stage's part and its
 /// arguments (the engine adds what else says what the run does, such as
 /// the kernel's identity, or the tool's label instead:
-/// [`Tool::identity`](super::Tool::identity)). Its inputs are checked
-/// separately.
-pub struct RunKey {
+/// [`Tool::identity`](super::Tool::identity)), with the values it depends
+/// on ([`Tool::depends_on`](super::Tool::depends_on)). What it mounts is
+/// checked separately.
+pub struct RunKey<'a> {
     pub stage: &'static StageKey,
-    pub argv: Vec<String>,
+    pub argv: &'a [String],
+    /// In the order its stages gave them.
+    pub values: Vec<String>,
 }
 
 /// A run key's part that its stage gives every run of it, made once.
@@ -102,7 +105,7 @@ pub trait Engine {
     /// sets. `None`: the shapes are for other inputs.
     fn decide(
         &'static self,
-        key: &RunKey,
+        key: &RunKey<'_>,
         observe: &dyn Fn(&[Set]) -> Option<Vec<Set>>,
         start: Option<&mut dyn FnMut() -> &'static dyn Node>,
     ) -> Answer;
@@ -110,7 +113,7 @@ pub trait Engine {
     /// result), with its output, reads and terminal output; ends its claim.
     fn store(
         &'static self,
-        key: &RunKey,
+        key: &RunKey<'_>,
         ended: Ended,
         output: &Tree,
         reads: &[&Reads],
@@ -136,7 +139,7 @@ struct Plain;
 impl Engine for Plain {
     fn decide(
         &'static self,
-        _key: &RunKey,
+        _key: &RunKey<'_>,
         _observe: &dyn Fn(&[Set]) -> Option<Vec<Set>>,
         start: Option<&mut dyn FnMut() -> &'static dyn Node>,
     ) -> Answer {
@@ -150,7 +153,7 @@ impl Engine for Plain {
     }
     fn store(
         &'static self,
-        _key: &RunKey,
+        _key: &RunKey<'_>,
         _ended: Ended,
         _output: &Tree,
         _reads: &[&Reads],

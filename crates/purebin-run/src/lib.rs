@@ -33,6 +33,11 @@
 //! path: [`Tree::named`]) is compared by identity while the run decides,
 //! so it's fetched only if the run must execute.
 //!
+//! **What isn't a file.** A run can depend on a [`Value`] too
+//! ([`Tool::depends_on`]): the state of the [`world()`], what a server
+//! answers. It's part of the run's key, so it counts whatever the program
+//! read.
+//!
 //! **Holding a result.** A run keeps its result while it's held
 //! ([`Hold`]): by the harness, which holds every run it asks for for good,
 //! by a map whose layer it is, or by a held run that reads it, so a chain is
@@ -55,6 +60,7 @@ pub(crate) mod engine;
 pub mod execution;
 pub mod graph;
 mod tool;
+mod value;
 pub mod wait;
 mod world;
 
@@ -79,6 +85,7 @@ use purebin_posix::fs::{
 };
 use tool::Worker;
 pub use tool::{Tool, mapping};
+pub use value::Value;
 pub use wait::{first_failure, shown, tree, until, wait};
 pub use world::{World, world};
 
@@ -167,6 +174,22 @@ impl<T: Var + 'static> From<&'static T> for In {
     }
 }
 
+/// What a run's tool's inputs and values are at one moment.
+#[derive(Clone, PartialEq, Default)]
+struct Given {
+    /// Each input's tree's version ([`Tree::version`]). A named tree's
+    /// comes from its name, so fetching its contents doesn't change it.
+    trees: Vec<[u8; 32]>,
+    /// Each value ([`Value::value`]).
+    values: Vec<Option<String>>,
+}
+
+impl Given {
+    fn values_known(&self) -> bool {
+        self.values.iter().all(Option::is_some)
+    }
+}
+
 enum State {
     /// The engine is to be asked (again).
     Asking,
@@ -216,7 +239,8 @@ enum State {
 /// that failure.
 pub struct Run {
     tool: &'static Tool,
-    key: RunKey,
+    stage: &'static StageKey,
+    argv: Vec<String>,
     /// True for a startup.
     stops: bool,
     /// The startup whose domain its executions continue: its stage's, for
@@ -227,8 +251,8 @@ pub struct Run {
     /// leave other cores: its shape's idle asks again.
     stopping: Cell<Option<tool::StopsAt>>,
     state: RefCell<State>,
-    /// The inputs' hashes its state is for.
-    seen: RefCell<Option<Vec<[u8; 32]>>>,
+    /// The inputs and values its state is for.
+    seen: RefCell<Option<Given>>,
     /// Its readiness and whether it failed, kept for the revision.
     kept_ready: purebin_graph::Kept<bool>,
     kept_failed: purebin_graph::Kept<bool>,
@@ -268,9 +292,9 @@ pub struct Run {
     /// What its result read of each input, as exported read sets. Changes
     /// elsewhere in an input leave the result standing.
     read: RefCell<Vec<Option<Vec<u8>>>>,
-    /// The inputs' hashes when the current (or last) execution started:
+    /// The inputs and values when the current (or last) execution started:
     /// its [`identity`](Run::identity) while it runs.
-    started_with: RefCell<Vec<[u8; 32]>>,
+    started_with: RefCell<Given>,
     /// When its current (or last) execution started (ms since boot).
     started_ms: Cell<u64>,
 }
@@ -365,7 +389,7 @@ impl Run {
     /// True for an input a label covers ([`Tool::mounts_identity`]): what
     /// its result read of it doesn't decide whether the result holds.
     fn covers(&self, input: usize) -> bool {
-        input < self.key.stage.covered
+        input < self.stage.covered
     }
 
     /// For a startup: its value is a domain to continue, a stopped
@@ -455,40 +479,48 @@ impl Run {
         self.last.borrow().clone()
     }
 
-    /// True while an execution runs and nothing it has read has changed: a
-    /// server serving its current inputs, not one about to be cancelled.
+    /// True while an execution runs and nothing it has read, and no value
+    /// it depends on, has changed: a server serving its current inputs,
+    /// not one about to be cancelled.
     pub fn execution_ready(&self) -> bool {
         matches!(*self.state.borrow(), State::Running(w) if w.changed().is_none())
+            && self.started_with.borrow().values == self.values()
     }
 
     /// A hash of what its result depends on: its key (tool, arguments,
-    /// environment, label) and its inputs' tree hashes (every mount, the
-    /// binary's among them). While it executes,
+    /// environment, label), its inputs' tree hashes (every mount, the
+    /// binary's among them) and the values it depends on. While it executes,
     /// the inputs are those the execution started with, so a change the
     /// execution didn't read leaves the identity as it is. Same identity,
     /// same result: a server serves the same answers (`purebin_net`'s
-    /// `Serving`). `None` while an input isn't ready.
+    /// `Serving`). `None` while an input isn't ready or a value isn't known.
     pub fn identity(&self) -> Option<String> {
         let running = matches!(*self.state.borrow(), State::Running(_));
         if !running && !purebin_graph::inputs_ready(self) {
             return None;
         }
-        let hashes = if running {
+        let given = if running {
             self.started_with.borrow().clone()
         } else {
-            self.hashes()
+            self.given()
         };
-        let k = &self.key;
+        if !given.values_known() {
+            return None;
+        }
         let mut text = alloc::format!(
             "{}\0{}\0{}\0{:?}\0",
-            k.stage.tool,
-            k.argv.join("\0"),
-            k.stage.env.join("\0"),
-            k.stage.identity
+            self.stage.tool,
+            self.argv.join("\0"),
+            self.stage.env.join("\0"),
+            self.stage.identity
         );
-        for h in hashes {
+        for h in &given.trees {
             text.push('\0');
-            text += &hash::hex(&h);
+            text += &hash::hex(h);
+        }
+        for v in given.values.iter().flatten() {
+            text.push('\0');
+            text += v;
         }
         Some(hash::hex(&hash::sha256(text.as_bytes())))
     }
@@ -533,7 +565,7 @@ impl Run {
     /// ([`Tool::named`], [`Tool::names_runs`]), by default the binary's
     /// file name.
     pub fn name(&self) -> String {
-        self.tool.run_name(&self.key.argv)
+        self.tool.run_name(&self.argv)
     }
 
     /// The dashboard lists it after the others ([`Tool::shown_last`]).
@@ -580,7 +612,7 @@ impl Run {
     /// Its arguments, as a command line (for messages); a startup's says
     /// it is one.
     pub fn label(&self) -> String {
-        let line = self.key.argv.join(" ");
+        let line = self.argv.join(" ");
         if self.stops {
             alloc::format!("{line} (startup)")
         } else {
@@ -588,25 +620,44 @@ impl Run {
         }
     }
 
-    /// Each input's tree version now. A named tree's comes from its name,
-    /// so fetching its contents doesn't change it.
-    /// True if [`hashes`](Self::hashes) is what it saw: asked of every run
-    /// at each step, so it allocates nothing.
+    /// True if [`given`](Self::given) is what it saw: asked of every run at
+    /// each step, so it allocates nothing for a run without values.
     fn saw_inputs_as_they_are(&self) -> bool {
         self.seen.borrow().as_ref().is_some_and(|seen| {
-            seen.len() == self.tool.inputs.len()
+            seen.trees.len() == self.tool.inputs.len()
                 && seen
+                    .trees
                     .iter()
                     .zip(&self.tool.inputs)
                     .all(|(h, i)| *h == i.var().tree().version())
+                && seen.values == self.values()
         })
     }
 
-    fn hashes(&self) -> Vec<[u8; 32]> {
-        self.tool.inputs
-            .iter()
-            .map(|i| i.var().tree().version())
-            .collect()
+    /// Its inputs and values now.
+    fn given(&self) -> Given {
+        Given {
+            trees: self.tool.inputs.iter().map(|i| i.var().tree().version()).collect(),
+            values: self.values(),
+        }
+    }
+
+    fn values(&self) -> Vec<Option<String>> {
+        self.tool.values.iter().map(|v| v.value()).collect()
+    }
+
+    /// What the engine knows it by, with the values in `given`, all known.
+    fn key(&self, given: &Given) -> RunKey<'_> {
+        RunKey {
+            stage: self.stage,
+            argv: &self.argv,
+            values: given.values.iter().flatten().cloned().collect(),
+        }
+    }
+
+    /// The key its current (or last) execution was started for.
+    fn started_key(&self) -> RunKey<'_> {
+        self.key(&self.started_with.borrow())
     }
 
     /// Asks for the contents of its unnamed inputs ([`Tree::here`]); named
@@ -645,6 +696,13 @@ impl Run {
     /// Asks the engine for its result: a stored one, an execution in
     /// flight to wait for, or a new execution.
     fn ask(&self) {
+        // Its key holds the values: an unknown one is waited for (`inputs`).
+        let given = self.given();
+        if !given.values_known() {
+            *self.state.borrow_mut() = State::Asking;
+            self.state_changed();
+            return;
+        }
         // Deciding reads the inputs' contents: wait until they're here.
         match self.contents_here(false) {
             Poll::Pending => {
@@ -666,7 +724,7 @@ impl Run {
         }
         let label = self.label();
         let inputs = &self.tool.inputs;
-        let decided_by = &inputs[self.key.stage.covered..];
+        let decided_by = &inputs[self.stage.covered..];
         // A stored record holds if every mount shows now what the record
         // read of it: the tool's own trees count too, because a labelled
         // tool's records outlive the kernel that made them. Not the mounts
@@ -687,7 +745,7 @@ impl Run {
             purebin_machine::klog!("{}: running `{label}`", self.name());
             self.started_ms.set(now_ms());
             let me = *self.me.get().expect("a run knows itself");
-            *self.started_with.borrow_mut() = self.hashes();
+            *self.started_with.borrow_mut() = given.clone();
             let w = self.tool.spawn(me);
             started = Some(w);
             w as &'static dyn Node
@@ -697,6 +755,7 @@ impl Run {
         // must execute: `Fetching`), the binary's bytes (a tree from the
         // action cache fetches them on demand) and room.
         let here = inputs.iter().filter(|i| i.named()).all(|i| i.var().ready())
+            && self.tool.values.iter().all(|v| v.ready())
             && self.binary_here()
             && inputs
                 .iter()
@@ -718,7 +777,7 @@ impl Run {
             return;
         }
         let answer = engine::engine().decide(
-            &self.key,
+            &self.key(&given),
             &observe,
             here.then_some(&mut start as &mut dyn FnMut() -> &'static dyn Node),
         );
@@ -727,7 +786,7 @@ impl Run {
                 if self.again.replace(false) {
                     purebin_machine::klog!("{}: `{label}` answered from the cache", self.name());
                 }
-                let covered = iter::repeat_n(None, self.key.stage.covered);
+                let covered = iter::repeat_n(None, self.stage.covered);
                 self.read(covered.chain(reads.into_iter().map(Some)).collect());
                 self.hits.set(self.hits.get() + 1);
                 let mut last = Execution::new(ExecutionState::Exited(status), None);
@@ -781,6 +840,7 @@ impl Node for Run {
         }
         self.kept_failed.get(|| {
             self.tool.inputs.iter().any(|In(v)| v.failed())
+                || self.tool.values.iter().any(|v| v.failed())
                 || matches!(*self.state.borrow(), State::Fetching)
                     && self.continues.is_some_and(|s| s.domain_failed() || s.failed())
         })
@@ -799,12 +859,17 @@ impl Node for Run {
     /// Named inputs, and those a label covers, are listed only once it
     /// must execute (`Fetching`, `Running`): deciding needs only their
     /// identity, or nothing of them, so nothing makes or fetches them for
-    /// a run the engine answers.
+    /// a run the engine answers. So is a value that is known.
     fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
         let contents = matches!(*self.state.borrow(), State::Fetching | State::Running(_));
         for (n, i) in self.tool.inputs.iter().enumerate() {
             if contents || !(i.named() || self.covers(n)) {
                 each(i.var());
+            }
+        }
+        for &v in &self.tool.values {
+            if contents || v.value().is_none() {
+                each(v);
             }
         }
         if matches!(*self.state.borrow(), State::Fetching) {
@@ -829,19 +894,20 @@ impl Node for Run {
 
     /// When its inputs changed and what its result read still holds, the
     /// result stands; otherwise it asks the engine again. While it
-    /// executes, the execution is cancelled only if something it has read
-    /// changed. Otherwise it goes on with the inputs it started with, and
+    /// executes, the execution is cancelled only if something it has read,
+    /// or a value it depends on, changed. Otherwise it goes on with the inputs it started with, and
     /// its result is checked against the inputs as they are when it ends.
     /// When a wait is over, it asks again. An execution's end isn't seen
     /// here: `Worker::finish` gives the run its result.
     fn advance(&self) -> Step {
-        let now = Some(self.hashes());
+        let now = Some(self.given());
         let running = match *self.state.borrow() {
             State::Running(w) => Some(w),
             _ => None,
         };
         if let Some(w) = running {
-            let Some(path) = (*self.seen.borrow() != now).then(|| w.changed()).flatten() else {
+            let changed = || self.changed_value().or_else(|| w.changed());
+            let Some(path) = (*self.seen.borrow() != now).then(changed).flatten() else {
                 return Step::Waits;
             };
             purebin_machine::klog!(
@@ -852,7 +918,7 @@ impl Node for Run {
             );
             *self.next_cause.borrow_mut() = Some((path, now_ms()));
             self.cancels.set(self.cancels.get() + 1);
-            w.cancel(&self.key);
+            w.cancel();
             *self.seen.borrow_mut() = now;
             self.state_changed();
             self.again.set(true);
@@ -862,6 +928,7 @@ impl Node for Run {
         if *self.seen.borrow() != now {
             // Only once the inputs' contents are here; else `ask` waits.
             let stands = matches!(*self.state.borrow(), State::Ended(..) | State::Stopped(_))
+                && self.seen.borrow().as_ref().map(|s| &s.values) == now.as_ref().map(|n| &n.values)
                 && self.contents_here(false) == Poll::Ready(Ok(()))
                 && self.still_holds();
             let again = self.seen.borrow().is_some();
@@ -908,6 +975,14 @@ impl Run {
             | State::Ended(..) => Step::MovedOn,
             State::Asking => Step::Moved,
         }
+    }
+
+    /// A value its execution started with that is another now.
+    fn changed_value(&self) -> Option<Vec<u8>> {
+        let started = self.started_with.borrow();
+        let now = self.values();
+        let (was, _) = started.values.iter().zip(&now).find(|(a, b)| a != b)?;
+        Some(was.clone().unwrap_or_default().into_bytes())
     }
 
     /// Asks for its tool's binary's bytes if its input (the one mounted

@@ -85,9 +85,9 @@ use purebin_posix::fd::{
     EPOLLHUP, EPOLLIN, EPOLLOUT, Fds, O_CLOEXEC, O_NONBLOCK, O_RDWR, Open, OpenFile, S_IFSOCK,
     Stat, wait_ready,
 };
-use purebin_posix::fs::{Mounted, Tree, Var};
+use purebin_posix::fs::{Tree, Var};
 use purebin_posix::pipe::Chan;
-use purebin_run::Run;
+use purebin_run::{Run, Value};
 
 /// Bytes a connection buffers per direction before writers block.
 pub const CAPACITY: usize = 256 << 10;
@@ -294,21 +294,20 @@ impl Net {
         self.outbound.borrow().iter().all(|o| o.ips.is_some())
     }
 
-    /// What port `port` serves, as an input of a client's run. It's ready
+    /// What port `port` serves, for a client's run to depend on
+    /// ([`Tool::depends_on`](purebin_run::Tool::depends_on)). It's ready
     /// while something listens there and `server` serves: for a tool's run,
     /// while its execution runs on its inputs as they are, not between an
     /// input's change and the new execution listening.
     ///
-    /// Its identity is `server`'s ([`Server::identity`]), so the client's
-    /// run executes again when what's served changes, and its result stands
-    /// (also from the action cache) while it doesn't. Its tree is empty:
-    /// the client reads the port, not files.
+    /// Its value is `server`'s identity ([`Server::identity`]), so the
+    /// client's run executes again when what's served changes, and its
+    /// result stands (also from the action cache) while it doesn't.
     pub fn serving(&'static self, port: u16, server: &'static dyn Server) -> &'static Serving {
         Box::leak(Box::new(Serving {
             net: self,
             port,
             server,
-            tree: RefCell::new(Tree::empty()),
         }))
     }
 
@@ -1115,8 +1114,6 @@ pub struct Serving {
     net: &'static Net,
     port: u16,
     server: &'static dyn Server,
-    /// The tree it last held, kept while what's served is the same.
-    tree: RefCell<Tree>,
 }
 
 impl Node for Serving {
@@ -1132,26 +1129,10 @@ impl Node for Serving {
     }
 }
 
-impl From<&'static Serving> for Mounted {
-    fn from(s: &'static Serving) -> Self {
-        Mounted::Var(s)
-    }
-}
-
-/// An empty tree named by what's served, so a client's run depends on it
-/// as a whole.
-impl Var for Serving {
-    fn tree(&self) -> Tree {
-        let id = self
-            .server
-            .identity()
-            .unwrap_or_else(|| String::from("unknown"));
-        let name = format!("serving {} {id}", self.port);
-        let mut tree = self.tree.borrow_mut();
-        if tree.name().is_none_or(|n| **n != *name) {
-            *tree = Tree::empty().named(name);
-        }
-        tree.clone()
+impl Value for Serving {
+    fn value(&self) -> Option<String> {
+        let id = self.server.identity()?;
+        Some(format!("serving {} {id}", self.port))
     }
 }
 

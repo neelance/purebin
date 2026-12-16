@@ -101,7 +101,7 @@ impl FileTree {
 
 /// It serves the trees it shows, so its answers change exactly when one of
 /// them does. A file system shown that isn't a variable counts by which one
-/// it is. A client's run takes `net.serving(PORT, tree)`.
+/// it is. A client's run depends on `net.serving(PORT, tree)`.
 impl Server for FileTree {
     fn serving(&self) -> bool {
         true

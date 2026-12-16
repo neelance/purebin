@@ -1,4 +1,4 @@
-//! Kernel for the action cache's keys and hits: three parts, one after
+//! Kernel for the action cache's keys and hits: five parts, one after
 //! another (setup's `async` block), each with its own
 //! tools. See NOTES.md.
 //!
@@ -25,22 +25,29 @@
 //!    then `conf`), so `f`, decided after `e`, gets `e`'s record: the
 //!    label, not the binary, is in the key. Their records are shared
 //!    across architectures.
+//! 5. A run that depends on a value (`Tool::depends_on`), `one`, then
+//!    `two`, then `one` again. The program sees nothing of it, but the
+//!    value is in the key: the run executes for each, and for the last it
+//!    gets the first one's record.
 
 #![no_std]
 #![no_main]
 
 extern crate alloc;
 
+use alloc::boxed::Box;
 use alloc::string::String;
+use core::cell::Cell;
 use core::future::Future;
 use core::str;
 
+use purebin_graph::Node;
 use purebin_machine::{Failure, Kernel, Process, println};
 use purebin_net::Net;
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{Files, Source, Tree, Var};
 use purebin_posix::{fd, mem, process, thread};
-use purebin_run::{Run, Tool, first_failure, shown, wait};
+use purebin_run::{Run, Tool, Value, first_failure, shown, wait};
 
 purebin_machine::entry!(setup);
 
@@ -53,6 +60,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
     let (argv, argv_report) = argv(k);
     let (labelled, labelled_report) = labelled(k);
     let k_mounts = mounts_tools(k);
+    let value = value(k);
     // Each part's report once it's done, before the next starts.
     async move {
         hits.await?;
@@ -69,7 +77,8 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
         for (name, run, what) in [("e", e, "conf2"), ("f", f, "conf, the same label")] {
             println!("{name} ({what}): status {}, out: {}", shown(run.status()), conf_out(run));
         }
-        Ok(())
+        println!("== a value a run depends on");
+        value.await
     }
 }
 
@@ -213,6 +222,42 @@ fn conf(k: &mut Kernel, elf: &'static [u8], conf: &'static [u8]) -> &'static Run
         .mount_read_only("/bin", Tree::empty().file("/conf", elf))
         .identity("conf 3")
         .run(&[])
+}
+
+/// Part 5's value.
+struct Setting(Cell<&'static str>);
+
+impl Node for Setting {
+    fn ready(&self) -> bool {
+        true
+    }
+}
+
+impl Value for Setting {
+    fn value(&self) -> Option<String> {
+        Some(String::from(self.0.get()))
+    }
+}
+
+/// Part 5: a run of "echo" for three values of a setting.
+fn value(k: &mut Kernel) -> impl Future<Output = Result<(), Failure>> + use<> {
+    let setting: &'static Setting = Box::leak(Box::new(Setting(Cell::new("one"))));
+    let run = Tool::new(k, "/bin/echo", c_syscalls)
+        .mount_read_only(
+            "/bin",
+            Tree::empty().file("/echo", purebin_machine::include_aligned!("../bin/echo")),
+        )
+        .depends_on(setting)
+        .run(&["three"]);
+    async move {
+        for value in ["one", "two", "one"] {
+            setting.0.set(value);
+            purebin_machine::subsystem::changed();
+            wait(run).await?;
+            println!("{value}: ran {}x, {} cache hits", run.executions(), run.hits());
+        }
+        Ok(())
+    }
 }
 
 /// What the programs here (musl, stdio) call.

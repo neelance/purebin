@@ -31,8 +31,8 @@ trying it by hand).
 - `fetch` (`bin/fetch`, a static musl program from
   `user/fetch.rs`) is an HTTP client in the same `Net`, a tool: it gets
   `http://127.0.0.1:8080/` and prints the status line and body, its
-  stdout its output (`tool.stdout_to("/response")`). Its input is
-  `net.serving(8080, server)`: what the server serves, named by the
+  stdout its output (`tool.stdout_to("/response")`). It depends on
+  `net.serving(8080, server)`: what the server serves, a value made of the
   server's identity (its key and the inputs its execution started
   with), so the client executes again only when that changes, and is
   answered from the cache when the server serves a state it served

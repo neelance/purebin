@@ -63,7 +63,8 @@ the two that most often decide a change:
   config files.
 - **Computed or observed.** A run's result is computed from its inputs; a
   test's output is observed under its conditions. A result that depends
-  on more than its files names that state as an input (`world()`).
+  on more than its files names that state too
+  (`tool.depends_on(world())`).
 
 ## The loop
 
@@ -374,7 +375,8 @@ Where to read on:
 | an input the harness builds, edited while a program runs | `purebin_posix::fs::Source` | `programs/trees`, `programs/reads` |
 | versions of an input, one after another (a test of what reruns) | `purebin_posix::fs::Source` set by setup's `async` block | `programs/devserver`, `programs/codegen` |
 | read a host directory | `purebin_host::Host`, `host_dir!` (`host_dir!(path, git_files)`: only the files git lists) | `programs/hostfs` |
-| a server, restarted when what it read changed | `tool.run` named with `k.serve`; `net.serving(port, run)`, an input of its clients' runs | `programs/devserver` (its server) |
+| a server, restarted when what it read changed | `tool.run` named with `k.serve`; its clients' runs depend on what it serves (`tool.depends_on(net.serving(port, run))`) | `programs/devserver` (its server) |
+| a run that depends on something that isn't a file (where a remote's branch points) | `tool.depends_on(value)`: part of its key, whatever it reads (`purebin_run::Value`, `world()`) | `programs/git-clone`, `programs/cache-hits` |
 | keep an input's last good value when it fails | `purebin_posix::fs::last_ready(var)` | `programs/last-ready`, `programs/devserver` |
 | reuse results across boots | `purebin_cache::open` (`cache.use_for_runs()`: the engine of every run) | `programs/cache-hits` |
 | run a tool per item of a tree | `purebin_map::Map` | `programs/codegen` |

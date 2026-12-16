@@ -18,8 +18,8 @@
 //! name (`HEAD`, a branch, a tag, a full ref name) is resolved first, as of
 //! a world state ([`Git::resolve`], usually with
 //! [`world()`](purebin_run::world): the boot time unless `world=` is
-//! given). The resolution is `git ls-remote <url> <name>`, a run whose
-//! input is the world, so the same world gives the same commit: one run in
+//! given). The resolution is `git ls-remote <url> <name>`, a run that
+//! depends on the world, so the same world gives the same commit: one run in
 //! a boot, and the action cache's labelled record across kernels and boots
 //! if the harness uses it. A branch moves; a new world sees where it is
 //! now.
@@ -84,7 +84,7 @@ use purebin_machine::{Bytes, Failure, Kernel, leak_str};
 use purebin_net::{HostOutbound, Net, Sockets};
 use purebin_posix::fs::{Dev, Mounted, Tree, Var};
 use purebin_posix::spawn::Processes;
-use purebin_run::{In, Run, Tool};
+use purebin_run::{Run, Tool, Value};
 
 pub mod syscalls;
 
@@ -275,11 +275,10 @@ impl Node for Checkout {
 pub struct Git {
     cache: &'static Cache,
     net: &'static Net,
-    /// Each git command is a run of this tool, its root and store mounted,
-    /// with the world at `/world` (an empty tree for a clone). Its output
+    /// Each git command is a run of this tool, its root and store mounted;
+    /// a resolution also depends on the world. Its output
     /// holds the clone at `/repo` and its stdout at `/stdout`.
     tool: &'static Tool,
-    no_world: &'static dyn Var,
     /// Where `git-remote-https` may connect.
     outbound: &'static RefCell<Vec<&'static HostOutbound>>,
     checkouts: RefCell<Vec<&'static Checkout>>,
@@ -345,9 +344,7 @@ impl Git {
             // /etc/hosts holds the hosts it may reach, resolved at boot.
             .mount("/", net.with_hosts(root))
             .mount_read_only("/nix/store", store);
-        let no_world = Tree::empty().var();
-        // Its runs' program: every world is mounted at the same point.
-        let git_t = tool.mount("/world", no_world).program();
+        let git_t = tool.program();
         // Its children, until they exec git again.
         procs.adopt(git_t, move |p, fds, files| {
             syscalls::common(p, fds, files, procs);
@@ -363,7 +360,6 @@ impl Git {
             cache,
             net,
             tool,
-            no_world,
             outbound,
             checkouts: RefCell::default(),
             running: RefCell::new(None),
@@ -407,9 +403,9 @@ impl Git {
         &'static self,
         url: &'static str,
         name: &'static str,
-        world: impl Into<In>,
+        world: &'static dyn Value,
     ) -> &'static Resolved {
-        let run = self.tool.mount("/world", world).run(&["ls-remote", url, name]);
+        let run = self.tool.depends_on(world).run(&["ls-remote", url, name]);
         Box::leak(Box::new(Resolved { url, name, run }))
     }
 
@@ -514,7 +510,6 @@ impl Git {
                 ];
                 let run = self
                     .tool
-                    .mount("/world", self.no_world)
                     .run(&[format, &clone].concat());
                 *self.running.borrow_mut() = Some((c, run));
                 c.phase.set(Phase::Cloning);

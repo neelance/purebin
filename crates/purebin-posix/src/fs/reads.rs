@@ -20,9 +20,7 @@
 //! - a link's target, if it was followed or read.
 //!
 //! A named tree ([`Tree::named`](super::Tree::named)) has one entry
-//! instead, its name, whatever was read of it: it's an input as a whole,
-//! recorded at each run's start, read or not (nothing of the world is
-//! read). Checking it again needs no contents, so a store's reads are
+//! instead, its name, whatever was read of it. Checking it again needs no contents, so a store's reads are
 //! checked before it's fetched. An overlay has no name, so its paths are
 //! recorded by what is there, a named layer's too.
 //!
@@ -230,8 +228,8 @@ impl Reads {
     }
 
     /// True if the tree the run sees is named. Then its name is recorded,
-    /// and nothing else. Asked at each read too, not only at the start: a
-    /// live mount may show another tree meanwhile.
+    /// and nothing else. Asked at each read: a live mount may show another
+    /// tree meanwhile.
     fn named(&self) -> bool {
         let Some(id) = self.shows.and_then(|s| name_identity(&s.tree())) else {
             return false;
@@ -356,7 +354,6 @@ impl Reads {
         // What it reads holds in the tree the run was given (bound before
         // this).
         *self.verified.borrow_mut() = self.shows.and_then(|s| s.bound_tree());
-        self.named(); // read or not
     }
 
     /// Takes on what `set` observed, as if this run had: a run continuing
@@ -366,8 +363,7 @@ impl Reads {
         if !set.0.seen.is_empty() {
             self.reading(); // its reads are this run's
         }
-        // What the run observed itself stays over it (a named tree's
-        // identity, noted at the start).
+        // What the run observed itself stays over it.
         if self.base.borrow().is_none() {
             *self.base.borrow_mut() = Some(set.clone());
             return;

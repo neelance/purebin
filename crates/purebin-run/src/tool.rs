@@ -33,9 +33,9 @@ use purebin_posix::fd::{Fds, Open, OpenFile, Stat};
 use purebin_posix::fs::{Files, Mounted, ReadSet, Reads, Tree, Var};
 use purebin_posix::{fd, fs};
 
-use super::engine::{RunKey, StageKey, engine};
+use super::engine::{StageKey, engine};
 use super::execution::{Execution, State as ExecutionState};
-use super::{In, Run, State};
+use super::{In, Run, State, Value};
 
 /// How many tools the kernel has made ([`Tool::new`]), and how many
 /// [`setup`](Tool::setup) stages: what tells shapes apart in the keys of
@@ -121,6 +121,8 @@ pub struct Tool {
     /// One per mount point of its shape, in that order: what its runs
     /// mount.
     pub(super) inputs: Vec<In>,
+    /// The values its runs depend on ([`depends_on`](Self::depends_on)).
+    pub(super) values: Vec<&'static dyn Value>,
     /// Its labels, from the first stage on.
     labels: Vec<&'static str>,
     /// Every `setup` stage before it, the empty tool's included, has a
@@ -397,6 +399,7 @@ impl Tool {
         Tool::leak(Tool {
             shape,
             inputs: shape.empty_root.map(In).into_iter().collect(),
+            values: Vec::new(),
             labels: Vec::new(),
             covered: false,
             mounts_covered: 0,
@@ -448,6 +451,7 @@ impl Tool {
         Tool {
             shape,
             inputs,
+            values: self.values.clone(),
             labels: self.labels.clone(),
             covered: self.covered,
             mounts_covered: self.mounts_covered,
@@ -495,6 +499,22 @@ impl Tool {
         let what = alloc::format!("mount {at} {ro}");
         self.child(what, input.id(), |me| {
             me.with_shape(me.shape.grow(Grows::Mount(at, ro)), Some((at, input)))
+        })
+    }
+
+    /// Its runs depend on `value` too, which isn't a file
+    /// ([`Value`]): the state of the world, what a server answers. The
+    /// program doesn't see it. Its runs are for the value as it is,
+    /// whatever they read: when it changes, they are decided again, and an
+    /// execution in flight is cancelled. They execute only while it's
+    /// ready.
+    #[must_use]
+    pub fn depends_on(&'static self, value: &'static dyn Value) -> &'static Tool {
+        let id = value as *const dyn Value as *const () as usize;
+        self.child(String::from("depends on"), id, |me| {
+            let mut t = me.with_shape(me.shape, None);
+            t.values.push(value);
+            t
         })
     }
 
@@ -893,10 +913,8 @@ impl Tool {
         let n = self.inputs.len();
         let run: &'static Run = Box::leak(Box::new(Run {
             tool: self,
-            key: RunKey {
-                stage: self.stage_key(),
-                argv,
-            },
+            stage: self.stage_key(),
+            argv,
             stops,
             // A startup is made before its stage's startup is set to it:
             // this is the one above it.
@@ -1028,8 +1046,8 @@ impl Shape {
         let program = self.program();
         let mut started = None;
         let mut terminal = Vec::new();
-        let argv: Vec<&str> = run.key.argv.iter().map(String::as_str).collect();
-        let args = run.key.argv[1..].join("\n").into_bytes();
+        let argv: Vec<&str> = run.argv.iter().map(String::as_str).collect();
+        let args = run.argv[1..].join("\n").into_bytes();
         let state = startup.map(|s| s.state.borrow());
         let process = match state.as_deref() {
             None => program.spawn(&argv, |p| self.set_up(p, inputs), |p| {
@@ -1102,7 +1120,7 @@ impl Shape {
     /// one, else the first's and how many others there are.
     fn summary_name(&self) -> String {
         let runs = self.runs.borrow();
-        let mut names: Vec<String> = runs.iter().map(|r| r.tool.run_name(&r.key.argv)).collect();
+        let mut names: Vec<String> = runs.iter().map(|r| r.tool.run_name(&r.argv)).collect();
         names.sort();
         names.dedup();
         match &names[..] {
@@ -1427,9 +1445,9 @@ impl Worker {
         } else {
             Tree::empty()
         };
-        let stored = &self.reads[run.key.stage.covered..];
+        let stored = &self.reads[run.stage.covered..];
         if !run.stops
-            && let Err(e) = engine().store(&run.key, ended, &output, stored, &terminal)
+            && let Err(e) = engine().store(&run.started_key(), ended, &output, stored, &terminal)
         {
             purebin_machine::klog!("{}: storing `{label}` failed: errno {}", run.name(), e.0);
         }
@@ -1479,7 +1497,7 @@ impl Worker {
     /// under it): nothing is stored, the engine's claim ends, and the run
     /// isn't given the end. The process is released once the kernel is
     /// idle.
-    pub(super) fn cancel(&'static self, key: &RunKey) {
+    pub(super) fn cancel(&'static self) {
         let Some((program, run)) = self.end_execution() else {
             return;
         };
@@ -1487,7 +1505,7 @@ impl Worker {
         // startup has none).
         if !run.stops
             && let Err(e) = engine().store(
-            key,
+            &run.started_key(),
             Ended::Aborted(purebin_machine::Abort {
                 why: CANCELLED,
                 retry: true,
@@ -1507,7 +1525,7 @@ impl Worker {
     }
 }
 
-const CANCELLED: &str = "cancelled: an input it read changed";
+const CANCELLED: &str = "cancelled: an input it read, or a value it depends on, changed";
 
 /// Ready while another execution of its runs may start: an input of its
 /// runs waiting to execute. An execution ending makes room, not the
