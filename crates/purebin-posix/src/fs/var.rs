@@ -433,7 +433,7 @@ pub struct Subtree {
 }
 
 /// The tree at `path` (absolute) of what `var` holds ([`Tree::at`]), as a
-/// variable. It's nothing if nothing is there. Ready when `var` is. Lives
+/// variable: an empty directory where nothing is. Ready when `var` is. Lives
 /// for the rest of the boot.
 pub fn at(var: &'static dyn Var, path: &'static str) -> &'static Subtree {
     assert!(path.starts_with('/'), "fs::at: an absolute path: {path}");
@@ -569,13 +569,7 @@ impl Var for Overlaid {
     fn tree(&self) -> Tree {
         self.kept.tree.get(|| {
             let trees = self.layers.iter().map(|l| l.tree()).collect();
-            self.last.get(trees, |trees| {
-                if trees.is_empty() {
-                    Tree::empty()
-                } else {
-                    Tree::overlay(trees)
-                }
-            })
+            self.last.get(trees, Tree::overlay)
         })
     }
     fn parts(&self, each: &mut dyn FnMut(&'static dyn Var)) {

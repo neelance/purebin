@@ -856,7 +856,7 @@ impl Files {
     /// lead, as a tree.
     fn send_tree(&self, dir: &str) {
         let tree = self.walk(dir.as_bytes(), true).map_or_else(
-            |_| Tree::nothing(),
+            |_| Tree::empty(),
             |w| {
                 let at = w.full.as_bytes();
                 let view = self.view_tree(&|p, _| under(&p[1..], at) || under(at, &p[1..]));

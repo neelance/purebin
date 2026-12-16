@@ -44,7 +44,8 @@ kept when the consumer decided by it (`Use::Identity`), not only when it
 read it. Without that, `part` executes again, in every boot. Last, the
 consumer's other input changes (`more`, at `/in/more`), with `part` at its
 third version: the consumer executes, and `part` still hits, as
-`/out`'s contents are stored under their hash and nothing's are known.
+`/out`'s contents are stored under their hash and an empty directory's
+are known.
 
 `expected.txt` is the kernel's output (checked by hand: the counts of
 each phase after a forgotten result).

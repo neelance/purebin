@@ -1,5 +1,6 @@
-//! Prints files of the mounted tree, of a file mounted and of nothing
-//! mounted, then reads /src/a.txt twice with an edit of the source in between: the harness edits it in this program's
+//! Prints files of the mounted tree, a file mounted and an empty directory
+//! mounted, then reads /src/a.txt twice with an edit of the source in
+//! between: the harness edits it in this program's
 //! unlinkat of /edit-the-source, and the run keeps the tree it was given.
 
 #![no_std]
@@ -27,6 +28,7 @@ unsafe extern "C" {
     fn setvbuf(f: *mut FILE, buf: *mut c_char, mode: c_int, size: usize) -> c_int;
     fn fopen(path: *const c_char, mode: *const c_char) -> *mut FILE;
     fn fread(ptr: *mut u8, size: usize, n: usize, f: *mut FILE) -> usize;
+    fn ferror(f: *mut FILE) -> c_int;
     fn fclose(f: *mut FILE) -> c_int;
     fn unlink(path: *const c_char) -> c_int;
 }
@@ -42,7 +44,12 @@ unsafe fn show(p: *const c_char) {
             return;
         }
         let n = fread(s.as_mut_ptr(), 1, s.len(), f);
+        let failed = ferror(f) != 0;
         fclose(f);
+        if failed {
+            printf(c"%s: a directory\n".as_ptr(), p);
+            return;
+        }
         printf(c"%s: %.*s".as_ptr(), p, n as c_int, s.as_ptr());
     }
 }

@@ -79,18 +79,15 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
         Tree::overlay(&[t2.clone(), Tree::empty()]).hash() == t2.hash()
     );
     // The tree at a path, whatever is there; identities.
+    let id = |t: Tree| t.identity();
     let (dir, file, none) = (t2.at("/src"), t2.at("/src/b.txt"), t2.at("/src/x"));
     println!(
-        "at /src: {:?}; at /src/b.txt: {:?}; at /src/x: nothing {}",
+        "at /src: {:?}; at /src/b.txt: {:?}; at /src/x, where nothing is, an empty directory: {}",
         texts(dir.files()),
         file.read("")
             .as_deref()
             .map(|b| str::from_utf8(b).unwrap_or("?")),
-        none.get("").is_none()
-    );
-    println!(
-        "nothing hashes apart from an empty directory: {}",
-        none.hash() != Tree::empty().hash()
+        id(none.clone()) == id(Tree::empty())
     );
     println!(
         "identity: sha256 of the hash {}; a named tree's at a path: {}",
@@ -100,7 +97,6 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
 
     // An overlay's identity is made of its two trees'. The tree at a path
     // of it is an unnamed one, identified by what it holds.
-    let id = |t: Tree| t.identity();
     println!(
         "overlay: {}, over an empty directory itself: {}",
         o.identity().starts_with("overlay:"),
@@ -115,7 +111,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
                 .file("/a.txt", b"ALPHA\n")
                 .file("/b.txt", b"beta\n")
                 .file("/c.txt", b"gamma\n")),
-        o.at("/doc/readme").get("").is_none()
+        id(o.at("/doc/readme")) == id(Tree::empty())
     );
     let store = Tree::empty().file("/bin/x", b"x\n").named("store/abc-x");
     println!(
@@ -216,7 +212,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
         waiting.hash() == three.hash()
     );
 
-    // Layers that turn out to hold nothing: their overlay is identified as
+    // Layers that turn out to be cut where nothing is: their overlay is identified as
     // without them, as if they had been here from the start. An empty
     // directory over one isn't left out: it's all there is.
     let late = Rc::new(Late(Cell::new(false), t2.clone()));
@@ -309,7 +305,8 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
     let fds = Fds::new(p);
     let files = Files::new(fds, Tree::empty());
     files.mount("/data", t2.clone());
-    // A file and nothing, mounted: a file at the path, and no path.
+    // A file, and a path with nothing there, mounted: a file at the path,
+    // and an empty directory.
     files.mount("/one.txt", file);
     files.mount("/none", none);
     // A variable: the run is given the tree it holds as the run starts.

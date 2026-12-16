@@ -1409,7 +1409,7 @@ impl Cache {
             return;
         }
         if what == Use::Contents
-            && part.contains("")
+            && part.hash() != Tree::empty().hash()
             && let Err(e) = self.put_contents(&part, output, path)
         {
             purebin_machine::klog!("cache: an output's contents can't be stored: {e:?}");
@@ -1422,7 +1422,7 @@ impl Cache {
 
     /// Stores the `(hash, path)` record that the tree at `path` of the one
     /// whose hash is `whole` has hash `part`, unless the host has it.
-    /// Nothing at a path has a hash too.
+    /// Where nothing is, that's an empty directory's.
     fn keep_hash(&self, whole: &[u8; 32], path: &[u8], part: &[u8; 32]) {
         let key = at_key(whole, path);
         if self.kept_at.borrow_mut().insert(key.clone()) {
@@ -1573,14 +1573,11 @@ impl Load for TreeLoad {
                 let hash = match self.at_record(path) {
                     Poll::Pending => return Poll::Pending,
                     Poll::Ready(None) => return whole(),
-                    // Nothing, or an empty directory: the hash says it all.
-                    Poll::Ready(Some(hash)) => match [Tree::nothing(), Tree::empty()]
-                        .into_iter()
-                        .find(|t| t.hash() == hash)
-                    {
-                        Some(tree) => return Poll::Ready(Ok(tree)),
-                        None => hash,
-                    },
+                    // An empty directory: the hash says it all.
+                    Poll::Ready(Some(hash)) if hash == Tree::empty().hash() => {
+                        return Poll::Ready(Ok(Tree::empty()));
+                    }
+                    Poll::Ready(Some(hash)) => hash,
                 };
                 let part = self
                     .cache

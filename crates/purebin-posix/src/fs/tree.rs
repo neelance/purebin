@@ -15,9 +15,10 @@
 //! are computed when first asked for and kept in each node. Equal
 //! contents give an equal hash, however they were built.
 //!
-//! A tree is a directory, a file, a symbolic link or nothing, by what its
-//! root holds. [`at`](Tree::at) gives the tree at a path of another,
-//! whatever is there. [`Tree::empty`] and the updates make directories.
+//! A tree is a directory, a file or a symbolic link, by what its root
+//! holds. [`at`](Tree::at) gives the tree at a path of another, whatever
+//! is there; where nothing is, it's an empty directory, and the kernel's
+//! log says so. [`Tree::empty`] and the updates make directories.
 //!
 //! Every tree has an [`identity`](Tree::identity), which says what it
 //! holds: its hash, or for a *named* tree ([`Tree::named`]) its name, and
@@ -25,8 +26,9 @@
 //! [`overlay`](Tree::overlay)'s is made of its layers' identities, so
 //! it's the same whether the runs behind them executed or hit. A named
 //! tree's identities are known before its contents are here (a store
-//! path's tree, before it's fetched). Read tracking records a named tree by its identity alone ([`Reads`](super::Reads)). Several
-//! identities for the same contents only cost a cache miss.
+//! path's tree, before it's fetched). Read tracking records a named tree
+//! by its identity alone ([`Reads`](super::Reads)). Several identities for
+//! the same contents only cost a cache miss.
 //!
 //! A directory may be here only by its hash, its entries listed on the
 //! first look inside ([`Listing`], [`Tree::listed`]). A host directory's
@@ -72,7 +74,7 @@ use crate::fd::{OpenFile, S_IFDIR, S_IFLNK, S_IFREG, Stat, copy_at};
 /// An immutable tree of files, directories and links, as a value.
 #[derive(Clone)]
 pub struct Tree {
-    /// `None` is nothing, unless the contents come later.
+    /// `None` if the contents come later.
     root: Option<Entry>,
     id: Id,
     later: Option<Rc<Later>>,
@@ -426,12 +428,6 @@ impl Dir {
     }
 }
 
-/// The hash of nothing (a path where nothing is), which differs from an
-/// empty directory's.
-fn nothing_hash() -> [u8; 32] {
-    sha256(b"n\0")
-}
-
 /// A directory's hash, over its entries sorted by name.
 fn hash_entries(entries: &BTreeMap<Rc<[u8]>, Entry>) -> [u8; 32] {
     let mut h = Sha256::new();
@@ -444,10 +440,11 @@ fn hash_entries(entries: &BTreeMap<Rc<[u8]>, Entry>) -> [u8; 32] {
     h.finish()
 }
 
-/// The root of `layers` (bottom first, all here) overlaid ([`merge`]).
-fn merged_root(layers: &[Tree]) -> Option<Entry> {
+/// The root of `layers` (bottom first, at least one, all here) overlaid
+/// ([`merge`]).
+fn merged_root(layers: &[Tree]) -> Entry {
     let roots: Vec<Entry> = layers.iter().filter_map(Tree::root).collect();
-    (!roots.is_empty()).then(|| merge(&roots))
+    merge(&roots)
 }
 
 /// `entries` (bottom first, at least one) overlaid: the topmost file or
@@ -528,7 +525,6 @@ pub(super) fn supplying_layers(layers: &[Tree], path: &[u8]) -> Option<Vec<usize
 /// What a layer holds, as far as [`kept`] looks.
 #[derive(Clone, Copy, PartialEq)]
 enum Has {
-    Nothing,
     EmptyDir,
     /// A directory with something in it, or a named one's contents to come.
     Dir,
@@ -545,10 +541,9 @@ impl Has {
     fn of(t: &Tree) -> Has {
         if !t.pending() {
             return match t.root() {
-                None => Has::Nothing,
                 Some(e @ Entry::Dir(_)) if e.hash() == Tree::empty().hash() => Has::EmptyDir,
                 Some(Entry::Dir(_)) => Has::Dir,
-                Some(_) => Has::Other,
+                _ => Has::Other,
             };
         }
         if t.name().is_some() {
@@ -559,7 +554,6 @@ impl Has {
             _ => l.hash.get().copied(),
         });
         match hash {
-            Some(h) if h == nothing_hash() => Has::Nothing,
             Some(h) if h == Tree::empty().hash() => Has::EmptyDir,
             _ => Has::Unknown,
         }
@@ -581,19 +575,16 @@ fn shapes(layers: &[Tree], unknown: Has) -> Vec<(bool, Has)> {
 
 /// Which of an overlay's layers (bottom first; each unnamed or not, and
 /// what it holds) add something, bottom first: the rule of
-/// [`Tree::overlay`]. An unnamed layer that is nothing doesn't, nor an
-/// unnamed empty directory under one that does, or right over a directory.
-/// The bottom one of layers that hold something does. One that may is
-/// among them.
+/// [`Tree::overlay`]. An unnamed empty directory doesn't under a layer
+/// that does, or right over a directory. One that may is among them.
 fn kept(layers: &[(bool, Has)]) -> Vec<usize> {
     let mut kept: Vec<usize> = Vec::new(); // top first
     let mut sure = false; // one kept holds something
     for (i, &(unnamed, has)) in layers.iter().enumerate().rev() {
         if unnamed {
             match has {
-                Has::Nothing => continue,
                 Has::EmptyDir => {
-                    let below = layers[..i].iter().rev().find(|(_, h)| *h != Has::Nothing);
+                    let below = layers[..i].last();
                     let dir = |h: Has| matches!(h, Has::EmptyDir | Has::Dir);
                     if sure || below.is_some_and(|(_, h)| dir(*h)) {
                         continue;
@@ -602,7 +593,7 @@ fn kept(layers: &[(bool, Has)]) -> Vec<usize> {
                 Has::Dir | Has::Other | Has::Unknown => {}
             }
         }
-        sure |= !matches!(has, Has::Nothing | Has::Unknown);
+        sure |= has != Has::Unknown;
         kept.push(i);
     }
     kept.reverse();
@@ -658,15 +649,6 @@ impl Tree {
         Tree::of(Rc::new(Dir::default()))
     }
 
-    /// Nothing: what [`at`](Self::at) gives where nothing is.
-    pub fn nothing() -> Tree {
-        Tree {
-            root: None,
-            id: Id::Merkle,
-            later: None,
-        }
-    }
-
     fn of(root: Rc<Dir>) -> Tree {
         Tree {
             root: Some(Entry::Dir(root)),
@@ -697,8 +679,8 @@ impl Tree {
     }
 
     /// Ready once its contents are here (or [`Lost`]). If they come later
-    /// and aren't here yet, asks for them and is pending. Until then it
-    /// looks like nothing.
+    /// and aren't here yet, asks for them and is pending. Until then it has
+    /// none to look at.
     pub fn here(&self) -> Poll<Result<(), Lost>> {
         self.come(true)
     }
@@ -720,14 +702,14 @@ impl Tree {
                 }
                 _ => {
                     ready!(t.come(ask))?;
-                    t.entry(p)
+                    Some(t.cut(p))
                 }
             },
             How::Overlay => {
                 for l in self.layers() {
                     ready!(l.come(ask))?;
                 }
-                merged_root(self.layers())
+                Some(merged_root(self.layers()))
             }
         };
         let _ = l.got.set(root);
@@ -789,7 +771,7 @@ impl Tree {
         }
     }
 
-    /// What it holds; nothing while its contents are to come.
+    /// What it holds; `None` while its contents are to come.
     fn root(&self) -> Option<Entry> {
         match &self.later {
             None => self.root.clone(),
@@ -836,11 +818,11 @@ impl Tree {
         })
     }
 
-    /// Its root directory; an empty one if it's a file, a link or
-    /// nothing, which is where an update starts. Panics, naming `what`
-    /// was asked, if its contents aren't here yet: they'd look like
-    /// nothing, and an update or a listing of them would silently start
-    /// from an empty tree (a harness bug: [`here`](Self::here) first).
+    /// Its root directory; an empty one if it's a file or a link, which is
+    /// where an update starts. Panics, naming `what` was asked, if its
+    /// contents aren't here yet: an update or a listing of them would
+    /// silently start from an empty tree (a harness bug:
+    /// [`here`](Self::here) first).
     fn root_dir(&self, what: core::fmt::Arguments<'_>) -> Rc<Dir> {
         assert!(
             !self.pending(),
@@ -894,10 +876,8 @@ impl Tree {
                     // Known first: then each one's hash says if it's empty.
                     let ids: Vec<String> = o.layers.iter().map(Tree::identity).collect();
                     let keep = kept(&shapes(&o.layers, Has::Dir));
-                    match keep[..] {
-                        [] => return Tree::nothing().identity(),
-                        [one] => return ids[one].clone(),
-                        _ => {}
+                    if let [one] = keep[..] {
+                        return ids[one].clone();
                     }
                     let mut h = Sha256::new();
                     h.update(b"o\0");
@@ -917,23 +897,20 @@ impl Tree {
     /// The overlay of `layers` (bottom first, none an overlay), whose root
     /// is `root` if known. Layers known to add nothing go ([`kept`]); one
     /// that turns out to stays, without a part in the identity
-    /// ([`identity`](Self::identity)). Of none left
-    /// it's nothing, of one that layer itself.
-    fn layered(layers: Vec<Tree>, root: Option<Option<Entry>>) -> Tree {
+    /// ([`identity`](Self::identity)). Of one left it's that layer itself.
+    fn layered(layers: Vec<Tree>, root: Option<Entry>) -> Tree {
         let keep = kept(&shapes(&layers, Has::Unknown));
         let mut layers: Vec<Option<Tree>> = layers.into_iter().map(Some).collect();
         let mut kept: Vec<Tree> = keep.iter().filter_map(|&k| layers[k].take()).collect();
-        match kept.len() {
-            0 => return Tree::nothing(),
-            1 => return kept.pop().expect("one layer"),
-            _ => {}
+        if kept.len() == 1 {
+            return kept.pop().expect("one layer");
         }
         let layers: Rc<[Tree]> = kept.into();
         let pending = layers.iter().any(Tree::pending);
         let root = if pending {
             None
         } else {
-            root.unwrap_or_else(|| merged_root(&layers))
+            Some(root.unwrap_or_else(|| merged_root(&layers)))
         };
         let later = pending.then(|| Later::new(How::Overlay)).flatten();
         Tree {
@@ -946,9 +923,11 @@ impl Tree {
         }
     }
 
-    /// The tree at `path` of it, whatever is there. `path` is relative to
-    /// its root or absolute; `""` is itself. The result is shared, not
-    /// copied, and links aren't followed.
+    /// The tree at `path` of it, whatever is there; where nothing is, an
+    /// empty directory. The kernel's log says so, as the path may be a
+    /// mistake, unless the whole tree is empty. `path` is relative to its
+    /// root or absolute; `""` is itself. The result is shared, not copied,
+    /// and links aren't followed.
     ///
     /// Of a named tree, it's named by the name and the path
     /// (`<name>/<path>`), whether its contents are here or not. Of any
@@ -976,7 +955,7 @@ impl Tree {
         };
         // Its contents come later (or came) if its own do.
         let (root, later) = match self.later.as_ref().map(|l| &l.how) {
-            None => (self.entry(p), None),
+            None => (Some(self.cut(p)), None),
             Some(How::At(t, q)) => {
                 let path = Rc::from([&q[..], b"/", p].concat());
                 (None, Later::new(How::At(t.clone(), path)))
@@ -1003,7 +982,7 @@ impl Tree {
     }
 
     /// This tree with a file at `path` holding `bytes`. Directories on the
-    /// way are made. An update of a file, a link or nothing starts from an
+    /// way are made. An update of a file or a link starts from an
     /// empty directory. Every update (`file`, `dir`, `symlink`, `remove`)
     /// panics on a tree whose contents aren't here yet ([`here`](Self::here)).
     pub fn file(&self, path: &str, bytes: &'static [u8]) -> Tree {
@@ -1041,6 +1020,24 @@ impl Tree {
         Some(cur)
     }
 
+    /// What [`at`](Self::at) gives of it, whose contents are here.
+    fn cut(&self, path: &[u8]) -> Entry {
+        self.entry(path).unwrap_or_else(|| {
+            // An empty tree says nothing about the path: it's a variable's
+            // that isn't ready, or of a run that wrote nothing.
+            let empty = matches!(self.root(), Some(Entry::Dir(d)) if d.entries().is_empty());
+            if !empty {
+                let name = self.name().map_or("a tree", |n| n);
+                let path = String::from_utf8_lossy(path);
+                purebin_machine::klog!(
+                    "tree: nothing at /{} of {name}: an empty directory instead",
+                    path.trim_start_matches('/')
+                );
+            }
+            Entry::Dir(Rc::new(Dir::default()))
+        })
+    }
+
     /// What is at `path`; links aren't followed.
     pub fn get(&self, path: &str) -> Option<Item> {
         self.entry(path.as_bytes()).map(|e| e.item())
@@ -1075,7 +1072,7 @@ impl Tree {
             (Some(a), Some(b)) => a.same(b),
             (None, None) => match (&self.root, &other.root) {
                 (Some(a), Some(b)) => a.same(b),
-                (a, b) => a.is_none() && b.is_none(),
+                _ => false,
             },
             _ => false,
         };
@@ -1108,11 +1105,7 @@ impl Tree {
         if self.pending() || other.pending() {
             return self.is(other).then_some(0);
         }
-        let (mut a, mut b) = match (&self.root(), &other.root()) {
-            (Some(a), Some(b)) => (a.clone(), b.clone()),
-            (None, None) => return Some(0),
-            _ => return None,
-        };
+        let (mut a, mut b) = (self.root()?, other.root()?);
         let mut end = 0;
         loop {
             if a.identical(&b) {
@@ -1138,9 +1131,8 @@ impl Tree {
         }
     }
 
-    /// A SHA-256 over its contents. Nothing's is a constant of its own. A
-    /// named tree's is over its name, so it's the same before its contents
-    /// are here and after. A stored tree's is known before
+    /// A SHA-256 over its contents. A named tree's is over its name, so
+    /// it's the same before its contents are here and after. A stored tree's is known before
     /// ([`stored`](Self::stored)), and so is the tree at a path of one once
     /// its store has answered ([`identified`](Self::identified)). Panics
     /// for any other tree whose contents are to come.
@@ -1166,11 +1158,9 @@ impl Tree {
                 return hash;
             }
         }
-        assert!(
-            !self.pending(),
-            "tree: its contents aren't here yet: no hash"
-        );
-        self.root().map_or_else(nothing_hash, |e| e.hash())
+        self.root()
+            .expect("tree: its contents aren't here yet: no hash")
+            .hash()
     }
 
     /// Each absolute path in it and what is there, parents first. Each
@@ -1212,9 +1202,13 @@ impl Tree {
     /// above it there are overlaid. The rest is shared. A layer that is an
     /// overlay counts as its layers, so overlays never nest. Its identity
     /// is made of its layers' ([`identity`](Self::identity)); a layer that
-    /// adds nothing (an unnamed empty directory over a directory, or
-    /// nothing) goes, and of one layer left it's that layer itself.
+    /// adds nothing (an unnamed empty directory over a directory) goes, and
+    /// of one layer left it's that layer itself. Of no layers it's an empty
+    /// directory.
     pub fn overlay(layers: &[Tree]) -> Tree {
+        if layers.is_empty() {
+            return Tree::empty();
+        }
         let mut flat = Vec::with_capacity(layers.len());
         for t in layers {
             match &t.id {
@@ -1245,15 +1239,15 @@ impl Tree {
     /// This tree as a file system of its own, to look at it (`lookup`,
     /// `contents`, [`walk`](super::walk)). It's freed when dropped, but
     /// files opened from it stay readable after it goes. Its root is node
-    /// 0, whatever its kind. If the tree is nothing, or its contents
-    /// aren't here yet, every lookup is `ENOENT`.
+    /// 0, whatever its kind. While its contents aren't here, every lookup is
+    /// `ENOENT`.
     pub fn view(&self) -> TreeFs {
         let root = self.root();
-        let nothing = root.is_none();
+        let to_come = root.is_none();
         let root = root.unwrap_or_else(|| Entry::Dir(Rc::new(Dir::default())));
         TreeFs(Rc::new(View {
             dev: super::next_dev(),
-            nothing,
+            to_come,
             nodes: RefCell::new(alloc::vec![(root, 0)]),
             index: RefCell::default(),
         }))
@@ -1372,12 +1366,11 @@ impl TreeBuilder {
         self.put(path, None);
     }
 
-    /// `tree` at `path`, whatever its kind, shared, not copied. Nothing
-    /// adds nothing.
+    /// `tree` at `path`, whatever its kind, shared, not copied. Panics if
+    /// its contents aren't here yet ([`Tree::here`]).
     pub fn tree(&mut self, path: &str, tree: Tree) {
-        if let Some(e) = tree.root() {
-            self.put(path, Some(Build::Done(e)));
-        }
+        let root = tree.root().expect("tree: added to another before its contents are here");
+        self.put(path, Some(Build::Done(root)));
     }
 
     /// What is at `at` in `from`, shared, at `path`. A file not fetched
@@ -1407,8 +1400,8 @@ pub struct TreeFs(Rc<View>);
 
 struct View {
     dev: u64,
-    /// The tree is nothing, so there's no node 0.
-    nothing: bool,
+    /// The tree's contents weren't here, so there's no node 0.
+    to_come: bool,
     /// Each node's entry and its parent's node; node 0 is the root.
     nodes: RefCell<Vec<(Entry, usize)>>,
     index: RefCell<BTreeMap<(usize, Rc<[u8]>), usize>>,
@@ -1451,7 +1444,7 @@ impl View {
 
 impl FileSystem for TreeFs {
     fn lookup(&self, path: &[u8]) -> Result<usize, Errno> {
-        if self.0.nothing {
+        if self.0.to_come {
             return Err(Errno::ENOENT);
         }
         let mut cur = 0;
