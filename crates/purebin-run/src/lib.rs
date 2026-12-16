@@ -1,5 +1,5 @@
 //! The build engine: tools, their runs, and the graph's evaluator
-//! ([`graph`], [`wait`]).
+//! ([`graph`], [`wait()`]).
 //!
 //! A [`Tool`] is a chain of stages: a program, the harness's setup for
 //! its processes, and what each execution mounts, each stage adding one
@@ -838,7 +838,7 @@ impl Node for Run {
 
     /// True while an input failed, named ones too: it neither executes
     /// nor asks the engine, and its exit code is
-    /// [`Failure::BEHIND_FAILURE`] ([`wait`]). Cached for the
+    /// [`Failure::BEHIND_FAILURE`] ([`wait()`]). Cached for the
     /// pass, as its readiness is.
     fn failed(&self) -> bool {
         if self.ready() {

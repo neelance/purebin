@@ -2,7 +2,7 @@
 //! and `Step`, are `purebin_graph`'s, named there): one evaluator
 //! per kernel, a [`Subsystem`] that takes a step whenever the kernel is
 //! idle, over the nodes the futures that wait for them make goals
-//! ([`wait`](crate::wait)) and what they need.
+//! ([`wait`](crate::wait())) and what they need.
 //!
 //! ```ignore
 //! purebin_run::wait(tool.mount("/src", src).run(&[])) // returned by setup: a run's code

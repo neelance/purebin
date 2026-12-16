@@ -33,8 +33,9 @@
 //! **The inputs** are variables ([`Var`]: a `Source`, another
 //! map's reader). The map's own input is what its mapping looks at. It
 //! isn't in the result; a step after the map mounts both. Each run mounts
-//! its own inputs, mounted on its tool ([`Tool::mount`]). A change is
-//! a different tree, by content hash.
+//! its own inputs, mounted on its tool
+//! ([`Tool::mount`](purebin_run::Tool::mount)). A change is a different
+//! tree, by content hash.
 //!
 //! **The mapping**, a function in the harness, looks at the map's input
 //! tree and returns the layers ([`In`]: variables, each overlaid on the

@@ -21,6 +21,11 @@ unused_qualifications = "warn"
 unreachable_pub = "warn" # `pub(crate)` for what no other crate can reach
 trivial_numeric_casts = "warn"
 
+[workspace.lints.rustdoc]
+# The docs are for who works on purebin too: they name private items, and
+# the links work in an editor and with `--document-private-items`.
+private_intra_doc_links = "allow"
+
 [workspace.lints.clippy]
 # Its hits are field types used once (`RefCell<BTreeMap<.., Rc<..>>>`): an
 # alias would only move the type away from the one place it's read.

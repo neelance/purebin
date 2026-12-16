@@ -16,7 +16,7 @@
 //! The kernel polls the futures it was given, and an [`until`] polled
 //! makes its nodes goals of the evaluator while it's pending; the
 //! evaluator takes its steps whenever the kernel is idle
-//! ([`graph`](crate::graph)). The goals are what the pending waits wait
+//! ([`graph`]). The goals are what the pending waits wait
 //! for (and the library's few for good): a node no step has waited for
 //! yet isn't needed, so it isn't evaluated before (a later step's run). A
 //! wait answers only after a step that moved nothing, taken since it

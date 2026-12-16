@@ -23,7 +23,7 @@
 //!
 //! The binary names its loader and libraries (glibc, libstdc++, ICU,
 //! OpenSSL, ...) by store path, so the store mounted at `/nix/store` is all
-//! it needs. For its own path it falls back to argv[0]: there is no
+//! it needs. For its own path it falls back to `argv[0]`: there is no
 //! `/proc/self/exe` for its `readlinkat`.
 
 #![no_std]

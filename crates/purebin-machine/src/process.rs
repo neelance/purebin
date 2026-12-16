@@ -915,7 +915,7 @@ impl Process {
     /// Stops it for good, as it is now, to start clones that go on from
     /// there ([`Stopped::clone_running`]): its threads leave the scheduler
     /// (registers, TLS, waits kept), its memory and image stay.
-    /// Its domain is frozen ([`domain`](crate::domain)).
+    /// Its domain is frozen ([`domain`]).
     /// [`NotStopped::Never`], and nothing changes, unless it is alone in a
     /// domain of its own (one [`Program::spawn`] began, none of its
     /// children left) and the calling core doesn't run one of its threads
@@ -1036,7 +1036,7 @@ impl Process {
         self.pid.load(Acquire)
     }
 
-    /// The domain it is in ([`domain`](crate::domain)).
+    /// The domain it is in ([`domain`]).
     pub fn domain(&self) -> Domain {
         Domain(self.domain.load(Acquire))
     }

@@ -96,7 +96,7 @@
 //! Output channels:
 //! - The program's fd 1 and [`println!`] go to the PL011 UART (QEMU stdout).
 //! - The program's fd 2 and [`klog!`] go to the second UART (QEMU stderr); see [`console`].
-//! - [`exit`] ends QEMU with the given exit code.
+//! - [`exit()`] ends QEMU with the given exit code.
 //!
 //! Where to start: [`Kernel`] (what `setup` configures), [`cores`] (the
 //! locks and their order), [`domain`] (a process started by kernel code
