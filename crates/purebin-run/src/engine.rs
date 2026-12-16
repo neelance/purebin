@@ -10,6 +10,8 @@ use purebin_graph::Node;
 use purebin_machine::{Ended, KernelLocked};
 use purebin_posix::fs::{ReadSet, Tree, Use};
 
+use crate::Run;
+
 /// What a run is looked up and stored under: its stage's part and its
 /// arguments (the engine adds what else says what the run does, such as
 /// the kernel's identity, or the tool's label instead:
@@ -21,6 +23,9 @@ pub struct RunKey<'a> {
     pub argv: &'a [String],
     /// In the order its stages gave them.
     pub values: Vec<String>,
+    /// The run itself, which makes a stored output's contents again if
+    /// they can't be had ([`Run::make_again`]).
+    pub run: &'static Run,
 }
 
 /// A run key's part that its stage gives every run of it, made once.

@@ -21,11 +21,12 @@
 //! goals are, so that answer is always about the goals there are.
 
 use alloc::boxed::Box;
+use alloc::collections::BTreeSet;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 use core::fmt;
 
-use purebin_graph::{Evaluator, Node, Step};
+use purebin_graph::{Evaluator, List, Node, Step, address, walk};
 use purebin_machine::{KernelLocked, Subsystem, clock, cores, subsystem};
 
 use crate::Run;
@@ -39,6 +40,10 @@ struct Graph {
     /// Runs whose aborted execution is retried, and when (ms since boot):
     /// the timer of their backoff ([`retry_at`]).
     retries: RefCell<Vec<(u64, &'static Run)>>,
+    /// Runs whose outputs are made again ([`Run::make_again`]), each a goal.
+    again: RefCell<Vec<&'static Run>>,
+    /// The runs those need, by address: as of the last step.
+    needed_again: RefCell<BTreeSet<usize>>,
 }
 
 /// One step of the scheduler over what the goals need: the first needed
@@ -86,6 +91,7 @@ impl Subsystem for Graph {
             due.iter().for_each(|run| run.retry());
             subsystem::changed();
         }
+        self.look_at_again();
         let moved = step();
         if !moved {
             self.still.set(self.still.get() + 1);
@@ -137,6 +143,8 @@ pub(crate) fn graph() -> &'static Evaluator {
         evaluator: Evaluator::new(),
         still: Cell::new(0),
         retries: RefCell::default(),
+        again: RefCell::default(),
+        needed_again: RefCell::default(),
     }));
     purebin_machine::register_subsystem(g);
     // What nodes said holds until a change from outside too.
@@ -154,6 +162,53 @@ pub(crate) fn retry_at(due_ms: u64, run: &'static Run) {
     graph();
     let g = GRAPH.get().expect("the graph is made");
     g.retries.borrow_mut().push((due_ms, run));
+}
+
+impl Graph {
+    /// Notes what the outputs made again need, and gives up those behind a
+    /// failure. There are hardly ever any.
+    fn look_at_again(&self) {
+        if self.again.borrow().is_empty() {
+            return;
+        }
+        let runs = self.again.borrow().clone();
+        for run in &runs {
+            if run.cannot_again() {
+                run.give_up_again();
+            }
+        }
+        let runs = self.again.borrow().clone();
+        let goals: Vec<&'static dyn Node> =
+            runs.iter().map(|r| r.again_node() as &'static dyn Node).collect();
+        let mut list = List::new();
+        walk(&goals, &mut list);
+        *self.needed_again.borrow_mut() = list
+            .iter()
+            .map(|&n| address(n))
+            .chain(runs.iter().map(|&r| address(r)))
+            .collect();
+    }
+}
+
+/// `run`'s output is to be made again: a goal until
+/// [`no_longer_wanted`].
+pub(crate) fn want_again(run: &'static Run) {
+    graph().goal(run.again_node());
+    let g = GRAPH.get().expect("the graph is made");
+    g.again.borrow_mut().push(run);
+}
+
+pub(crate) fn no_longer_wanted(run: &'static Run) {
+    graph().drop_goal(run.again_node());
+    let g = GRAPH.get().expect("the graph is made");
+    g.again.borrow_mut().retain(|r| !core::ptr::eq(*r, run));
+    g.needed_again.borrow_mut().clear(); // noted anew at the next step
+}
+
+/// True if an output made again needs `run`.
+pub(crate) fn needed_again(run: &Run) -> bool {
+    let at = core::ptr::from_ref(run) as usize;
+    GRAPH.get().is_some_and(|g| g.needed_again.borrow().contains(&at))
 }
 
 /// How many steps moved nothing so far: a [`wait`](crate::wait) answers

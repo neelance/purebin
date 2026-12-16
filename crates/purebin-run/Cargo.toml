@@ -9,6 +9,7 @@ description = "Tools and their runs: a build engine on the graph, and the graph'
 purebin-graph = { path = "../purebin-graph" }
 purebin-machine = { path = "../purebin-machine" }
 purebin-posix = { path = "../purebin-posix" }
+futures-channel = { version = "0.3.34", default-features = false, features = ["alloc"] }
 futures-util = { version = "0.3.34", default-features = false, features = ["alloc", "spin"] }
 
 [lints]

@@ -41,7 +41,7 @@ use crate::lock::Lock;
 use crate::{clock, cores, thread};
 
 /// A domain ([module docs](self)).
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub struct Domain(pub(crate) u32);
 
 impl Domain {

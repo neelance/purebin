@@ -56,6 +56,7 @@
 
 extern crate alloc;
 
+mod again;
 pub(crate) mod engine;
 pub mod execution;
 pub mod graph;
@@ -224,8 +225,12 @@ enum State {
 /// a wait for it goes on. After the last retry, or for an abort not to be
 /// retried (a call the kernel doesn't serve), the abort is its result
 /// ([`Failure::ABORTED`](purebin_machine::Failure::ABORTED)), until what it
-/// read changes. One aborted because an input lost a file that its
-/// producer makes again ([`Var::lost`]) decides again at once.
+/// read changes. One aborted because a file of an input, as it was, can't
+/// be had any more decides again at once.
+///
+/// When the engine can't give a file of its output, the run executes
+/// again while its result stands ([`again`]), and whoever waits for that
+/// file goes on with what it made.
 ///
 /// A stage made by [`Tool::start`] has a run of its own, its *startup*:
 /// it executes the stage with `start`'s arguments up to its first read of
@@ -290,9 +295,10 @@ pub struct Run {
     goods: Cell<u32>,
     /// The last output with exit status 0: what its [`RunOutput`] holds.
     good: RefCell<Tree>,
-    /// Its output lost a file ([`lost`](Run::lost)), and it has no new
-    /// result yet.
-    lost: Cell<bool>,
+    /// Its result's output is being made again, and it keeps the result
+    /// meanwhile.
+    again_for: RefCell<Option<again::Again>>,
+    again_node: OnceCell<&'static again::AgainNode>,
     last: RefCell<Execution>,
     /// What its result read of each input. Changes
     /// elsewhere in an input leave the result standing.
@@ -323,7 +329,7 @@ impl Run {
 
     /// Its [`outcome`](Self::outcome) with its whole output here
     /// ([`Tree::whole`]), for a node that reads it; until then, the node's
-    /// step. One that can't be had is made again. (A harness:
+    /// step. (A harness:
     /// [`tree`](crate::tree).)
     #[doc(hidden)]
     pub fn whole_outcome(&self) -> Result<(Result<(), Failure>, Tree), Step> {
@@ -331,10 +337,8 @@ impl Run {
         match output.whole() {
             Poll::Pending => Err(Step::WaitsOutside),
             Poll::Ready(Ok(())) => Ok((status, output)),
-            Poll::Ready(Err(Lost)) => {
-                self.lost();
-                Err(Step::Moved)
-            }
+            // It was made again, to another result.
+            Poll::Ready(Err(Lost)) => Err(Step::Moved),
         }
     }
 
@@ -355,9 +359,10 @@ impl Run {
         }
     }
 
-    /// `worker`'s execution ended without a result, because an input lost
-    /// a file that its producer makes again: decide again.
+    /// `worker`'s execution ended without a result, because a file of an
+    /// input can't be had and the input is another by now: decide again.
     fn again(&self, worker: &'static Worker) {
+        self.start_again_over(worker);
         if matches!(*self.state.borrow(), State::Running(w) if ptr::eq(w, worker)) {
             *self.state.borrow_mut() = State::Asking;
             *self.seen.borrow_mut() = None;
@@ -376,7 +381,7 @@ impl Run {
         if aborted && n <= retries {
             *self.state.borrow_mut() = State::Backoff;
             self.state_changed();
-            let me = *self.me.get().expect("a run knows itself");
+            let me = self.me();
             graph::retry_at(now_ms() + retry_wait(n, first, max), me);
             return;
         }
@@ -385,9 +390,6 @@ impl Run {
             self.goods.set(self.goods.get() + 1);
         }
         *self.state.borrow_mut() = State::Ended(status, out);
-        if self.lost.replace(false) {
-            fs::made_again();
-        }
         self.state_changed();
         if self.holds.get() == 0 {
             // Released while it executed: stored, but nothing keeps it.
@@ -398,7 +400,7 @@ impl Run {
     /// Its state changed: counted as a change from outside the graph, so
     /// what it and its readers kept doesn't hold
     /// ([`purebin_graph::revision`]). In an advance that's a move anyway;
-    /// outside one (an execution ends, a result is dropped or lost) a
+    /// outside one (an execution ends, a result is dropped) a
     /// reading before the next step would otherwise keep the answer from
     /// before.
     pub(crate) fn state_changed(&self) {
@@ -598,25 +600,6 @@ impl Run {
         self.tool.last
     }
 
-    /// A file of its output can't be had (the engine's copy is gone): it
-    /// drops its result and decides again; consumers wait meanwhile.
-    /// Always true: it will make its output again.
-    #[doc(hidden)]
-    pub fn lost(&self) -> bool {
-        if matches!(*self.state.borrow(), State::Ended(..)) {
-            purebin_machine::klog!(
-                "{}: `{}`'s output lost a file: deciding again",
-                self.name(),
-                self.label()
-            );
-            *self.state.borrow_mut() = State::Asking;
-            *self.seen.borrow_mut() = None;
-            self.lost.set(true);
-            self.state_changed();
-        }
-        true
-    }
-
     /// The harness asked for it: it holds it for good.
     pub(crate) fn pin(&'static self) {
         if !self.pinned.replace(true) {
@@ -678,6 +661,7 @@ impl Run {
             stage: self.stage,
             argv: &self.argv,
             values: given.values.iter().flatten().cloned().collect(),
+            run: self.me(),
         }
     }
 
@@ -689,31 +673,55 @@ impl Run {
     /// Asks for the contents of its unnamed inputs ([`Tree::here`]); named
     /// ones count by identity. To decide (not `execute`), an input cached
     /// as one needs only its identity, which it has.
-    /// Pending while one is coming; [`Lost`] if one can't be had and its
-    /// producer makes it again ([`Var::lost`](purebin_posix::fs::Var::lost)).
-    /// An input that can't be had otherwise is used as it is: it looks
-    /// empty.
-    fn contents_here(&self, execute: bool) -> Poll<Result<(), Lost>> {
+    /// Pending while one is coming, also while it's made again. One that
+    /// can't be had is used as it is: it looks empty.
+    fn contents_here(&self, execute: bool) -> Poll<()> {
         // Deciding needs nothing of a mount a label covers.
         let needed = |(n, i): &(usize, &In)| !i.named() && (execute || !self.covers(*n));
         for (_, i) in self.tool.inputs.iter().enumerate().filter(needed) {
             if !execute && i.var().as_one() {
                 continue;
             }
-            match i.var().tree().here() {
-                Poll::Pending => return Poll::Pending,
-                Poll::Ready(Err(Lost)) if i.var().lost() => {
-                    purebin_machine::klog!(
-                        "{}: an input of `{}` can't be had: made again",
-                        self.name(),
-                        self.label()
-                    );
-                    return Poll::Ready(Err(Lost));
-                }
-                _ => {}
+            if i.var().tree().here().is_pending() {
+                return Poll::Pending;
             }
         }
-        Poll::Ready(Ok(()))
+        Poll::Ready(())
+    }
+
+    fn me(&self) -> &'static Run {
+        self.me.get().expect("a run knows itself")
+    }
+
+    fn contents(&self) -> &'static Contents {
+        self.contents.get_or_init(|| Box::leak(Box::new(Contents(self.me()))))
+    }
+
+    /// True if its inputs' contents and its binary are here, so that it can
+    /// execute once there is a place.
+    fn can_execute(&self) -> bool {
+        let inputs = &self.tool.inputs;
+        inputs.iter().filter(|i| i.named()).all(|i| i.var().ready())
+            && self.tool.values.iter().all(|v| v.ready())
+            && inputs
+                .iter()
+                .filter(|i| !i.named())
+                .all(|i| i.var().tree().settled())
+            // Last: it asks for an input that isn't here, which a hit
+            // doesn't need.
+            && self.binary_here()
+            && !self.executes_again()
+            && self.has_place()
+            && self.continues.is_none_or(|s| s.ready() && s.has_domain())
+    }
+
+    /// Starts its execution on its inputs as they are (`given`).
+    fn start(&self, given: &Given) -> &'static Worker {
+        purebin_machine::klog!("{}: running `{}`", self.name(), self.label());
+        self.started_ms.set(now_ms());
+        self.executions.set(self.executions.get() + 1);
+        *self.started_with.borrow_mut() = given.clone();
+        self.tool.spawn(self.me())
     }
 
     /// Asks the engine for its result: a stored one, an execution in
@@ -730,23 +738,10 @@ impl Run {
             return;
         }
         // Deciding reads the inputs' contents: wait until they're here.
-        match self.contents_here(false) {
-            Poll::Pending => {
-                let me = *self.me.get().expect("a run knows itself");
-                *self.state.borrow_mut() = State::Waiting(
-                    *self
-                        .contents
-                        .get_or_init(|| Box::leak(Box::new(Contents(me)))),
-                );
-                self.state_changed();
-                return;
-            }
-            Poll::Ready(Err(Lost)) => {
-                *self.state.borrow_mut() = State::Asking;
-                self.state_changed();
-                return;
-            }
-            Poll::Ready(Ok(())) => {}
+        if self.contents_here(false).is_pending() {
+            *self.state.borrow_mut() = State::Waiting(self.contents());
+            self.state_changed();
+            return;
         }
         let label = self.label();
         let inputs = &self.tool.inputs;
@@ -768,35 +763,19 @@ impl Run {
         };
         let mut started = None;
         let mut start = || {
-            purebin_machine::klog!("{}: running `{label}`", self.name());
-            self.started_ms.set(now_ms());
-            let me = *self.me.get().expect("a run knows itself");
-            *self.started_with.borrow_mut() = given.clone();
-            let w = self.tool.spawn(me);
+            let w = self.start(&given);
             started = Some(w);
             w as &'static dyn Node
         };
         // Without `start`, the engine only says whether a stored result
         // holds. An execution needs the inputs' contents (asked for once it
         // must execute: `Fetching`), the binary's bytes (a tree from the
-        // action cache fetches them on demand) and room.
-        let here = inputs.iter().filter(|i| i.named()).all(|i| i.var().ready())
-            && self.tool.values.iter().all(|v| v.ready())
-            && inputs
-                .iter()
-                .filter(|i| !i.named())
-                .all(|i| i.var().tree().settled())
-            // Last: it asks for an input that isn't here, which a hit
-            // doesn't need.
-            && self.binary_here()
-            && self.tool.has_room()
-            && self.continues.is_none_or(|s| s.ready() && s.has_domain());
+        // action cache fetches them on demand) and a place.
+        let here = self.can_execute();
         // A startup's domain can't be stored: it executes.
         if self.stops {
             let state = if here {
-                start();
-                self.executions.set(self.executions.get() + 1);
-                State::Running(started.expect("tool: the startup started"))
+                State::Running(self.start(&given))
             } else {
                 State::Fetching
             };
@@ -831,7 +810,6 @@ impl Run {
             Answer::Asking(lookup) => State::Waiting(lookup),
             Answer::Execute => {
                 self.again.set(false);
-                self.executions.set(self.executions.get() + 1);
                 State::Running(started.expect("tool: the execution started"))
             }
             Answer::Miss => {
@@ -890,28 +868,9 @@ impl Node for Run {
     /// a run the engine answers. So is a value that is known.
     fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
         let contents = matches!(*self.state.borrow(), State::Fetching | State::Running(_));
-        for (n, i) in self.tool.inputs.iter().enumerate() {
-            if contents || !(i.named() || self.covers(n)) {
-                each(i.var());
-            }
-        }
-        for &v in &self.tool.values {
-            if contents || v.value().is_none() {
-                each(v);
-            }
-        }
+        self.given_nodes(contents, each);
         if matches!(*self.state.borrow(), State::Fetching) {
-            let me = *self.me.get().expect("a run knows itself");
-            each(*self.binary.get_or_init(|| Box::leak(Box::new(Binary(me)))));
-            each(
-                *self
-                    .contents
-                    .get_or_init(|| Box::leak(Box::new(Contents(me)))),
-            );
-            each(self.tool); // room for another execution
-            if let Some(s) = self.continues {
-                each(s); // what its execution is a clone of
-            }
+            self.execution_nodes(each);
         }
         // Not the worker it runs on: `advance` looks at input changes while
         // it runs.
@@ -958,7 +917,7 @@ impl Node for Run {
             // Only once the inputs' contents are here; else `ask` waits.
             let stands = matches!(*self.state.borrow(), State::Ended(..) | State::Stopped(_))
                 && self.seen.borrow().as_ref().map(|s| &s.values) == now.as_ref().map(|n| &n.values)
-                && self.contents_here(false) == Poll::Ready(Ok(()))
+                && self.contents_here(false).is_ready()
                 && self.still_holds();
             let again = self.seen.borrow().is_some();
             *self.seen.borrow_mut() = now;
@@ -983,6 +942,38 @@ impl Node for Run {
         }
         self.ask();
         self.moved()
+    }
+}
+
+impl Run {
+    /// Its inputs and values; named and covered ones, and values it knows,
+    /// only with `contents`.
+    fn given_nodes(&self, contents: bool, each: &mut dyn FnMut(&'static dyn Node)) {
+        for (n, i) in self.tool.inputs.iter().enumerate() {
+            if contents || !(i.named() || self.covers(n)) {
+                each(i.var());
+            }
+        }
+        for &v in &self.tool.values {
+            if contents || v.value().is_none() {
+                each(v);
+            }
+        }
+    }
+
+    /// What its execution waits for, besides its inputs.
+    fn execution_nodes(&self, each: &mut dyn FnMut(&'static dyn Node)) {
+        each(*self.binary.get_or_init(|| Box::leak(Box::new(Binary(self.me())))));
+        each(self.contents());
+        if !self.has_place() {
+            each(self.tool); // room for another execution
+        }
+        if self.executes_again() {
+            each(self.me().again_node());
+        }
+        if let Some(s) = self.continues {
+            each(s); // what its execution is a clone of
+        }
     }
 }
 
@@ -1043,7 +1034,8 @@ struct Contents(&'static Run);
 
 impl Node for Contents {
     fn ready(&self) -> bool {
-        let execute = matches!(*self.0.state.borrow(), State::Fetching);
+        let execute = matches!(*self.0.state.borrow(), State::Fetching)
+            || self.0.again_for.borrow().is_some();
         self.0.contents_here(execute).is_ready()
     }
     /// The action cache reads them.
@@ -1105,9 +1097,6 @@ impl RunOutput {
 impl Var for RunOutput {
     fn tree(&self) -> Tree {
         self.0.good.borrow().clone()
-    }
-    fn lost(&self) -> bool {
-        self.0.lost()
     }
     /// The engine keeps what was used ([`Engine::keep`]).
     fn used(&self, tree: &Tree, at: &[u8], what: Use) {

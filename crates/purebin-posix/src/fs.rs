@@ -56,6 +56,7 @@ mod tree;
 mod var;
 
 use alloc::boxed::Box;
+use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -70,11 +71,12 @@ pub use generated::Generated;
 use overlay::{Resolved, Under, Written};
 use purebin_graph::Node;
 use purebin_machine::args::{FdNum, UserPtr};
+use purebin_machine::domain::Domain;
 use purebin_machine::line::Line;
 use purebin_machine::process::{Label, dynamic_loader};
 use purebin_machine::subsystem::Subsystem;
 use purebin_machine::syscall::{Ctx, Errno};
-use purebin_machine::{Bytes, Process, Program, console, handler, nr, subsystem};
+use purebin_machine::{Bytes, KernelLocked, Process, Program, console, handler, nr, subsystem};
 use ram::Ram;
 pub use reads::{ReadSet, Reads};
 pub use source::Source;
@@ -83,7 +85,7 @@ pub use tree::{
 };
 pub use var::{
     AsOne, Held, Hold, LastReady, MadeOf, Overlaid, Subtree, Use, Var, at, cache_as_one, last_ready,
-    made_again, overlay, used_in_layers,
+    overlay, replaced_lost, used_in_layers,
 };
 
 use crate::fd::{
@@ -1020,19 +1022,18 @@ impl Files {
         })
     }
 
-    /// Tells the input that the contents of what is at `p` (resolved,
-    /// normalized) or of a directory above it can't be had ([`Var::lost`]).
-    /// If the input makes it again, as a run's output does by deciding
-    /// again, the caller's run is aborted and retried once its input is
-    /// there again. Else the caller gets `EIO`.
-    #[doc(hidden)]
-    pub fn lost(&self, ctx: &mut Ctx<'_>, p: &[u8]) -> Errno {
+    /// The contents of what is at `p` (resolved, normalized) or of a
+    /// directory above it can't be had, nor made again as they were
+    /// ([`Lost`]). If the input has another tree by now, or will, the
+    /// caller's run is aborted and decided again, for that one. Else the
+    /// caller gets `EIO`.
+    fn lost(&self, ctx: &mut Ctx<'_>, p: &[u8]) -> Errno {
         purebin_machine::klog!(
             "{}/{}: its contents can't be had",
             Label,
             String::from_utf8_lossy(p)
         );
-        if self.with_mount_at(p, |m| m.shows).is_some_and(|s| s.lost()) {
+        if self.with_mount_at(p, |m| m.shows).is_some_and(|s| s.outdated()) {
             ctx.caller().abort(INPUT_LOST, true);
         }
         Errno::EIO
@@ -1110,6 +1111,12 @@ impl Files {
     ) -> Result<(), Errno> {
         let Some(f) = fs.fetch(node) else {
             return Ok(());
+        };
+        ctx.kernel_lock()?;
+        let waiting = Waiting::of(ctx.caller());
+        let f = async move {
+            let _waiting = waiting;
+            f.await
         };
         match ctx.run_again_after(f, true)? {
             Ok(_) => Ok(()),
@@ -1518,11 +1525,44 @@ impl Subsystem for Files {
     }
 }
 
-/// Why a run's execution is aborted when an input's file can't be had and
-/// the input makes it again ([`Files::lost`]). The execution has no result;
-/// the run decides again and executes once its input is there.
+/// Why an execution is aborted if a file of an input, as it was given,
+/// can't be had, and the input is another by now (`Files::lost`). The
+/// execution has no result; its run decides again at once.
 #[doc(hidden)]
-pub const INPUT_LOST: &str = "an input's file can't be had, made again";
+pub const INPUT_LOST: &str = "an input's file can't be had, and the input is another by now";
+
+/// How many threads of each domain wait for contents
+/// ([`Files::wait_for`]).
+static WAITING: KernelLocked<RefCell<BTreeMap<Domain, u32>>> =
+    KernelLocked::new(RefCell::new(BTreeMap::new()));
+
+/// A thread waiting for contents, while it does.
+struct Waiting(Domain);
+
+impl Waiting {
+    fn of(p: &Process) -> Waiting {
+        *WAITING.borrow_mut().entry(p.domain()).or_default() += 1;
+        Waiting(p.domain())
+    }
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        let mut waiting = WAITING.borrow_mut();
+        let n = waiting.get_mut(&self.0).expect("a waiting domain");
+        *n -= 1;
+        if *n == 0 {
+            waiting.remove(&self.0);
+        }
+    }
+}
+
+/// True if a thread of `p`, or of a process it started, waits for an
+/// input's contents.
+#[doc(hidden)]
+pub fn waits_for_contents(p: &Process) -> bool {
+    WAITING.borrow().contains_key(&p.domain())
+}
 
 /// Turns a file system error into the handler's error. An error from a
 /// kernel limit (out of RAM) isn't the program's, so its run is aborted

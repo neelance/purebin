@@ -26,14 +26,14 @@ sum: 4 files, 1572886 bytes, fnv 6b30e1a0459bb5b1
 sum: 4 files, 1572886 bytes, fnv 6b30e1a0459bb5b1
 sum: 4 files, 1572886 bytes, fnv 6b30e1a0459bb5b1
 make: ran 4x, 1 cache hits
-OF=output: ran 5x
-OF=map: ran 5x
-OF=overlay: ran 5x
+OF=output: ran 4x
+OF=map: ran 4x
+OF=overlay: ran 4x
 -- /make.txt's second line back
 sum: 4 files, 1572891 bytes, fnv 9699e63479274572
 sum: 4 files, 1572891 bytes, fnv 9699e63479274572
 sum: 4 files, 1572891 bytes, fnv 9699e63479274572
 make: ran 4x, 2 cache hits
-OF=output: ran 6x
-OF=map: ran 6x
-OF=overlay: ran 6x
+OF=output: ran 5x
+OF=map: ran 5x
+OF=overlay: ran 5x

@@ -37,7 +37,7 @@ use core::task::{Context, Poll};
 
 use purebin_graph::Node;
 use purebin_machine::Failure;
-use purebin_posix::fs::{Lost, Tree, Use, Var};
+use purebin_posix::fs::{Lost, MadeOf, Tree, Use, Var};
 
 use crate::{Run, graph};
 
@@ -153,12 +153,13 @@ pub fn tree(var: &'static dyn Var) -> impl Future<Output = Result<Tree, Failure>
                 break;
             }
             let tree = var.tree();
+            let of = MadeOf::now(&tree);
             match poll_fn(|_| tree.whole()).await {
                 Ok(()) => {
                     var.used(&tree, b"", Use::Contents);
                     return Ok(tree);
                 }
-                Err(Lost) if var.lost() => {} // made again
+                Err(Lost) if MadeOf::now(&var.tree()) != of => {} // another by now
                 Err(Lost) => break,
             }
         }

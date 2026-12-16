@@ -1,0 +1,18 @@
+the same: make ran 1x, read 1x: 1572864 bytes, as written; first
+another stamp: make ran 1x, read 1x: 1572864 bytes, as written; first
+all another: make ran 1x, read 1x: 1572864 bytes, as written; first
+a failure: make ran 1x, read 1x: 1572864 bytes, as written; first
+-- /make.txt edited
+the same: make ran 2x, read 2x: 1572864 bytes, as written; second
+another stamp: make ran 2x, read 2x: 1572864 bytes, as written; second
+all another: make ran 2x, read 2x: 1572864 bytes, as written; second
+a failure: make ran 2x, read 2x: 1572864 bytes, as written; second
+-- /make.txt back, /read.txt edited; the host lost each big.bin
+the same: make ran 3x, read 3x: 1572864 bytes, as written; third
+another stamp: make ran 3x, read 3x: 1572864 bytes, as written; third
+all another: make ran 3x, read 4x: 1572864 bytes, as written; third
+a failure: make ran 3x, read 3x: nothing
+the same: make hit 1x, exit 0
+another stamp: make hit 1x, exit 0
+all another: make hit 1x, exit 0
+a failure: make hit 1x, exit 3

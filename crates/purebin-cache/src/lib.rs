@@ -134,13 +134,18 @@
 //! manifests' chunks) are kept for the boot and read once.
 //!
 //! **Trees.** A hit's tree is known by its hash alone
-//! (`Tree::stored_in_parts`). A run that needs it, to decide or to execute, waits
-//! while its manifest is read (`Cache::trees`); if it can't be read, it's
-//! lost and its run made again (`Var::lost`). A result whose tree was found lost
-//! is a miss. A program that opens a file whose bytes can't be had is
-//! aborted; the producer of that file executes again, then the program's
-//! run. With nothing to make the file again, the open fails with `EIO`
-//! (`programs/lost-blob`). A tree read has its files by hash and size, so
+//! (`Tree::stored_in_parts`). A run that needs it, to decide or to
+//! execute, waits while its manifest is read (`Cache::trees`). What the
+//! host lost, a manifest or a blob, is made again while whoever needs it
+//! goes on waiting: a run with that output executes again
+//! (`Run::make_again`), and what was wanted is found in its new output by
+//! hash (`Again`), whatever else that output has. Only if it isn't there,
+//! or no run makes that tree any more, can it not be had: the program
+//! waiting for it is aborted if its input is another tree by now, and its
+//! run decides again for that one, else its call fails with `EIO`
+//! (`programs/lost-blob`, `programs/lost-again`). A result whose tree lost
+//! something is a miss for whoever asks after that, until it's stored
+//! again. A tree read has its files by hash and size, so
 //! its hash, and what runs read of it, are known without their bytes. A
 //! blob (a pack, a large file) is read when a program opens one of its
 //! files, and the open waits (`purebin_posix::fs::Fetch`). The
@@ -184,7 +189,7 @@ use core::cell::{Cell, OnceCell, RefCell};
 use core::future::poll_fn;
 use core::ops::Range;
 use core::task::{Poll, Waker, ready};
-use core::{mem, str};
+use core::{mem, ptr, str};
 
 use futures_util::FutureExt;
 use futures_util::future::{self, LocalBoxFuture, Shared};
@@ -199,7 +204,7 @@ use purebin_machine::hash::{hex, sha256};
 use purebin_posix::fd::{S_IFDIR, S_IFLNK};
 use purebin_posix::fs::{Fetch, FileSystem, Lost, ReadSet, Reads, Tree, TreeBuilder, Use};
 use purebin_run::execution::TERMINAL_KEPT;
-use purebin_run::{Answer, Engine, RunKey, Shape};
+use purebin_run::{Answer, Engine, Run, RunKey, Shape};
 
 /// The kernel uses the cache, declared by [`host_cache!`](crate::host_cache):
 /// the record xtask finds in the kernel image. It holds the Google Cloud
@@ -559,6 +564,7 @@ impl Cache {
         l: &Rc<Lookup>,
         l1: &[u8],
         observe: &dyn Fn(&[Shape]) -> Option<Vec<ReadSet>>,
+        run: &'static Run,
     ) -> Poll<Option<(Stored, Tree, Vec<ReadSet>)>> {
         let mut pending = false;
         for pass in 0..2 {
@@ -598,7 +604,7 @@ impl Cache {
                 let Some(values) = observe(&sets) else {
                     continue;
                 };
-                match self.result(l, &level2(l1, &shape, &values)) {
+                match self.result(l, &level2(l1, &shape, &values), run) {
                     Poll::Pending => pending = true,
                     Poll::Ready(None) => {}
                     Poll::Ready(Some((result, tree))) => {
@@ -655,8 +661,14 @@ impl Cache {
         Poll::Ready(Some(sets))
     }
 
-    /// The result stored under level-2 key `l2`, with its tree.
-    fn result(&'static self, l: &Rc<Lookup>, l2: &[u8]) -> Poll<Option<(Stored, Tree)>> {
+    /// The result stored under level-2 key `l2`, with its tree, which `run`
+    /// makes again if it can't be had ([`Again`]).
+    fn result(
+        &'static self,
+        l: &Rc<Lookup>,
+        l2: &[u8],
+        run: &'static Run,
+    ) -> Poll<Option<(Stored, Tree)>> {
         if !self.results.borrow().contains_key(l2) {
             let Some(result) = ready!(l.record(l2)).and_then(|b| Stored::parse(&b)) else {
                 return Poll::Ready(None);
@@ -669,13 +681,13 @@ impl Cache {
         if tree.lost() {
             return Poll::Ready(None); // its files can't all be had
         }
+        tree.again.made_by(Maker::Run(run));
         Poll::Ready(Some((result, tree.tree())))
     }
 
     /// For tests: acts as if the host lost the blob with SHA-256 `hash`
     /// (hex) and this boot had just begun. Results are read from the host
-    /// again, and a tree's files in that blob can't be had
-    /// ([`Var::lost`](purebin_posix::fs::Var::lost)).
+    /// again, and a tree's files in that blob can't be had.
     #[doc(hidden)]
     pub fn evict(&self, hash: &[u8]) {
         self.evicted.borrow_mut().insert(hash.to_vec());
@@ -697,12 +709,13 @@ impl Cache {
         self.kept.borrow().contains_key(hash)
     }
 
-    /// The tree whose hash is `hash`, from its contents' record
+    /// The tree `again` is of, from its contents' record
     /// ([`put_contents`](Self::put_contents)), with the blobs its files
     /// are in.
-    fn contents(&self, l: &Rc<Lookup>, hash: &[u8; 32]) -> Poll<Option<(Tree, ReadFrom)>> {
+    fn contents(&self, l: &Rc<Lookup>, again: &Rc<Again>) -> Poll<Option<(Tree, ReadFrom)>> {
+        let hash = &again.hash();
         let got = match self.named(l, &contents_key(hash), "tree ") {
-            Poll::Ready(Some(r)) => match self.tree(l, &r.text()) {
+            Poll::Ready(Some(r)) => match self.tree(l, &r.text(), again) {
                 Poll::Ready(Some((tree, _))) if tree.hash() != *hash => {
                     purebin_machine::klog!(
                         "cache: the tree stored as {} doesn't have that hash",
@@ -831,8 +844,10 @@ impl Cache {
     /// For tests: the tree whose contents are stored under its hash
     /// `hash` (a stored output, or a part of one an execution used).
     #[doc(hidden)]
-    pub fn stored_tree(&self, l: &Rc<Lookup>, hash: &[u8; 32]) -> Poll<Option<Tree>> {
-        self.contents(l, hash).map(|t| t.map(|(tree, _)| tree))
+    pub fn stored_tree(&'static self, l: &Rc<Lookup>, hash: &[u8; 32]) -> Poll<Option<Tree>> {
+        let again = Again::new(self);
+        again.hash.set(*hash);
+        self.contents(l, &again).map(|t| t.map(|(tree, _)| tree))
     }
 
     /// The file stored under `key` ([`put_named_blob`](Self::put_named_blob)).
@@ -855,14 +870,19 @@ impl Cache {
     #[doc(hidden)]
     pub fn named_tree(&'static self, l: &Rc<Lookup>, key: &[u8]) -> Poll<Option<Tree>> {
         match self.named(l, key, "tree ") {
-            Poll::Ready(Some(r)) => self.tree(l, &r.text()).map(|t| {
-                let (tree, from) = t?;
-                // What is made of it is stored by its manifest.
-                let here = future::ready(Ok(tree.clone()));
-                let from = Rc::new(OnceCell::from(from));
-                self.put_stored(StoredTree::new(self, tree.hash(), here, from));
-                Some(tree)
-            }),
+            Poll::Ready(Some(r)) => {
+                let again = Again::new(self);
+                let read = self.tree(l, &r.text(), &again);
+                read.map(|t| {
+                    let (tree, from) = t?;
+                    again.hash.set(tree.hash());
+                    // What is made of it is stored by its manifest.
+                    let here = future::ready(Ok(tree.clone()));
+                    let from = Rc::new(OnceCell::from(from));
+                    self.put_stored(StoredTree::new(again, here, from));
+                    Some(tree)
+                })
+            }
             other => other.map(|_| None),
         }
     }
@@ -925,7 +945,9 @@ impl Cache {
         // Its tree is here, also for other results with the same output,
         // and replaces one found lost.
         let here = future::ready(Ok(output.clone()));
-        self.put_stored(StoredTree::new(self, result.output, here, Rc::default()));
+        let again = Again::new(self);
+        again.hash.set(result.output);
+        self.put_stored(StoredTree::new(again, here, Rc::default()));
         self.results.borrow_mut().insert(l2, result);
         if !self
             .shapes
@@ -1084,7 +1106,13 @@ impl Cache {
     /// the manifest and its chunks ([`put_lines`](Self::put_lines)). Its
     /// files' bytes are read when a program opens one ([`Blob`]: a file's
     /// own blob, or a pack, read once for all its files).
-    fn tree(&self, l: &Rc<Lookup>, manifest: &[u8]) -> Poll<Option<(Tree, ReadFrom)>> {
+    /// Bytes that can't be had then are in what `again` makes.
+    fn tree(
+        &self,
+        l: &Rc<Lookup>,
+        manifest: &[u8],
+        again: &Rc<Again>,
+    ) -> Poll<Option<(Tree, ReadFrom)>> {
         let Some(r) = Ref::parse(manifest) else {
             return Poll::Ready(None);
         };
@@ -1144,7 +1172,7 @@ impl Cache {
             };
             let (blob, load) = blobs.entry(blob.hash.clone()).or_insert_with(|| {
                 let blob = Rc::new(Blob {
-                    cache: l.cache,
+                    again: again.clone(),
                     r: blob,
                     parts: RefCell::default(),
                 });
@@ -1155,7 +1183,7 @@ impl Cache {
                 parts.push((at, sha));
                 parts.len() - 1
             };
-            let bytes = load.clone().map(move |all| Ok(all?[index].clone()));
+            let bytes = load.clone().map(move |all| all?[index].clone().ok_or(Lost));
             tree.file_fetched(p, file.size as usize, sha, bytes.boxed_local().shared());
         }
         let hashes: Vec<Vec<u8>> = blobs.keys().cloned().collect();
@@ -1222,7 +1250,7 @@ impl Engine for Cache {
         if l.asking() {
             return Answer::Asking(session);
         }
-        match self.find(&l, &l1, observe) {
+        match self.find(&l, &l1, observe, key.run) {
             Poll::Pending => return Answer::Asking(session),
             Poll::Ready(found) => {
                 *session.lookup.borrow_mut() = None;
@@ -1302,6 +1330,14 @@ impl Cache {
         if !output.is_here() {
             return;
         }
+        // Lost, it's stored once it's made again ([`Again::made`]). Made
+        // again, what was read of it may still be in a blob that's gone.
+        let made = self.trees.borrow().get(&output.hash()).cloned();
+        if made.as_ref().is_some_and(|t| t.lost()) {
+            return;
+        }
+        let made = made.filter(|t| t.from.get().is_none()).and_then(|t| t.here());
+        let output = made.as_ref().unwrap_or(output);
         let part = output.at(path);
         if what == Use::Contents
             && part.hash() != Tree::empty().hash()
@@ -1340,7 +1376,10 @@ impl Cache {
     /// Puts a tree that is here in its place.
     fn put_stored(&self, tree: StoredTree) {
         let _ = tree.contents.clone().now_or_never(); // here from now on
-        self.trees.borrow_mut().insert(tree.hash, Rc::new(tree));
+        let last = self.trees.borrow_mut().insert(tree.again.hash(), Rc::new(tree));
+        if last.is_some_and(|t| t.again.gave_up.get()) {
+            fs::replaced_lost();
+        }
     }
 
     /// What `read` finds with a lookup of its own, called again each time
@@ -1377,11 +1416,11 @@ impl Cache {
             let (whole, path) = (whole.clone(), path.clone());
             async move || whole.contents.clone().await?.part(&path).await
         };
-        let key = at_key(&whole.hash, &path);
+        let key = at_key(&whole.again.hash(), &path);
         let record = self.reading(|l| l.record(&key)).await;
         let Some(hash) = record.and_then(|r| unhex(r.trim_ascii())) else {
             let part = cut().await?;
-            self.keep_hash(&whole.hash, &path, &part.hash());
+            self.keep_hash(&whole.again.hash(), &path, &part.hash());
             return Ok(part);
         };
         self.kept_at.borrow_mut().insert(key);
@@ -1389,6 +1428,7 @@ impl Cache {
             return Ok(Tree::empty()); // the hash says it all
         }
         let own = self.stored(hash);
+        own.again.made_by(Maker::Part(whole.clone(), path.clone()));
         whole.parts.borrow_mut().insert(hash);
         let contents = {
             let whole = whole.clone();
@@ -1416,10 +1456,101 @@ impl Cache {
     }
 }
 
+/// What makes a stored tree again when the host lost some of it: a run
+/// with that output ([`Run::make_again`]), or, for a part of a stored
+/// tree, what makes that one. Whoever waits for what is lost, a blob's
+/// files or the tree's contents, waits for it and takes them from what it
+/// made, found by their hash ([`made`](Self::made)).
+struct Again {
+    cache: &'static Cache,
+    hash: Cell<[u8; 32]>,
+    makers: RefCell<BTreeMap<usize, Maker>>,
+    /// True once something of the tree couldn't be had that way either.
+    gave_up: Cell<bool>,
+}
+
+#[derive(Clone)]
+enum Maker {
+    Run(&'static Run),
+    /// The tree at a path of another.
+    Part(Rc<StoredTree>, Vec<u8>),
+}
+
+impl Again {
+    fn new(cache: &'static Cache) -> Rc<Again> {
+        Rc::new(Again {
+            cache,
+            hash: Cell::new([0; 32]),
+            makers: RefCell::default(),
+            gave_up: Cell::new(false),
+        })
+    }
+
+    fn hash(&self) -> [u8; 32] {
+        self.hash.get()
+    }
+
+    fn made_by(&self, maker: Maker) {
+        let at = match &maker {
+            Maker::Run(run) => ptr::from_ref(*run) as usize,
+            Maker::Part(whole, _) => Rc::as_ptr(whole) as usize,
+        };
+        self.makers.borrow_mut().insert(at, maker);
+    }
+
+    /// The tree made again, all of it here; another one if what made it
+    /// makes something else now, which may still hold what's wanted. If
+    /// it's the same, its contents are stored again, as they were used.
+    fn made(self: Rc<Self>) -> LocalBoxFuture<'static, Result<Tree, Lost>> {
+        async move {
+            let hash = self.hash();
+            // Since it was lost, perhaps.
+            let there = self.cache.trees.borrow().get(&hash).cloned();
+            let there = there.filter(|t| t.from.get().is_none() && !t.lost());
+            let tree = match there.and_then(|t| t.here()) {
+                Some(tree) => tree,
+                None => self.make().await?,
+            };
+            if tree.hash() == hash
+                && let Err(e) = self.cache.put_contents(&tree, &tree, b"")
+            {
+                purebin_machine::klog!("cache: a tree made again can't be stored: {e:?}");
+            }
+            Ok(tree)
+        }
+        .boxed_local()
+    }
+
+    async fn make(&self) -> Result<Tree, Lost> {
+        let makers: Vec<Maker> = self.makers.borrow().values().cloned().collect();
+        for maker in makers {
+            let made = match maker {
+                Maker::Run(run) => match run.make_again(&self.hash()) {
+                    Some(made) => made.await,
+                    None => continue, // its output is another now
+                },
+                Maker::Part(whole, path) => match whole.again.clone().made().await {
+                    Ok(whole) => whole.part(&path).await,
+                    lost => lost,
+                },
+            };
+            if made.is_ok() {
+                return made;
+            }
+        }
+        Err(Lost)
+    }
+
+    /// Nothing made again holds what was wanted.
+    fn give_up(&self) -> Lost {
+        self.gave_up.set(true);
+        Lost
+    }
+}
+
 /// A tree stored under its hash ([`Cache::trees`]).
 struct StoredTree {
-    cache: &'static Cache,
-    hash: [u8; 32],
+    again: Rc<Again>,
     contents: Fetch<Tree>,
     /// Where they were read from, once they are. None if a run stored them:
     /// their bytes are here.
@@ -1437,14 +1568,12 @@ struct ReadFrom {
 
 impl StoredTree {
     fn new(
-        cache: &'static Cache,
-        hash: [u8; 32],
+        again: Rc<Again>,
         contents: impl Future<Output = Result<Tree, Lost>> + 'static,
         from: Rc<OnceCell<ReadFrom>>,
     ) -> StoredTree {
         StoredTree {
-            cache,
-            hash,
+            again,
             contents: contents.boxed_local().shared(),
             from,
             parts: RefCell::default(),
@@ -1455,32 +1584,46 @@ impl StoredTree {
     fn to_read(cache: &'static Cache, hash: [u8; 32]) -> StoredTree {
         let from = Rc::new(OnceCell::new());
         let read_from = from.clone();
+        let again = Again::new(cache);
+        again.hash.set(hash);
+        let of = again.clone();
         let contents = async move {
             if hash == Tree::empty().hash() {
                 return Ok(Tree::empty()); // not stored: the hash says it all
             }
-            let read = cache.reading(|l| cache.contents(l, &hash));
-            let (tree, from) = read.await.ok_or(Lost)?;
+            let read = cache.reading(|l| cache.contents(l, &of));
+            let Some((tree, from)) = read.await else {
+                return match of.clone().made().await {
+                    Ok(tree) if tree.hash() == hash => Ok(tree),
+                    _ => Err(of.give_up()),
+                };
+            };
             let _ = read_from.set(from);
             cache.loaded.set(cache.loaded.get() + 1);
             Ok(tree)
         };
-        StoredTree::new(cache, hash, contents, from)
+        StoredTree::new(again, contents, from)
     }
 
     /// Its tree, and the trees at its paths by their records.
     fn tree(self: Rc<Self>) -> Tree {
-        Tree::stored_in_parts(self.hash, self.contents.clone(), move |path| {
-            self.cache.part_of(&self, path.to_vec())
+        Tree::stored_in_parts(self.again.hash(), self.contents.clone(), move |path| {
+            self.again.cache.part_of(&self, path.to_vec())
         })
+    }
+
+    /// It, if its contents are here.
+    fn here(&self) -> Option<Tree> {
+        self.contents.peek().and_then(|t| t.clone().ok())
     }
 
     /// True if it can't be had, or a blob its files are in was lost, or
     /// either is true of a part read on its own.
     fn lost(&self) -> bool {
-        let trees = self.cache.trees.borrow();
+        let cache = self.again.cache;
+        let trees = cache.trees.borrow();
         matches!(self.contents.peek(), Some(Err(Lost)))
-            || self.from.get().is_some_and(|f| self.cache.lost_any(&f.blobs))
+            || self.from.get().is_some_and(|f| cache.lost_any(&f.blobs))
             || (self.parts.borrow().iter()).any(|p| trees.get(p).is_some_and(|t| t.lost()))
     }
 }
@@ -1584,7 +1727,8 @@ impl Ref {
 /// its files' parts are one block of frames, each ELF file on a page of
 /// its own so that it can be mapped.
 struct Blob {
-    cache: &'static Cache,
+    /// The tree, and what makes it again.
+    again: Rc<Again>,
     r: Ref,
     /// Where each of its files is in it, and its bytes' SHA-256: a
     /// manifest's `p` line names the file and the place apart, so a wrong
@@ -1593,22 +1737,34 @@ struct Blob {
     parts: RefCell<Vec<(Range<usize>, [u8; 32])>>,
 }
 
-/// A blob's files' bytes, to come ([`Blob::load`]), [`Lost`] if it's
-/// missing or damaged.
-type BlobBytes = Shared<LocalBoxFuture<'static, Result<Rc<[Bytes]>, Lost>>>;
+/// A blob's files' bytes, to come ([`Blob::load`]). If it's missing or
+/// damaged, those that were made again, or [`Lost`] if nothing was.
+type BlobBytes = Shared<LocalBoxFuture<'static, Result<Rc<[Option<Bytes>]>, Lost>>>;
 
 impl Blob {
     /// Its files' bytes: once a file is opened, read by a lookup of its
     /// own.
     fn load(self: Rc<Self>) -> BlobBytes {
         async move {
-            let evicted = self.cache.evicted.borrow().contains(&self.r.hash);
-            let data = self.cache.reading(|l| {
+            let cache = self.again.cache;
+            let evicted = cache.evicted.borrow().contains(&self.r.hash);
+            let data = cache.reading(|l| {
                 l.on_demand.set(true);
                 l.take(&self.r)
             });
             let data = if evicted { None } else { data.await };
-            self.files(data.as_deref()).ok_or(Lost)
+            if let Some(files) = self.files(data.as_deref()) {
+                return Ok(files.into_iter().map(Some).collect());
+            }
+            let Ok(tree) = self.again.clone().made().await else {
+                return Err(self.again.give_up());
+            };
+            let shas: Vec<[u8; 32]> = self.parts.borrow().iter().map(|(_, sha)| *sha).collect();
+            let found = tree.bytes_by_hash(&shas.iter().copied().collect());
+            if shas.iter().any(|sha| !found.contains_key(sha)) {
+                self.again.give_up();
+            }
+            Ok(shas.iter().map(|sha| found.get(sha).cloned()).collect())
         }
         .boxed_local()
         .shared()
@@ -1616,11 +1772,11 @@ impl Blob {
 
     /// Its files' bytes from `data`, the blob read (checked against its
     /// hash), or `None` if it's missing or a file's part of it doesn't
-    /// have the file's hash. Then none of its files can be had, and it's
-    /// recorded lost: a miss for every tree in it this boot, never a
+    /// have the file's hash. Then none of its files can be had from it, and
+    /// it's recorded lost: a miss for every tree in it this boot, never a
     /// wrong byte. A part that is the whole blob under the blob's own
     /// hash (an `f` line) isn't hashed again.
-    fn files(&self, data: Option<&[u8]>) -> Option<Rc<[Bytes]>> {
+    fn files(&self, data: Option<&[u8]>) -> Option<Vec<Bytes>> {
         let parts = self.parts.borrow();
         let own = unhex(&self.r.hash);
         let ok = |d: &[u8], (at, sha): &(Range<usize>, [u8; 32])| {
@@ -1629,14 +1785,14 @@ impl Blob {
         };
         let got = data.filter(|d| parts.iter().all(|p| ok(d, p))).and_then(|d| {
             Bytes::pack(&parts.iter().map(|(at, _)| &d[at.clone()]).collect::<Vec<_>>())
-                .map(Rc::from)
         });
         if got.is_none() {
             purebin_machine::klog!(
                 "cache: blob {} missing or damaged: its files can't be read",
                 String::from_utf8_lossy(&self.r.hash)
             );
-            self.cache.lost.borrow_mut().insert(self.r.hash.clone());
+            let lost = &self.again.cache.lost;
+            lost.borrow_mut().insert(self.r.hash.clone());
         }
         got
     }

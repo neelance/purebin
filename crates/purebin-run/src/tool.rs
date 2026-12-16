@@ -730,6 +730,9 @@ impl Tool {
     /// executions wait on one another as they run (a server and its
     /// clients): with fewer slots than servers, the clients would never
     /// start. Two calls are two stages, each with its own `n`.
+    ///
+    /// Executions waiting for a file that another run makes again don't
+    /// block it: what that run needs may execute in their places.
     #[must_use]
     pub fn max_executions(&'static self, n: usize) -> &'static Tool {
         assert!(n > 0, "tool {}: at least one execution at once", self.shape.name);
@@ -748,6 +751,34 @@ impl Tool {
             self.shape.executing() < cores::count()
         } else {
             self.limits.iter().all(|l| l.executing.get() < l.most)
+        }
+    }
+
+    /// [`has_room`](Self::has_room), if its executions that wait for an
+    /// input's contents gave up their place.
+    pub(super) fn has_room_beside_waiting(&self) -> bool {
+        let waiting = |within: &dyn Fn(&Worker, &'static Run) -> bool| {
+            let mut n = 0;
+            for s in self.shape.family() {
+                for w in s.workers.borrow().iter() {
+                    if let Some((p, run)) = *w.execution.borrow()
+                        && within(w, run)
+                        && fs::waits_for_contents(p)
+                    {
+                        n += 1;
+                    }
+                }
+            }
+            n
+        };
+        if self.limits.is_empty() {
+            let here = waiting(&|w, _| ptr::eq(w.shape, self.shape));
+            self.shape.executing() - here < cores::count()
+        } else {
+            self.limits.iter().all(|l| {
+                let under = waiting(&|_, run| run.tool.limits.iter().any(|m| ptr::eq(*m, *l)));
+                l.executing.get() - under < l.most
+            })
         }
     }
 
@@ -932,7 +963,8 @@ impl Tool {
             again: Cell::new(false),
             goods: Cell::new(0),
             good: RefCell::new(Tree::empty()),
-            lost: Cell::new(false),
+            again_for: RefCell::default(),
+            again_node: OnceCell::new(),
             last: RefCell::new(Execution::new(ExecutionState::Waiting, None)),
             read: RefCell::new(alloc::vec![None; n]),
             started_with: RefCell::default(),
@@ -1454,11 +1486,14 @@ impl Worker {
         if let Ended::Aborted(a) = ended
             && a.why == fs::INPUT_LOST
         {
-            run.again(self); // no result: it decides again once its input is made again
+            run.again(self); // no result: it decides again
             return;
         }
-        run.read(reads.into_iter().map(Some).collect());
-        run.ran(self, (status, output));
+        let reads: Vec<_> = reads.into_iter().map(Some).collect();
+        if !run.made_again(self, (status, &output), &reads) {
+            run.read(reads);
+            run.ran(self, (status, output));
+        }
     }
 
     fn end_execution(&self) -> Option<(&'static Process, &'static Run)> {

@@ -61,7 +61,7 @@
 //! and frees it once the next is shown and the kernel is idle.
 
 use alloc::boxed::Box;
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -290,9 +290,9 @@ pub type Fetch<T = Bytes> = Shared<LocalBoxFuture<'static, Result<T, Lost>>>;
 pub type Coming = LocalBoxFuture<'static, Result<(), Lost>>;
 
 /// Fetched contents can't be had, for whatever reason (gone from
-/// the store, or a read that failed). The run that needed them stops
-/// without a result, and the run that made the tree is made again
-/// ([`Files::lost`](super::Files::lost)).
+/// the store, or a read that failed), nor made again. A run's output says
+/// it only once its run has executed again and made something else, or
+/// can't execute. The run that needed them stops without a result.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Lost;
 
@@ -1071,6 +1071,22 @@ impl Tree {
             }
         });
         out
+    }
+
+    /// The bytes that are here of its files with one of the SHA-256s `shas`,
+    /// by those.
+    #[doc(hidden)]
+    pub fn bytes_by_hash(&self, shas: &BTreeSet<[u8; 32]>) -> BTreeMap<[u8; 32], Bytes> {
+        let mut found = BTreeMap::new();
+        self.each(format_args!("files by hash"), &mut |_, e| {
+            if let Entry::File(f) = e
+                && let Some(bytes) = f.here()
+                && shas.contains(&f.sha())
+            {
+                found.insert(f.sha(), bytes);
+            }
+        });
+        found
     }
 
     /// This tree as a file system of its own, to look at it (`lookup`,

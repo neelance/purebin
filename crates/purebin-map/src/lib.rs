@@ -334,7 +334,6 @@ impl Node for Map {
         match tree.here() {
             Poll::Pending => return Step::WaitsOutside,
             Poll::Ready(Ok(())) => self.evaluate(&tree),
-            Poll::Ready(Err(Lost)) if self.input.lost() => {} // made again
             Poll::Ready(Err(Lost)) => {
                 let why = Err(String::from("its input can't be had"));
                 self.evaluated_to(&tree, Vec::new(), Some(why));
@@ -379,9 +378,7 @@ impl Var for Reader {
             _ => Tree::empty(),
         }
     }
-    /// The layers. A lost file reaches every one, since which one lost it
-    /// isn't known: its runs decide again, and those whose records hold
-    /// their files hit.
+    /// The layers.
     fn parts(&self, each: &mut dyn FnMut(&'static dyn Var)) {
         for l in self.0.layers() {
             each(l);

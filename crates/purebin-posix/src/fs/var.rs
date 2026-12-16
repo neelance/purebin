@@ -47,22 +47,11 @@ pub trait Var: Node {
     fn tree(&self) -> Tree;
 
     /// The variables its tree is made of, if it wraps others: what
-    /// [`lost`](Self::lost), [`as_one`](Self::as_one),
-    /// [`used`](Self::used) and [`hold`](Self::hold) reach by default, so
-    /// a wrapper writes only what it changes. None by default: a source,
-    /// a constant, a host directory or a run's output.
+    /// [`as_one`](Self::as_one), [`used`](Self::used) and
+    /// [`hold`](Self::hold) reach by default, so a wrapper writes only what
+    /// it changes. None by default: a source, a constant, a host directory
+    /// or a run's output.
     fn parts(&self, _each: &mut dyn FnMut(&'static dyn Var)) {}
-
-    /// Called when a file of its tree can't be had: its bytes are missing
-    /// where they're fetched from, e.g. the action cache lost them. What
-    /// made the tree makes it again if it can; a run's output, for one,
-    /// executes the run again. True if it will. By default each part is
-    /// told (also after one that will), and it's true if one will.
-    fn lost(&self) -> bool {
-        let mut any = false;
-        self.parts(&mut |v| any |= v.lost());
-        any
-    }
 
     /// True if what it holds is cached as one ([`cache_as_one`]). A mount
     /// of it then records its identity, whatever was read. By default,
@@ -182,8 +171,10 @@ pub(super) struct Shows {
 }
 
 impl Shows {
-    pub(super) fn lost(&self) -> bool {
-        self.var.lost()
+    /// True if the variable holds another tree than the one shown, or will.
+    pub(super) fn outdated(&self) -> bool {
+        let shown = self.shown.borrow().as_ref().map(|s| s.made_of);
+        !self.var.ready() || shown != Some(MadeOf::now(&self.var.tree()))
     }
 
     pub(super) fn bound(var: &'static dyn Var) -> &'static Shows {
@@ -321,34 +312,33 @@ struct Answers {
 /// What something kept was made of: a tree, by its identity
 /// ([`Tree::digest`]). Equal to what it is [`now`](Self::now) while
 /// nothing has to be made again: the tree has the same identity, and no
-/// lost output came back meanwhile ([`made_again`]). That has the identity
-/// it had, but what was made of it before holds the contents that were
-/// lost. (Contents to come do come in the tree that waits for them, so
-/// their coming changes nothing.)
+/// tree given up as lost was replaced meanwhile ([`replaced_lost`]).
+/// (Contents to come, or made again, come in the tree that waits for them,
+/// so their coming changes nothing.)
 #[doc(hidden)]
 #[derive(Clone, Copy, PartialEq)]
 pub struct MadeOf {
     identity: [u8; 32],
-    made_again: u32,
+    replaced: u32,
 }
 
 impl MadeOf {
     pub fn now(tree: &Tree) -> MadeOf {
         MadeOf {
             identity: tree.digest(),
-            made_again: MADE_AGAIN.get(),
+            replaced: REPLACED.get(),
         }
     }
 }
 
-static MADE_AGAIN: KernelLocked<Cell<u32>> = KernelLocked::new(Cell::new(0));
+static REPLACED: KernelLocked<Cell<u32>> = KernelLocked::new(Cell::new(0));
 
-/// Called when contents that were lost ([`Var::lost`]) are here again as
-/// another tree of the same identity: all that was made of trees is made
-/// again ([`MadeOf`]). It's rare, so which trees had them isn't kept.
+/// Called when a tree whose contents couldn't be had ([`Lost`]) is there
+/// again as another of the same identity: what was made of the first one
+/// is made again ([`MadeOf`]). It's rare, so which trees were isn't kept.
 #[doc(hidden)]
-pub fn made_again() {
-    MADE_AGAIN.set(MADE_AGAIN.get() + 1);
+pub fn replaced_lost() {
+    REPLACED.set(REPLACED.get() + 1);
 }
 
 /// A tree made from other trees, kept while what it was made of is the
@@ -515,8 +505,8 @@ impl Node for Subtree {
     fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
         each(self.var);
     }
-    /// Asks for the part's identity. If it can't be had, what made the tree
-    /// makes it again; if nothing can, the part is an empty directory.
+    /// Asks for the part's identity. If it can't be had, the part is an
+    /// empty directory.
     fn advance(&self) -> Step {
         if !self.var.ready() {
             return Step::Waits;
@@ -535,7 +525,6 @@ impl Node for Subtree {
         drop(asked);
         let part = match part {
             Ok(part) => part,
-            Err(Lost) if self.var.lost() => return Step::Moved,
             Err(Lost) => {
                 purebin_machine::klog!("fs: what is at {} can't be had: empty", self.path);
                 Tree::empty()
