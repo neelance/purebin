@@ -272,7 +272,7 @@ impl Reads {
         }
         let dir = file.stat().file_type() == S_IFDIR;
         let hash = if dir {
-            listing_hash(self.fs, node).expect("a directory opened has its entries")
+            listing_hash(self.fs, node)
         } else {
             self.fs
                 .content_hash(node)
@@ -597,7 +597,7 @@ fn observe(
     }
     if was.contents.is_some() {
         now.contents = if st.file_type() == S_IFDIR {
-            Some(listing_hash(fs, node)?)
+            Some(listing_hash(fs, node))
         } else if let Some(hash) = fs.content_hash(node) {
             Some(hash)
         } else {
@@ -636,11 +636,10 @@ fn contents_hash(file: &dyn OpenFile) -> [u8; 32] {
     h.finish()
 }
 
-/// The hash of a directory's names, sorted (each followed by a NUL);
-/// `None` if they aren't here.
-fn listing_hash(fs: &dyn FileSystem, node: usize) -> Option<[u8; 32]> {
+/// The hash of a directory's names, sorted (each followed by a NUL).
+fn listing_hash(fs: &dyn FileSystem, node: usize) -> [u8; 32] {
     let mut names: Vec<Vec<u8>> = fs
-        .children(node)?
+        .children(node)
         .into_iter()
         .map(|(name, _)| name)
         .collect();
@@ -650,7 +649,7 @@ fn listing_hash(fs: &dyn FileSystem, node: usize) -> Option<[u8; 32]> {
         all.extend_from_slice(&n);
         all.push(0);
     }
-    Some(sha256(&all))
+    sha256(&all)
 }
 
 /// The line of a set's text ([`ReadSet::text`]) for `path`, seen as `s`:

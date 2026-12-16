@@ -1,8 +1,8 @@
 # late-loader
 
 nixpkgs' `hello` (`programs/nix-hello`'s pins), dynamically linked, from a
-store whose every directory and file is known by its hash and comes 2 ms
-after something first asks for it. It starts twice, each time from a late
+store whose every file is known by its hash and size and comes 2 ms after
+something first asks for it. It starts twice, each time from a late
 store of its own:
 
 - as a tool's run, which starts once its binary and the dynamic loader the

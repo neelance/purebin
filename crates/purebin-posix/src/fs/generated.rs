@@ -108,13 +108,13 @@ impl FileSystem for Generated {
     fn read_only(&self) -> bool {
         true
     }
-    fn children(&self, node: usize) -> Option<Vec<(Vec<u8>, usize)>> {
+    fn children(&self, node: usize) -> Vec<(Vec<u8>, usize)> {
         if node != 0 {
-            return Some(Vec::new());
+            return Vec::new();
         }
         let files = self.files.borrow();
         let names = files.iter().map(|f| f.0.as_bytes().to_vec());
-        Some(names.zip(1..).collect())
+        names.zip(1..).collect()
     }
 }
 

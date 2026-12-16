@@ -31,22 +31,16 @@
 //! by its identity alone ([`Reads`](super::Reads)). Several identities for
 //! the same contents only cost a cache miss.
 //!
-//! A directory may be here only by its hash, its entries fetched on the
-//! first look inside, as a file's bytes are when it's opened ([`Fetch`]).
-//! A syscall whose path leads through it waits for them
-//! ([`FileSystem::lookup`]). Its hash is the same as if its entries were
-//! here, and is checked against them when they come
-//! ([`TreeBuilder::dir_fetched`]).
-//!
-//! A whole tree may come later ([`Tree::stored`]), e.g. a run's output
-//! the action cache has by its hash: what brings it is a shared future of
-//! a tree ([`Fetch`]), asked for on the first look ([`here`](Tree::here)).
-//! What is made of such a tree needs nothing of its own to come later: an
-//! overlay awaits its layers and the tree at a path of one awaits the
-//! directories on the way. The tree at a path of a stored tree exists once
-//! its hash is known, which its store may know without the contents
-//! ([`Tree::part`]). A run waits for its inputs to be here before it
-//! decides.
+//! A whole tree may come later ([`Tree::stored`]), e.g. a run's output the
+//! action cache has by its hash: what brings it is a shared future of a
+//! tree ([`Fetch`]), asked for on the first look ([`here`](Tree::here)).
+//! Once it came, every directory in it is here. A syscall whose path leads
+//! into it waits for it ([`FileSystem::lookup`]). What is made of such a
+//! tree needs nothing of its own to come later: an overlay awaits its
+//! layers, and the tree at a path of one awaits that one. The tree at a
+//! path of a stored tree exists once its hash is known, which its store may
+//! know without the contents ([`Tree::part`]). A run waits for its inputs
+//! to be here before it decides.
 //!
 //! A file may be here only by its hash and size, its bytes fetched when a
 //! program opens it ([`Fetch`]), e.g. in a tree read from the action
@@ -73,7 +67,7 @@ use futures_util::future::{self, FutureExt, LocalBoxFuture, Shared, TryFutureExt
 
 use purebin_machine::hash::{Sha256, sha256};
 use purebin_machine::syscall::Errno;
-use purebin_machine::{Bytes, KernelLocked, clock, hash};
+use purebin_machine::{Bytes, clock, hash};
 
 use super::{Access, DT_DIR, DT_LNK, DT_REG, FileSystem, Miss, Path, join, put_listing};
 use crate::fd::{OpenFile, S_IFDIR, S_IFLNK, S_IFREG, Stat, copy_at};
@@ -97,15 +91,6 @@ impl Root {
     /// What `entry` gives, asked for when something looks.
     fn later(entry: impl Future<Output = Result<Entry, Lost>> + 'static) -> Root {
         Root::Fetched(entry.map_ok(Tree::holding).boxed_local().shared())
-    }
-
-    /// What `entry` gives, asked for now: here, if it's there at once.
-    fn now(entry: impl Future<Output = Result<Entry, Lost>> + 'static) -> Root {
-        let root = Root::later(entry);
-        match root.look() {
-            Poll::Ready(Ok(e)) => Root::Here(e),
-            _ => root,
-        }
     }
 
     /// It, if here; asked for if not.
@@ -210,15 +195,13 @@ struct Folder {
 
 #[derive(Default)]
 struct Dir {
-    entries: Contents<Entries>,
+    /// Its names and what each is.
+    entries: BTreeMap<Rc<[u8]>, Entry>,
     hash: OnceCell<[u8; 32]>,
 }
 
-/// A directory's names and what each is.
-type Entries = Rc<BTreeMap<Rc<[u8]>, Entry>>;
-
 struct File {
-    contents: Contents<Bytes>,
+    contents: Contents,
     size: usize,
     /// Its bytes' SHA-256: known from the start for a fetched file, else
     /// once computed.
@@ -226,23 +209,17 @@ struct File {
     hash: OnceCell<[u8; 32]>,
 }
 
-/// What a file or a directory holds.
-enum Contents<T: Clone + 'static> {
-    Here(T),
+/// A file's bytes.
+enum Contents {
+    Here(Bytes),
     /// The future keeps them once they came.
-    Fetched(Fetch<T>),
+    Fetched(Fetch),
 }
 
-impl Default for Contents<Entries> {
-    fn default() -> Self {
-        Contents::Here(Entries::default())
-    }
-}
-
-impl<T: Clone + 'static> Contents<T> {
+impl Contents {
     /// Them, if here; asked for if not. There's no other way to them, so
     /// nothing can take contents that aren't here yet for empty ones.
-    fn here(&self) -> Poll<Result<&T, Lost>> {
+    fn here(&self) -> Poll<Result<&Bytes, Lost>> {
         let fetch = match self {
             Contents::Here(t) => return Poll::Ready(Ok(t)),
             Contents::Fetched(f) => f,
@@ -253,13 +230,6 @@ impl<T: Clone + 'static> Contents<T> {
         match fetch.peek() {
             None => Poll::Pending,
             Some(t) => Poll::Ready(t.as_ref().map_err(|&l| l)),
-        }
-    }
-
-    async fn get(&self) -> Result<T, Lost> {
-        match self {
-            Contents::Here(t) => Ok(t.clone()),
-            Contents::Fetched(f) => f.clone().await,
         }
     }
 
@@ -281,11 +251,10 @@ impl<T: Clone + 'static> Contents<T> {
 /// `bytes.boxed_local().shared()` (`futures_util::FutureExt`). Every
 /// program that opens the file awaits a clone, the bytes are asked for
 /// once (on the first poll), and once they came every clone has them.
-/// A directory's entries ([`TreeBuilder::dir_fetched`]) and whole trees
-/// ([`Tree::stored`]) come the same way.
+/// Whole trees ([`Tree::stored`]) come the same way.
 pub type Fetch<T = Bytes> = Shared<LocalBoxFuture<'static, Result<T, Lost>>>;
 
-/// Ready once a file's bytes or a directory's entries are here
+/// Ready once a file's bytes or a whole tree is here
 /// ([`FileSystem::fetch`]).
 pub type Coming = LocalBoxFuture<'static, Result<(), Lost>>;
 
@@ -299,18 +268,8 @@ pub struct Lost;
 impl Dir {
     fn of(entries: BTreeMap<Rc<[u8]>, Entry>) -> Dir {
         Dir {
-            entries: Contents::Here(Rc::new(entries)),
+            entries,
             hash: OnceCell::new(),
-        }
-    }
-
-    fn fetched(
-        hash: [u8; 32],
-        entries: impl Future<Output = Result<Entries, Lost>> + 'static,
-    ) -> Dir {
-        Dir {
-            entries: Contents::Fetched(entries.boxed_local().shared()),
-            hash: OnceCell::from(hash),
         }
     }
 }
@@ -372,7 +331,7 @@ impl Entry {
     /// [`Tree::whole`] of what is here.
     fn whole(&self) -> Poll<Result<(), Lost>> {
         let dir = match self {
-            Entry::Dir(d) => ready!(d.entries.here())?,
+            Entry::Dir(d) => &d.entries,
             Entry::File(f) => return f.contents.here().map_ok(drop),
             Entry::Link(_) => return Poll::Ready(Ok(())),
         };
@@ -445,62 +404,39 @@ impl Entry {
 
 impl Dir {
     fn get(&self, name: &Rc<[u8]>) -> Option<Entry> {
-        self.entries().get(name).cloned()
-    }
-
-    /// Everything in it, for code that can't wait: harness code looking at
-    /// a tree, and what is made of trees. Panics if its entries aren't here
-    /// yet: they'd silently be missing. If they can't be had, it looks
-    /// empty, and the log says so.
-    fn entries(&self) -> &BTreeMap<Rc<[u8]>, Entry> {
-        static NONE: KernelLocked<OnceCell<Entries>> = KernelLocked::new(OnceCell::new());
-        match self.entries.here() {
-            Poll::Ready(Ok(e)) => e,
-            Poll::Pending => panic!("tree: a look into a directory whose entries aren't here yet"),
-            Poll::Ready(Err(Lost)) => {
-                purebin_machine::klog!("tree: a directory's entries can't be had: it looks empty");
-                NONE.get_or_init(Entries::default)
-            }
-        }
+        self.entries.get(name).cloned()
     }
 
     fn hash(&self) -> [u8; 32] {
-        *self.hash.get_or_init(|| match &self.entries {
-            Contents::Here(e) => hash_entries(e),
-            Contents::Fetched(_) => unreachable!("a fetched directory has its hash"),
+        *self.hash.get_or_init(|| {
+            let mut h = Sha256::new();
+            h.update(b"d\0");
+            for (name, e) in &self.entries {
+                h.update(name);
+                h.update(b"\0");
+                h.update(&e.hash());
+            }
+            h.finish()
         })
     }
-}
-
-/// A directory's hash, over its entries sorted by name.
-fn hash_entries(entries: &BTreeMap<Rc<[u8]>, Entry>) -> [u8; 32] {
-    let mut h = Sha256::new();
-    h.update(b"d\0");
-    for (name, e) in entries {
-        h.update(name);
-        h.update(b"\0");
-        h.update(&e.hash());
-    }
-    h.finish()
 }
 
 /// `entries` (bottom first, at least one) overlaid: the topmost file or
 /// link wins, and hides what's below it; the directories above it are
 /// overlaid name by name. An entry only one of them has is shared. Goes
-/// as deep as the directories, however many entries there are. Waits for
-/// those of the directories it overlays.
-async fn merge(mut entries: Vec<Entry>) -> Result<Entry, Lost> {
+/// as deep as the directories, however many entries there are.
+fn merge(mut entries: Vec<Entry>) -> Entry {
     let start = entries
         .iter()
         .rposition(|e| !matches!(e, Entry::Dir(_)))
         .map_or(0, |i| i + 1);
     if entries.len() - start <= 1 {
-        return Ok(entries.pop().expect("something to overlay"));
+        return entries.pop().expect("something to overlay");
     }
     let mut by_name: BTreeMap<Rc<[u8]>, Vec<Entry>> = BTreeMap::new();
     for d in &entries[start..] {
         let Entry::Dir(d) = d else { unreachable!() };
-        for (name, e) in d.entries.get().await?.iter() {
+        for (name, e) in &d.entries {
             by_name.entry(name.clone()).or_default().push(e.clone());
         }
     }
@@ -508,41 +444,41 @@ async fn merge(mut entries: Vec<Entry>) -> Result<Entry, Lost> {
     for (name, mut es) in by_name {
         let e = match es.len() {
             1 => es.remove(0),
-            _ => merge(es).boxed_local().await?,
+            _ => merge(es),
         };
         merged.insert(name, e);
     }
-    Ok(Entry::Dir(Rc::new(Dir::of(merged))))
+    Entry::Dir(Rc::new(Dir::of(merged)))
 }
 
-/// What is at `path` (normalized) of what `root` holds, waiting for the
-/// directories on the way; where nothing is, an empty directory, and the
-/// log says so. `name`: the tree's, if it has one.
-async fn cut(root: Entry, path: Rc<[u8]>, name: Option<Rc<str>>) -> Result<Entry, Lost> {
+/// What is at `path` (normalized) of what `root` holds; where nothing is,
+/// an empty directory, and the log says so. `name`: the tree's, if it has
+/// one.
+fn cut(root: Entry, path: &[u8], name: Option<&str>) -> Entry {
     let mut cur = Some(root.clone());
-    for name in components(&path) {
+    for name in components(path) {
         cur = match cur {
-            Some(Entry::Dir(d)) => d.entries.get().await?.get(&name).cloned(),
+            Some(Entry::Dir(d)) => d.get(&name),
             _ => None,
         };
     }
     if let Some(e) = cur {
-        return Ok(e);
+        return e;
     }
     // An empty tree says nothing about the path: it's a variable's that
     // isn't ready, or of a run that wrote nothing.
     let empty = match &root {
-        Entry::Dir(d) => d.entries.get().await?.is_empty(),
+        Entry::Dir(d) => d.entries.is_empty(),
         _ => false,
     };
     if !empty {
         purebin_machine::klog!(
             "tree: nothing at /{} of {}: an empty directory instead",
-            String::from_utf8_lossy(&path),
-            name.as_deref().unwrap_or("a tree")
+            String::from_utf8_lossy(path),
+            name.unwrap_or("a tree")
         );
     }
-    Ok(Entry::Dir(Rc::new(Dir::default())))
+    Entry::Dir(Rc::new(Dir::default()))
 }
 
 /// `path`'s components, normalized. Panics on a bad path: it's a
@@ -560,7 +496,7 @@ fn components(path: &[u8]) -> Vec<Rc<[u8]>> {
 /// are made as needed; those along the path are new, everything else is
 /// shared.
 fn put(dir: &Dir, path: &[Rc<[u8]>], entry: Option<Entry>) -> Dir {
-    let mut entries = dir.entries().clone();
+    let mut entries = dir.entries.clone();
     match path {
         [] => unreachable!("tree: the root itself"),
         [name] => match entry {
@@ -761,8 +697,7 @@ impl Tree {
     }
 
     /// [`at`](Self::at), if the identity of what is there is known: for a
-    /// tree identified by its hash, once it and the directories on the way
-    /// are here. Doesn't ask for the tree.
+    /// tree identified by its hash, once it's here. Doesn't ask for it.
     pub(super) fn known_at(&self, path: &[u8]) -> Option<Tree> {
         let path = Path::parse(path).unwrap_or_else(|_| panic!("tree: path too long"));
         let p = path.as_bytes();
@@ -785,19 +720,16 @@ impl Tree {
             })),
         };
         let root = match came {
-            Some(root) => Root::now(cut(root, Rc::from(p), self.name().cloned())),
+            Some(root) => Root::Here(cut(root, p, self.name().map(|n| &**n))),
             None => Root::later(self.cut(p)),
         };
-        match (&id, &root) {
-            (Id::Merkle, Root::Fetched(_)) => None, // its hash says what it is
-            _ => Some(Tree { root, id }),
-        }
+        Some(Tree { root, id })
     }
 
     /// What is at `path` (normalized) of it, waited for ([`cut`]).
     fn cut(&self, path: &[u8]) -> impl Future<Output = Result<Entry, Lost>> + use<> {
-        let (root, path, name) = (self.root.clone(), Rc::from(path), self.name().cloned());
-        async move { cut(root.get().await?, path, name).await }
+        let (root, path, name) = (self.root.clone(), path.to_vec(), self.name().cloned());
+        async move { Ok(cut(root.get().await?, &path, name.as_deref())) }
     }
 
     /// [`at`](Self::at) of any tree, once the identity of what is there is
@@ -947,12 +879,8 @@ impl Tree {
                 .position(|&c| c == b'/')
                 .map_or(path.len(), |i| start + i);
             let name: Rc<[u8]> = Rc::from(&path[start..end]);
-            let (Poll::Ready(Ok(ea)), Poll::Ready(Ok(eb))) = (da.entries.here(), db.entries.here())
-            else {
-                return None;
-            };
-            (a, b) = match (ea.get(&name), eb.get(&name)) {
-                (Some(a), Some(b)) => (a.clone(), b.clone()),
+            (a, b) = match (da.get(&name), db.get(&name)) {
+                (Some(a), Some(b)) => (a, b),
                 (None, None) => return Some(end), // missing in both
                 _ => return None,
             };
@@ -993,7 +921,7 @@ impl Tree {
     /// in order: what [`walk`](Self::walk) and [`files`](Self::files) list.
     fn each(&self, what: core::fmt::Arguments<'_>, f: &mut dyn FnMut(&[u8], &Entry)) {
         fn go(d: &Dir, at: &[u8], f: &mut dyn FnMut(&[u8], &Entry)) {
-            for (name, e) in d.entries() {
+            for (name, e) in &d.entries {
                 let path = [at, b"/", name].concat();
                 f(&path, e);
                 if let Entry::Dir(sub) = e {
@@ -1040,14 +968,14 @@ impl Tree {
         // Of the given trees, an overlay's already merged, if they're here:
         // folding one layer at a time merges only what's new.
         let root = match layers.iter().map(|t| t.root.came()).collect() {
-            Some(entries) => Root::now(merge(entries)),
+            Some(entries) => Root::Here(merge(entries)),
             None => {
                 let layers = flat.clone();
                 Root::later(async move {
                     // All asked for at once, not one after another: a map
                     // may have thousands of layers, each a round trip.
                     let roots = layers.iter().map(|l| l.root.clone().get());
-                    merge(future::try_join_all(roots).await?).await
+                    Ok(merge(future::try_join_all(roots).await?))
                 })
             }
         };
@@ -1092,8 +1020,8 @@ impl Tree {
     /// This tree as a file system of its own, to look at it (`lookup`,
     /// `contents`, [`walk`](super::walk)). It's freed when dropped, but
     /// files opened from it stay readable after it goes. Its root is node
-    /// 0, whatever its kind. While its contents aren't here, a lookup waits
-    /// for them as for a directory's ([`Miss::Contents`] of node 0).
+    /// 0, whatever its kind. While its contents aren't here, a lookup says
+    /// so ([`Miss::Contents`] of node 0).
     pub fn view(&self) -> TreeFs {
         TreeFs(Rc::new(View {
             dev: super::next_dev(),
@@ -1134,7 +1062,7 @@ impl BuildDir {
             let opened = match e {
                 Entry::Dir(d) => BuildDir {
                     entries: d
-                        .entries()
+                        .entries
                         .iter()
                         .map(|(n, e)| (n.clone(), Build::Done(e.clone())))
                         .collect(),
@@ -1207,29 +1135,6 @@ impl TreeBuilder {
     ) {
         let f = File::fetched(size, sha, fetch);
         self.put(path, Some(Build::Done(Entry::File(Rc::new(f)))));
-    }
-
-    /// A directory at `path` whose hash is `hash`, its entries those of the
-    /// tree `fetch` brings (its root) when a program's path leads into it.
-    /// The tree and its hash are the same as with them here. If they don't
-    /// match the hash, they can't be had ([`Lost`]).
-    pub fn dir_fetched(
-        &mut self,
-        path: impl AsRef<[u8]>,
-        hash: [u8; 32],
-        fetch: Fetch<Tree>,
-    ) {
-        let d = Dir::fetched(hash, async move {
-            let Entry::Dir(d) = fetch.await?.root.get().await? else {
-                return Err(Lost);
-            };
-            if d.hash() != hash {
-                purebin_machine::klog!("tree: a directory's entries don't match its hash");
-                return Err(Lost);
-            }
-            d.entries.get().await
-        });
-        self.put(path, Some(Build::Done(Entry::Dir(Rc::new(d)))));
     }
 
     /// A directory at `path`. One already there is kept, with what's in
@@ -1337,11 +1242,8 @@ impl FileSystem for TreeFs {
             let Entry::Dir(d) = self.0.entry(cur) else {
                 return Err(Errno::ENOTDIR.into());
             };
-            let Poll::Ready(Ok(entries)) = d.entries.here() else {
-                return Err(Miss::Contents(cur));
-            };
             // The directory's own name for it: nothing to allocate.
-            let (name, child) = entries.get_key_value(name).ok_or(Errno::ENOENT)?;
+            let (name, child) = d.entries.get_key_value(name).ok_or(Errno::ENOENT)?;
             cur = self.0.node(cur, name, child);
         }
         Ok(cur)
@@ -1379,8 +1281,7 @@ impl FileSystem for TreeFs {
         }
         match self.0.entry(node) {
             Entry::File(f) => f.contents.coming(),
-            Entry::Dir(d) => d.entries.coming(),
-            Entry::Link(_) => None,
+            Entry::Dir(_) | Entry::Link(_) => None,
         }
     }
     fn content_hash(&self, node: usize) -> Option<[u8; 32]> {
@@ -1398,15 +1299,12 @@ impl FileSystem for TreeFs {
             _ => None,
         }
     }
-    fn children(&self, node: usize) -> Option<Vec<(Vec<u8>, usize)>> {
+    fn children(&self, node: usize) -> Vec<(Vec<u8>, usize)> {
         let Entry::Dir(d) = self.0.entry(node) else {
-            return Some(Vec::new());
-        };
-        let Poll::Ready(Ok(entries)) = d.entries.here() else {
-            return None;
+            return Vec::new();
         };
         let child = |(name, e): (&Rc<[u8]>, _)| (name.to_vec(), self.0.node(node, name, e));
-        Some(entries.iter().map(child).collect())
+        d.entries.iter().map(child).collect()
     }
 }
 
@@ -1464,12 +1362,9 @@ impl OpenFile for TreeFile {
         let Entry::Dir(d) = self.view.entry(self.node) else {
             return Err(Errno::ENOTDIR);
         };
-        // Waited for when it was opened (`Files::wait_for`).
-        let Poll::Ready(Ok(entries)) = d.entries.here() else {
-            return Err(Errno::EIO);
-        };
         let parent = self.view.nodes.borrow()[self.node].1;
-        let children: Vec<(Rc<[u8]>, usize, u8)> = entries
+        let children: Vec<(Rc<[u8]>, usize, u8)> = d
+            .entries
             .iter()
             .map(|(name, e)| {
                 let dtype = match e {

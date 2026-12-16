@@ -73,11 +73,11 @@ impl FileSystem for Dev {
     fn contents(&self, _node: usize) -> Option<Bytes> {
         None
     }
-    fn children(&self, node: usize) -> Option<Vec<(Vec<u8>, usize)>> {
+    fn children(&self, node: usize) -> Vec<(Vec<u8>, usize)> {
         if node != 0 {
-            return Some(Vec::new());
+            return Vec::new();
         }
-        Some(ENTRIES.iter().map(|e| (e.0.to_vec(), e.1)).collect())
+        ENTRIES.iter().map(|e| (e.0.to_vec(), e.1)).collect()
     }
 }
 

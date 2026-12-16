@@ -1,8 +1,8 @@
 //! Makes each file syscall once on a directory of its own under `/d`,
-//! which nothing looked into before, and prints what happened. The kernel
-//! runs it on a tree that is all there and on the same one with every
-//! directory's entries coming late: both must print the same.
-//! `ops gone` looks into a directory whose entries can't be had.
+//! which nothing looked into before, and prints what happened. Each is a
+//! tree mounted there. The kernel runs it with all of them there and with
+//! all of them coming late: both must print the same.
+//! `ops gone` looks into a tree that can't be had.
 //! `ops again` is what it execs at its end.
 
 #![no_std]
@@ -237,9 +237,9 @@ unsafe extern "C" fn main(argc: c_int, argv: *const Str) -> c_int {
         get(c"/d/symlink/new".as_ptr());
         res(c"unlink /d/unlink/f".as_ptr(), unlink(c"/d/unlink/f".as_ptr()).into());
         list(c"/d/unlink".as_ptr());
-        res(c"rename /d/from/f".as_ptr(), rename(c"/d/from/f".as_ptr(), c"/d/to/sub/g".as_ptr()).into());
-        list(c"/d/from".as_ptr());
-        get(c"/d/to/sub/g".as_ptr());
+        res(c"rename /d/rename/f".as_ptr(), rename(c"/d/rename/f".as_ptr(), c"/d/rename/sub/g".as_ptr()).into());
+        list(c"/d/rename".as_ptr());
+        get(c"/d/rename/sub/g".as_ptr());
         // Whether a directory is empty takes its entries.
         res(c"rmdir /d/rmdir/full".as_ptr(), rmdir(c"/d/rmdir/full".as_ptr()).into());
         res(c"rmdir /d/rmdir/empty".as_ptr(), rmdir(c"/d/rmdir/empty".as_ptr()).into());

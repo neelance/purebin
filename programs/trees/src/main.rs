@@ -227,27 +227,6 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
         id(Tree::overlay(&[nothing, Tree::empty()])) == id(Tree::empty())
     );
 
-    // A tree that is here, but for the directory `/src` in it: an overlay
-    // over that directory and the tree at a path in it wait for it, each
-    // as with it here from the start.
-    let (came, src) = coming(&t2.at("/src"));
-    let mut b = TreeBuilder::new();
-    b.dir_fetched("/src", t2.at("/src").hash(), src);
-    let part = b.finish();
-    let over = Tree::overlay(&[part.clone(), upper.clone()]);
-    let asked = part.part("/src/a.txt");
-    let pending = over.here().is_pending() && asked.clone().now_or_never().is_none();
-    let src = part.at("/src").hash() == t2.at("/src").hash();
-    came.set(true);
-    println!(
-        "a directory to come: at it, by its hash {}; over it and in it, to come {}, then as here {}",
-        src,
-        pending,
-        over.here() == Poll::Ready(Ok(()))
-            && hash(over.at("/src")) == hash(o.at("/src"))
-            && matches!(asked.now_or_never(), Some(Ok(a)) if hash(a.clone()) == hash(t2.at("/src/a.txt")))
-    );
-
     // Two thousand layers, folded one at a time as a chain of runs does:
     // a flat overlay, looked into and dropped without going deep (nested,
     // they overflowed the kernel's stack).

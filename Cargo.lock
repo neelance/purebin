@@ -586,16 +586,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "late-dirs"
-version = "0.1.0"
-dependencies = [
- "futures-util",
- "purebin-machine",
- "purebin-posix",
- "purebin-run",
-]
-
-[[package]]
 name = "late-file"
 version = "0.1.0"
 dependencies = [
@@ -614,6 +604,16 @@ dependencies = [
  "purebin-graph",
  "purebin-machine",
  "purebin-net",
+ "purebin-posix",
+ "purebin-run",
+]
+
+[[package]]
+name = "late-trees"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "purebin-machine",
  "purebin-posix",
  "purebin-run",
 ]

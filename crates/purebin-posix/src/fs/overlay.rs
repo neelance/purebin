@@ -476,7 +476,6 @@ impl Files {
             out.extend(
                 layer
                     .children(node)
-                    .unwrap_or_default() // the layer's are always here
                     .into_iter()
                     .map(|(name, c)| (name, layer as &'static dyn FileSystem, c)),
             );
@@ -485,11 +484,7 @@ impl Files {
         if through
             && let Some((fs, node, _)) = self.below(p)?.filter(|(fs, n, _)| is_dir(&fs.stat(*n)))
         {
-            let Some(children) = fs.children(node) else {
-                let at = Path::parse(p)?;
-                return Err(Stopped::Contents { fs, node, at });
-            };
-            for (name, c) in children {
+            for (name, c) in fs.children(node) {
                 if matches!(layer.at(&join(p, &name)), Layered::Absent) {
                     out.push((name, fs, c));
                 }

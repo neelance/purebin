@@ -267,7 +267,7 @@ impl FileSystem for Shows {
     fn readlink(&self, node: usize) -> Option<Rc<[u8]>> {
         self.get().readlink(node)
     }
-    fn children(&self, node: usize) -> Option<Vec<(Vec<u8>, usize)>> {
+    fn children(&self, node: usize) -> Vec<(Vec<u8>, usize)> {
         self.get().children(node)
     }
 }

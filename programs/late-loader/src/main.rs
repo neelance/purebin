@@ -1,6 +1,6 @@
-//! Kernel for a dynamically linked program in a tree that comes late:
-//! nixpkgs' `hello`, its store's directories and files each arriving a
-//! while after something first asks for them. It runs as a tool, and is
+//! Kernel for a dynamically linked program in a tree whose files come
+//! late: nixpkgs' `hello`, each file of its store arriving a while after
+//! something first asks for it. It runs as a tool, and is
 //! exec'd by a program that is all there (`user/start.rs`). See NOTES.md.
 
 #![no_std]
@@ -30,7 +30,7 @@ purebin_machine::entry!(setup);
 /// `programs/nix-hello`'s.
 const HELLO: &str = purebin_fetch::pin!(aarch64: "/nix/store/cwn3i5s0ad1p1rn9ydg1wd3ql0rm2lri-hello-2.12.3", x86_64: "/nix/store/dcg4mi1h810kl0q5skk995b8nb2idg1g-hello-2.12.3");
 const START: &[u8] = purebin_machine::include_aligned!("../bin/start");
-/// How long a directory's entries or a file's bytes take (ns).
+/// How long a file's bytes take (ns).
 const LATE: u64 = 2_000_000;
 
 /// The files whose bytes something asked for, in order.
@@ -80,7 +80,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
     }
 }
 
-/// The store, each directory and file of it late.
+/// The store, each file of it late.
 struct Late {
     timer: &'static Timer,
     store: &'static dyn Var,
@@ -111,40 +111,28 @@ impl Var for Late {
     }
 }
 
-/// `tree`, with what its root holds known only by its hash, and so on
-/// inside: each comes [`LATE`] after it's first asked for.
+/// `tree`, each file of it known only by its hash and size: its bytes come
+/// [`LATE`] after they're first asked for.
 fn late(timer: &'static Timer, tree: &Tree) -> Tree {
     let mut b = TreeBuilder::new();
     for (path, item) in tree.walk() {
-        let path = core::str::from_utf8(&path).expect("the store's names are text");
-        if path.rfind('/') != Some(0) {
-            continue; // deeper: in its directory's
-        }
-        let come = async move || timer.until(uptime_ns() + LATE).await;
         match item {
             Item::File { bytes } => {
                 let bytes = bytes.expect("the store is here");
-                let name = String::from(&path[1..]);
+                let name = path.rsplit(|&b| b == b'/').next().unwrap_or_default();
+                let name = String::from_utf8_lossy(name).into_owned();
                 let (size, sha) = (bytes.len(), sha256(&bytes));
                 let fetch = async move {
                     let before = ASKED.take();
                     let gap = if before.is_empty() { "" } else { " " };
                     ASKED.replace([&before, gap, &name].concat());
-                    come().await;
+                    timer.until(uptime_ns() + LATE).await;
                     Ok::<_, Lost>(bytes)
                 };
-                b.file_fetched(path, size, sha, fetch.boxed_local().shared());
+                b.file_fetched(&path, size, sha, fetch.boxed_local().shared());
             }
-            Item::Link(target) => b.symlink(path, &target),
-            Item::Dir => {
-                let dir = tree.at(path);
-                let hash = dir.hash();
-                let entries = async move {
-                    come().await;
-                    Ok(late(timer, &dir))
-                };
-                b.dir_fetched(path, hash, entries.boxed_local().shared());
-            }
+            Item::Link(target) => b.symlink(&path, &target),
+            Item::Dir => b.dir(&path),
         }
     }
     b.finish()

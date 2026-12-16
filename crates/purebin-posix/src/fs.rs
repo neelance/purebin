@@ -196,11 +196,11 @@ pub trait FileSystem {
     fn read_only(&self) -> bool {
         false
     }
-    /// What to wait for if `node`'s contents aren't here, a file's bytes or
-    /// a directory's entries, as in a tree read from the action cache
-    /// ([`Fetch`]). Opening or running the file waits for them, and so does
-    /// every path that leads through the directory. `None` once they're
-    /// here.
+    /// What to wait for if `node`'s contents aren't here: a file's bytes,
+    /// as in a tree read from the action cache ([`Fetch`]), or, for the
+    /// root, a whole tree still to come. Opening or running the file waits
+    /// for them, and every path into the tree for that. `None` once
+    /// they're here.
     fn fetch(&self, _node: usize) -> Option<Coming> {
         None
     }
@@ -214,11 +214,10 @@ pub trait FileSystem {
     fn readlink(&self, _node: usize) -> Option<Rc<[u8]>> {
         None
     }
-    /// The names and nodes in directory `node`, without `.` and `..`, or
-    /// `None` if its entries aren't here ([`fetch`](Self::fetch)). For the
-    /// kernel's own use, such as exporting a tree at exit.
-    fn children(&self, _node: usize) -> Option<Vec<(Vec<u8>, usize)>> {
-        Some(Vec::new())
+    /// The names and nodes in directory `node`, without `.` and `..`. For
+    /// the kernel's own use, such as exporting a tree at exit.
+    fn children(&self, _node: usize) -> Vec<(Vec<u8>, usize)> {
+        Vec::new()
     }
 }
 
@@ -226,8 +225,8 @@ pub trait FileSystem {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Miss {
     Errno(Errno),
-    /// What is there isn't known: the entries of this directory on the way
-    /// (its node) aren't here yet, or can't be had
+    /// What is there isn't known: the tree isn't here yet, or can't be
+    /// had. What to wait for is this node's, its root's
     /// ([`FileSystem::fetch`]).
     Contents(usize),
 }
@@ -265,7 +264,7 @@ impl Stopped {
             Stopped::Errno(e) => e,
             Stopped::Contents { at, .. } => {
                 purebin_machine::klog!(
-                    "/{}: looked at before its directories are here",
+                    "/{}: looked at before the tree there is here",
                     String::from_utf8_lossy(at.as_bytes())
                 );
                 Errno::EIO
@@ -445,8 +444,8 @@ pub fn glibc(p: &Process, fds: &'static Fds, files: &'static Files) {
     });
 }
 
-/// Every entry of `fs`, sorted: its path and its node. `EIO` if a
-/// directory's entries aren't here.
+/// Every entry of `fs`, sorted: its path and its node. `EIO` if it's a
+/// tree that isn't here.
 pub fn walk(fs: &dyn FileSystem) -> Result<Vec<(Vec<u8>, usize)>, Errno> {
     let mut out = Vec::new();
     let mut todo: Vec<Vec<u8>> = alloc::vec![Vec::new()];
@@ -456,7 +455,7 @@ pub fn walk(fs: &dyn FileSystem) -> Result<Vec<(Vec<u8>, usize)>, Errno> {
             Err(Miss::Errno(_)) => continue,
             Err(Miss::Contents(_)) => return Err(Errno::EIO),
         };
-        for (name, child) in fs.children(node).ok_or(Errno::EIO)? {
+        for (name, child) in fs.children(node) {
             let path = join(&rel, &name);
             if is_dir(&fs.stat(child)) {
                 todo.push(path.clone());
@@ -470,8 +469,8 @@ pub fn walk(fs: &dyn FileSystem) -> Result<Vec<(Vec<u8>, usize)>, Errno> {
 
 /// The bytes of the file at `path`, as a process with `mounts` (absolute
 /// paths, `/` among them) would find it, links followed; `None` if there is
-/// none, or they can't be had. Asks for what isn't here, the directories on
-/// the way too, and is pending until it is.
+/// none, or they can't be had. Asks for what isn't here, the trees on the
+/// way too, and is pending until it is.
 #[doc(hidden)]
 pub fn file_at(mounts: &[(&str, TreeFs)], path: &[u8]) -> Poll<Option<Bytes>> {
     // The next component is the last, as in `Files::walk_steps`.
@@ -1072,9 +1071,9 @@ impl Files {
         Ok(binary)
     }
 
-    /// What `look` finds, for a syscall: if it needs a directory whose
-    /// entries aren't here, waits for them ([`wait_for`](Self::wait_for))
-    /// and looks again. The syscall starts over after the wait, so a
+    /// What `look` finds, for a syscall: if it needs a mounted tree that
+    /// isn't here, waits for it ([`wait_for`](Self::wait_for)) and looks
+    /// again. The syscall starts over after the wait, so a
     /// handler looks before it changes anything, or changes only what may
     /// be done twice (directories copied up).
     pub(super) fn looking<T>(
@@ -1094,9 +1093,9 @@ impl Files {
     }
 
     /// Waits for `node`'s contents if they aren't here yet, a file's bytes
-    /// or a directory's entries, as in a tree read from the action cache
-    /// ([`FileSystem::fetch`]): every path that opens, runs or copies up a
-    /// file, or leads through a directory, goes through here. `Err` stops the
+    /// or the whole tree it's the root of ([`FileSystem::fetch`]): every
+    /// path that opens, runs or copies up a file, or leads into a mounted
+    /// tree, goes through here. `Err` stops the
     /// handler: while they're coming, the caller waits for them
     /// ([`Ctx::run_again_after`]) and the syscall starts over when they
     /// came (the error is never seen); if they can't be had,
@@ -1144,7 +1143,7 @@ impl Files {
     /// and a recorded read, and programs look up paths by the thousands
     /// under the kernel lock.
     ///
-    /// Waits for directories on the way whose entries aren't here yet
+    /// Waits for mounted trees on the way that aren't here yet
     /// (`looking`): return its error from the handler.
     pub fn walk(
         &self,

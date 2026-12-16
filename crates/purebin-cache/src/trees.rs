@@ -162,8 +162,8 @@ impl Cache {
     }
 
     /// Stores the tree in `fs`, its files and its manifest as blobs, and
-    /// returns the manifest's reference. Every file's bytes and every
-    /// directory's entries must be here (`EIO` if not). A file of up to
+    /// returns the manifest's reference. The tree and every file's bytes
+    /// must be here (`EIO` if not). A file of up to
     /// [`PACKED`] bytes goes into a pack, so a tree of many small files
     /// (`node_modules`) isn't as many writes. A larger file is its own
     /// blob, stored once whichever trees hold it.
