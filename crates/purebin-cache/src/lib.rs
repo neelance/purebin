@@ -115,6 +115,9 @@
 //! - Only the part that's used: for a consumer of a part of an output
 //!   (`purebin_posix::fs::at`), that subtree, under its own hash, not the
 //!   whole output.
+//! - Nothing of a part of a small output (up to 1 MiB of files): the
+//!   output is stored with its result and read whole with a hit, so its
+//!   parts and their identities are known from it.
 //! - A part is stored whole once anything in it is read: it's the unit
 //!   the harness named, and smaller units are what packs already are.
 //! - What made a tree decides: a run's output (executed or a hit) knows
@@ -335,6 +338,10 @@ pub struct Cache {
     /// known to be lost ([`TreeLoad::lost`]); storing it again replaces
     /// it.
     loads: RefCell<BTreeMap<[u8; 32], Rc<TreeLoad>>>,
+    /// The outputs a hit reads whole ([`read_whole`]), by hash: their
+    /// results' records are all a later boot needs of them, so nothing is
+    /// stored of their parts ([`keep`](Engine::keep)).
+    whole: RefCell<BTreeSet<[u8; 32]>>,
     /// The `(hash, path)` records the host has ([`keep`](Engine::keep)).
     kept_at: RefCell<BTreeSet<Vec<u8>>>,
     /// Parts of outputs used, to keep ([`keep`](Engine::keep)): stored
@@ -480,6 +487,7 @@ pub fn open(k: &mut Kernel, net: &'static Net, _rec: &'static HostCache) -> &'st
         evicted: RefCell::default(),
         kept: RefCell::default(),
         loads: RefCell::default(),
+        whole: RefCell::default(),
         kept_at: RefCell::default(),
         to_keep: RefCell::default(),
         manifests: RefCell::default(),
@@ -699,6 +707,9 @@ impl Cache {
             self.results.borrow_mut().insert(l2.to_vec(), result);
         }
         let result = self.results.borrow()[l2].clone();
+        if read_whole(result.bytes) {
+            self.whole.borrow_mut().insert(result.output);
+        }
         let load = self
             .loads
             .borrow_mut()
@@ -966,6 +977,7 @@ impl Cache {
         // ([`keep`](Engine::keep)).
         let bytes = tree_bytes(output)?;
         if read_whole(bytes) {
+            self.whole.borrow_mut().insert(output.hash());
             self.put_contents(output, output, b"")?;
         }
         // Its end, as runs keep it: the record stays within one message
@@ -1357,7 +1369,8 @@ impl Engine for Cache {
     /// used, those under the part's own hash; unless the host has them (a
     /// hit's). A later boot then has the part's identity without its
     /// contents (`TreeLoad::hash_at`), and its contents without the rest
-    /// (`TreeLoad::load_at`). If they can't
+    /// (`TreeLoad::load_at`). Nothing is stored of a part of a small
+    /// output: a hit reads it whole. If they can't
     /// be had, a later boot's execution using them makes them again.
     /// Called in the read that used it, it only notes it: storing walks
     /// the tree, and is done when the cache is next polled.
@@ -1384,6 +1397,9 @@ impl Cache {
 
     /// Stores the part at `path` of `output` ([`keep`](Engine::keep)).
     fn keep_part(&self, output: &Tree, path: &[u8], what: Use) {
+        if !path.is_empty() && self.whole.borrow().contains(&output.hash()) {
+            return; // a hit has it with the whole
+        }
         // A hit's hash record was read, or made from the contents
         // (`TreeLoad::hash_at`).
         if what == Use::Identity && !output.is_here() {
@@ -1409,9 +1425,13 @@ impl Cache {
     }
 
     /// Stores the `(hash, path)` record that the tree at `path` of the one
-    /// whose hash is `whole` has hash `part`, unless the host has it.
+    /// whose hash is `whole` has hash `part`, unless the host has it or
+    /// a hit reads the whole tree.
     /// Where nothing is, that's an empty directory's.
     fn keep_hash(&self, whole: &[u8; 32], path: &[u8], part: &[u8; 32]) {
+        if self.whole.borrow().contains(whole) {
+            return;
+        }
         let key = at_key(whole, path);
         if self.kept_at.borrow_mut().insert(key.clone()) {
             self.put(b"ac", &key, [hex(part).as_bytes(), b"\n"].concat());
