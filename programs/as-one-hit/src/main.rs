@@ -12,7 +12,8 @@
 //!
 //! Then the same for a part that was only compared, never read: `part`'s
 //! output changes outside its `/out`, so its consumer hits. A later boot
-//! has `part`'s result without executing it. See NOTES.md.
+//! has `part`'s result without executing it. Last, for a folder cut from
+//! an overlay with `part`'s output in it. See NOTES.md.
 
 #![no_std]
 #![no_main]
@@ -101,6 +102,21 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
             ),
         )
         .run(&[]);
+    // A folder cut from an overlay with `part`'s output in it, cached as
+    // one: known by the overlay and the path.
+    let cut = Tool::new(k, "/bin/sum", c_syscalls)
+        .mount(
+            "/in",
+            fs::cache_as_one(fs::at(fs::overlay(&[part_input, part.output()]), "/out")),
+        )
+        .mount_read_only(
+            "/bin",
+            Tree::empty().file(
+                "/sum",
+                purebin_machine::include_aligned!("../../cache-trees/bin/sum"),
+            ),
+        )
+        .run(&[]);
     async move {
         let mut edits = edits.into_iter();
         let mut step = 0;
@@ -170,6 +186,23 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
             compares.executions(),
             compares.hits()
         );
+        for (label, text) in [
+            ("a folder of an overlay: the first version", &b"0\n"[..]),
+            ("a folder of an overlay: the second", b"1\n"),
+            ("a folder of an overlay: the first again, results forgotten", b"0\n"),
+        ] {
+            println!("-- {label}");
+            cache.evict(b"none");
+            part_input.set(part_version(text));
+            purebin_run::wait(cut).await?;
+            println!(
+                "part: ran {}x, {} hits; its consumer: ran {}x, {} hits",
+                part.executions(),
+                part.hits(),
+                cut.executions(),
+                cut.hits()
+            );
+        }
         Ok(())
     }
 }

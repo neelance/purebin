@@ -96,7 +96,8 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
     );
 
     // An overlay's identity is made of its two trees'. The tree at a path
-    // of it is an unnamed one, identified by what it holds.
+    // of it is identified by the overlay and the path.
+    let hash = |t: Tree| t.hash();
     println!(
         "overlay: {}, over an empty directory itself: {}",
         o.identity().starts_with("overlay:"),
@@ -104,47 +105,52 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
     );
     println!(
         "at /doc the upper's: {}, at /link the lower's: {}, at /src both overlaid: {}, at /doc/readme hidden: {}",
-        id(o.at("/doc")) == id(upper.at("/doc")),
-        id(o.at("/link")) == id(t2.at("/link")),
-        id(o.at("/src"))
-            == id(Tree::empty()
+        hash(o.at("/doc")) == hash(upper.at("/doc")),
+        hash(o.at("/link")) == hash(t2.at("/link")),
+        hash(o.at("/src"))
+            == hash(Tree::empty()
                 .file("/a.txt", b"ALPHA\n")
                 .file("/b.txt", b"beta\n")
                 .file("/c.txt", b"gamma\n")),
-        id(o.at("/doc/readme")) == id(Tree::empty())
+        hash(o.at("/doc/readme")) == hash(Tree::empty())
     );
     let store = Tree::empty().file("/bin/x", b"x\n").named("store/abc-x");
     println!(
-        "over a named tree, where the upper has nothing, by its contents: {}",
-        id(Tree::overlay(&[store.clone(), upper.clone()]).at("/bin/x"))
-            == id(Tree::empty().file("/bin/x", b"x\n").at("/bin/x"))
+        "over a named tree, where the upper has nothing, the named one's: {}",
+        hash(Tree::overlay(&[store.clone(), upper.clone()]).at("/bin/x"))
+            == hash(Tree::empty().file("/bin/x", b"x\n").at("/bin/x"))
+    );
+    let edited = Tree::overlay(&[t2.clone(), upper.file("/new", b"new\n")]);
+    println!(
+        "identified by the overlay and the path: at:<hex> {}, in two steps the same {}, another path another {}, the overlay changed elsewhere another {}",
+        id(o.at("/src")).starts_with("at:"),
+        id(o.at("/src").at("/a.txt")) == id(o.at("/src/a.txt")),
+        id(o.at("/src")) != id(o.at("/doc")),
+        id(o.at("/src")) != id(edited.at("/src"))
     );
 
     // A tree whose contents come later, as an action cache's do. The tree
-    // at a path of it and an overlay over it come later too, the same
-    // values until then; once here, they are what they'd have been.
+    // at a path of it is there once its hash is known. An overlay over it
+    // comes later too, and so does the tree at a path of that, with the
+    // identities they have once here.
     let late = Rc::new(Late(Cell::new(false), t2.clone()));
     let t = Tree::stored(t2.hash(), late.clone());
-    let (src, over) = (t.at("/src"), Tree::overlay(&[t.clone(), upper.clone()]));
-    println!(
-        "to come: /src nothing yet {}, the same value again {}, still to come: {}",
-        src.get("").is_none(),
-        src.is(&t.at("/src")),
-        t.here().is_pending()
-    );
+    let over = Tree::overlay(&[t.clone(), upper.clone()]);
     let early = over.at("/src");
+    println!(
+        "to come: {}, /src not known yet {}; the overlay's identity already {}, its /src's {}",
+        t.here().is_pending(),
+        t.part("/src").is_pending(),
+        over.identity() == o.identity(),
+        early.here().is_pending() && early.identity() == o.at("/src").identity()
+    );
     late.0.set(true);
     println!(
-        "here: {}, /src as t2's {}, the overlay as t2's {}, identity too {}",
+        "here: {}, /src as t2's {}, the overlay as t2's {}, its /src too {}",
         over.here() == Poll::Ready(Ok(())),
-        src.hash() == t2.at("/src").hash(),
+        matches!(t.part("/src"), Poll::Ready(Ok(s)) if s.identity() == t2.at("/src").identity()),
         over.hash() == o.hash(),
-        over.identity() == o.identity()
-    );
-    println!(
-        "the overlay's /src, the same identity: asked before it came {}, after {}",
-        early.here() == Poll::Ready(Ok(())) && early.identity() == o.at("/src").identity(),
-        over.at("/src").identity() == o.at("/src").identity()
+        early.here() == Poll::Ready(Ok(())) && early.hash() == o.at("/src").hash()
     );
 
     // A named tree whose contents come later: named, hashed and the same
@@ -155,7 +161,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
         t2.clone().named("n"),
     );
     let same = |a: &Tree, b: &Tree| {
-        a.identity() == b.identity() && a.hash() == b.hash() && a.version() == b.version()
+        a.identity() == b.identity() && a.hash() == b.hash() && a.digest() == b.digest()
     };
     let (src, src_here) = (named.at("/src"), here.at("/src"));
     let before = same(&named, &here) && same(&src, &src_here) && src.here().is_pending();
@@ -212,22 +218,16 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
         waiting.hash() == three.hash()
     );
 
-    // Layers that turn out to be cut where nothing is: their overlay is identified as
-    // without them, as if they had been here from the start. An empty
-    // directory over one isn't left out: it's all there is.
-    let late = Rc::new(Late(Cell::new(false), t2.clone()));
-    let nothing = Tree::stored(t2.hash(), late.clone()).at("/none");
-    let (over, dir) = (
-        Tree::overlay(&[upper.clone(), nothing.clone()]),
-        Tree::overlay(&[nothing, Tree::empty()]),
-    );
-    late.0.set(true);
-    let here = over.here() == Poll::Ready(Ok(())) && dir.here() == Poll::Ready(Ok(()));
+    // An empty directory adds nothing to an overlay, whatever is below it,
+    // known by its hash before its contents come; of only such layers it's
+    // one.
+    let late = Rc::new(Late(Cell::new(false), Tree::empty()));
+    let nothing = Tree::stored(Tree::empty().hash(), late);
     println!(
-        "a layer to come, then nothing: here {}, identified as without it {}; under an empty directory, that {}",
-        here,
-        over.identity() == upper.identity(),
-        dir.hash() == Tree::empty().hash() && dir.identity() == Tree::empty().identity()
+        "an empty layer to come: over a directory {}, over a file {}, alone {}",
+        id(Tree::overlay(&[upper.clone(), nothing.clone()])) == id(upper.clone()),
+        id(Tree::overlay(&[file.clone(), nothing.clone()])) == id(file.clone()),
+        id(Tree::overlay(&[nothing, Tree::empty()])) == id(Tree::empty())
     );
 
     // Two thousand layers, folded one at a time as a chain of runs does:

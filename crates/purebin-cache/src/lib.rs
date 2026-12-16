@@ -1393,19 +1393,16 @@ impl Cache {
 
     /// Stores the part at `path` of `output` ([`keep`](Engine::keep)).
     fn keep_part(&self, output: &Tree, path: &[u8], what: Use) {
-        let part = match path {
-            [] => output.clone(),
-            _ => output.at(&String::from_utf8_lossy(path)),
+        // A hit's hash record was read, or made from the contents
+        // (`TreeLoad::hash_at`).
+        if what == Use::Identity && !output.is_here() {
+            return;
+        }
+        let Poll::Ready(Ok(part)) = output.part(&String::from_utf8_lossy(path)) else {
+            return;
         };
-        // An identity's is here if this boot made it, else its record is
-        // read, or made from the contents (`TreeLoad::hash_at`): nothing
-        // is asked for it here. Contents are here once read (a hit's part,
-        // loaded on its own: at once).
-        let here = match what {
-            Use::Identity => part.is_here(),
-            Use::Contents => part.here() == Poll::Ready(Ok(())),
-        };
-        if !here {
+        // Here once read (a hit's part, loaded on its own: at once).
+        if part.here() != Poll::Ready(Ok(())) {
             return;
         }
         if what == Use::Contents

@@ -17,9 +17,17 @@ part: ran 2x, 0 hits; its consumer: ran 1x, 0 hits
 -- part: the third, so too
 part: ran 3x, 0 hits; its consumer: ran 1x, 0 hits
 -- part: the first again, results forgotten: its /out was read
-part: ran 3x, 1 hits; its consumer: ran 1x, 1 hits
+part: ran 3x, 1 hits; its consumer: ran 1x, 0 hits
 -- part: the second again, results forgotten: its /out was compared
-part: ran 3x, 2 hits; its consumer: ran 1x, 2 hits
+part: ran 3x, 2 hits; its consumer: ran 1x, 0 hits
 -- part: its consumer's other input, results forgotten
 sum: 2 files, 1572869 bytes, fnv edc6975b98aebc01
-part: ran 3x, 3 hits; its consumer: ran 2x, 2 hits
+part: ran 3x, 3 hits; its consumer: ran 2x, 0 hits
+-- a folder of an overlay: the first version
+sum: 1 files, 1572864 bytes, fnv e652af6d208e53a0
+part: ran 4x, 4 hits; its consumer: ran 1x, 0 hits
+-- a folder of an overlay: the second
+sum: 1 files, 1572864 bytes, fnv e652af6d208e53a0
+part: ran 5x, 5 hits; its consumer: ran 2x, 0 hits
+-- a folder of an overlay: the first again, results forgotten
+part: ran 5x, 6 hits; its consumer: ran 2x, 1 hits

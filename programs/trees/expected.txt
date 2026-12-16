@@ -11,15 +11,15 @@ at /src: ["/a.txt", "/b.txt"]; at /src/b.txt: Some("beta\n"); at /src/x, where n
 identity: sha256 of the hash true; a named tree's at a path: name:store/abc-x/bin/x
 overlay: true, over an empty directory itself: true
 at /doc the upper's: true, at /link the lower's: true, at /src both overlaid: true, at /doc/readme hidden: true
-over a named tree, where the upper has nothing, by its contents: true
-to come: /src nothing yet true, the same value again true, still to come: true
-here: true, /src as t2's true, the overlay as t2's true, identity too true
-the overlay's /src, the same identity: asked before it came true, after true
+over a named tree, where the upper has nothing, the named one's: true
+identified by the overlay and the path: at:<hex> true, in two steps the same true, another path another true, the overlay changed elsewhere another true
+to come: true, /src not known yet true; the overlay's identity already true, its /src's true
+here: true, /src as t2's true, the overlay as t2's true, its /src too true
 named, to come: as if here true, once here too true
 three layers: ["/a/y", "/keep"]; grouped either way, the same identity: true
 middle to come: /a/y to come true, /keep to come true
 middle here: true, /a/y the top's true, /keep the bottom's true, the whole as three's true
-a layer to come, then nothing: here true, identified as without it true; under an empty directory, that true
+an empty layer to come: over a directory true, over a file true, alone true
 2000 layers: /keep the bottom's true, /x the last's true
 an overlay of variables, a layer named: a new identity true, its layers' true
 fetched, not here: walk has no bytes true, get none true, read none true, an opened file EIO true, its contents none true

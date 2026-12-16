@@ -24,7 +24,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 
-use purebin_machine::{Kernel, hash};
+use purebin_machine::Kernel;
 use purebin_net::{Net, Server, Sockets};
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{FileSystem, Files, Mounted, Tree};
@@ -109,11 +109,11 @@ impl Server for FileTree {
     fn identity(&self) -> Option<String> {
         let mut text = String::from("files");
         for (at, m) in self.shown.borrow().iter() {
-            let hash = match *m {
-                Mounted::Var(v) => hash::hex(&v.tree().hash()),
+            let shown = match *m {
+                Mounted::Var(v) => v.tree().identity(),
                 Mounted::Fs(fs) => format!("fs {:p}", fs as *const dyn FileSystem as *const ()),
             };
-            text += &format!(" {at}={hash}");
+            text += &format!(" {at}={shown}");
         }
         Some(text)
     }

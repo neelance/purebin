@@ -18,13 +18,14 @@ use alloc::boxed::Box;
 use alloc::rc::Rc;
 use alloc::vec::Vec;
 use core::cell::{OnceCell, RefCell};
+use core::task::Poll;
 
-use purebin_graph::Node;
+use purebin_graph::{Node, Step};
 use purebin_machine::Bytes;
 use purebin_machine::hash::sha256;
 use purebin_machine::syscall::Errno;
 
-use super::{Access, Fetch, FileSystem, Tree};
+use super::{Access, Fetch, FileSystem, Lost, Tree};
 use crate::fd::{OpenFile, Stat};
 use crate::idle;
 
@@ -354,6 +355,19 @@ impl Derived {
         out
     }
 
+    /// The tree made of `input` alone, if it's the last one made.
+    fn of(&self, input: &Tree) -> Option<Tree> {
+        match &*self.0.borrow() {
+            Some((inputs, out)) if inputs[0].is(input) => Some(out.clone()),
+            _ => None,
+        }
+    }
+
+    /// The last tree made.
+    fn last(&self) -> Option<Tree> {
+        self.0.borrow().as_ref().map(|(_, out)| out.clone())
+    }
+
     /// The trees `out` was made of, if it's the last one made. Only the
     /// last is kept: a tree its variable no longer holds has none.
     fn inputs_of(&self, out: &Tree) -> Option<Vec<Tree>> {
@@ -427,13 +441,14 @@ impl Var for LastReady {
 pub struct Subtree {
     var: &'static dyn Var,
     path: &'static str,
-    /// The tree at `path` of the tree `var` held last.
+    /// The last tree `var` held whose part was known, and that part.
     last: Derived,
     kept: Answers,
 }
 
 /// The tree at `path` (absolute) of what `var` holds ([`Tree::at`]), as a
-/// variable: an empty directory where nothing is. Ready when `var` is. Lives
+/// variable: an empty directory where nothing is. Ready when `var` is and
+/// the part's identity is known, which it asks for ([`Tree::part`]). Lives
 /// for the rest of the boot.
 pub fn at(var: &'static dyn Var, path: &'static str) -> &'static Subtree {
     assert!(path.starts_with('/'), "fs::at: an absolute path: {path}");
@@ -445,20 +460,54 @@ pub fn at(var: &'static dyn Var, path: &'static str) -> &'static Subtree {
     }))
 }
 
+impl Subtree {
+    /// Its part of what `var` holds now, if that's known without asking.
+    fn known(&self) -> Option<Tree> {
+        let base = self.var.tree();
+        if let Some(part) = self.last.of(&base) {
+            return Some(part);
+        }
+        base.parts_known()
+            .then(|| self.last.get(alloc::vec![base], |base| base[0].at(self.path)))
+    }
+}
+
 impl Node for Subtree {
     fn ready(&self) -> bool {
-        self.kept.ready.get(|| self.var.ready())
+        self.kept
+            .ready
+            .get(|| self.var.ready() && self.known().is_some())
     }
     fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
         each(self.var);
+    }
+    /// Asks for the part's identity. If it can't be had, what made the tree
+    /// makes it again; if nothing can, the part is an empty directory.
+    fn advance(&self) -> Step {
+        if !self.var.ready() {
+            return Step::Waits;
+        }
+        let base = self.var.tree();
+        let part = match base.part(self.path) {
+            Poll::Pending => return Step::WaitsOutside,
+            Poll::Ready(Ok(part)) => part,
+            Poll::Ready(Err(Lost)) if self.var.lost() => return Step::Moved,
+            Poll::Ready(Err(Lost)) => {
+                purebin_machine::klog!("fs: what is at {} can't be had: empty", self.path);
+                Tree::empty()
+            }
+        };
+        self.last.get(alloc::vec![base], |_| part);
+        Step::Moved
     }
 }
 
 impl Var for Subtree {
     fn tree(&self) -> Tree {
         self.kept.tree.get(|| {
-            let base = alloc::vec![self.var.tree()];
-            self.last.get(base, |base| base[0].at(self.path))
+            self.known()
+                .or_else(|| self.last.last())
+                .unwrap_or_else(Tree::empty)
         })
     }
     fn parts(&self, each: &mut dyn FnMut(&'static dyn Var)) {
@@ -581,26 +630,40 @@ impl Var for Overlaid {
     /// if `tree` is no longer the last it overlaid.
     fn used(&self, tree: &Tree, at: &[u8], what: Use) {
         if let Some(trees) = self.last.inputs_of(tree) {
-            used_in_layers(&self.layers, &trees, at, what);
+            used_in_layers(&self.layers, &trees, tree, at, what);
         }
     }
 }
 
-/// [`Var::used`] of an overlay of `layers` whose trees were `trees` (bottom
-/// first): each layer whose tree holds what the overlay holds at `at` is
-/// told, with its own tree. Each is, if a layer's contents were still to
-/// come, or for an identity: an overlay's is made of every layer's.
+/// [`Var::used`] of `tree`, the overlay of `layers` whose trees were
+/// `trees` (bottom first). For contents, each layer whose tree holds what
+/// the overlay holds at `at` is told, or each if a layer's contents were
+/// still to come. For an identity, each is, of all of it: what is at a path
+/// of an overlay is identified by the overlay, and that by its layers. If
+/// `tree` is just one of them, as the others are empty, that one is told of
+/// the path too.
 #[doc(hidden)]
-pub fn used_in_layers(layers: &[&'static dyn Var], trees: &[Tree], at: &[u8], what: Use) {
+pub fn used_in_layers(
+    layers: &[&'static dyn Var],
+    trees: &[Tree],
+    tree: &Tree,
+    at: &[u8],
+    what: Use,
+) {
     if trees.len() != layers.len() {
         return;
     }
-    let all = || (0..layers.len()).collect();
-    let supplying = match what {
-        Use::Identity => None,
-        Use::Contents => super::tree::supplying_layers(trees, at),
-    };
-    for i in supplying.unwrap_or_else(all) {
+    if what == Use::Identity {
+        for (l, t) in layers.iter().zip(trees) {
+            l.used(t, b"", what);
+            if !at.is_empty() && t.is(tree) {
+                l.used(t, at, what);
+            }
+        }
+        return;
+    }
+    let supplying = super::tree::supplying_layers(trees, at);
+    for i in supplying.unwrap_or_else(|| (0..layers.len()).collect()) {
         layers[i].used(&trees[i], at, what);
     }
 }

@@ -629,7 +629,7 @@ impl Run {
                     .trees
                     .iter()
                     .zip(&self.tool.inputs)
-                    .all(|(h, i)| *h == i.var().tree().version())
+                    .all(|(h, i)| *h == i.var().tree().digest())
                 && seen.values == self.values()
         })
     }
@@ -637,7 +637,7 @@ impl Run {
     /// Its inputs and values now.
     fn given(&self) -> Given {
         Given {
-            trees: self.tool.inputs.iter().map(|i| i.var().tree().version()).collect(),
+            trees: self.tool.inputs.iter().map(|i| i.var().tree().digest()).collect(),
             values: self.values(),
         }
     }
@@ -662,7 +662,7 @@ impl Run {
 
     /// Asks for the contents of its unnamed inputs ([`Tree::here`]); named
     /// ones count by identity. To decide (not `execute`), an input cached
-    /// as one needs only its identity ([`Tree::identified`]).
+    /// as one needs only its identity, which it has.
     /// Pending while one is coming; [`Lost`] if one can't be had and its
     /// producer makes it again ([`Var::lost`](purebin_posix::fs::Var::lost)).
     /// An input that can't be had otherwise is used as it is: it looks
@@ -671,13 +671,10 @@ impl Run {
         // Deciding needs nothing of a mount a label covers.
         let needed = |(n, i): &(usize, &In)| !i.named() && (execute || !self.covers(*n));
         for (_, i) in self.tool.inputs.iter().enumerate().filter(needed) {
-            let tree = i.var().tree();
-            let got = if execute || !i.var().as_one() {
-                tree.here()
-            } else {
-                tree.identified()
-            };
-            match got {
+            if !execute && i.var().as_one() {
+                continue;
+            }
+            match i.var().tree().here() {
                 Poll::Pending => return Poll::Pending,
                 Poll::Ready(Err(Lost)) if i.var().lost() => {
                     purebin_machine::klog!(
@@ -1172,14 +1169,14 @@ impl purebin_machine::exit::Cause for Run {
 }
 
 /// What `var`'s tree shows in `shape`'s ways ([`Reads::values_in`]),
-/// cached by tree version and shape hash: runs over the same inputs (a
+/// cached by the tree's digest and the shape's hash: runs over the same inputs (a
 /// map's items, a chain's steps) check the same shapes, and a lookup
 /// checks again each time it asks the host. Not cached while the tree's
 /// contents are still coming, unless the input is named or cached as one
 /// (its identity is then all it shows).
 fn observed(var: &dyn Var, shape: &Set) -> Option<Set> {
     let tree = var.tree();
-    let key = (tree.version(), shape.hash);
+    let key = (tree.digest(), shape.hash);
     if let Some(v) = OBSERVED.borrow().get(&key) {
         return v.clone();
     }

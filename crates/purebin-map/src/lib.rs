@@ -100,7 +100,7 @@ pub struct Map {
     name: &'static str,
     input: &'static dyn Var,
     mapping: Box<dyn Fn(&Tree) -> Vec<In>>,
-    /// The input's tree's hash the evaluation is for.
+    /// The input's tree's digest the evaluation is for.
     seen: Cell<Option<[u8; 32]>>,
     /// The evaluation's layers, in order. The scheduler advances what the
     /// first that can go needs.
@@ -122,8 +122,8 @@ struct Layer {
     _holds: Vec<Hold>,
 }
 
-/// What a result was made from, per layer: its tree's hash, or none if it
-/// failed.
+/// What a result was made from, per layer: its tree's digest
+/// ([`Tree::digest`]), or none if it failed.
 type Made = Option<[u8; 32]>;
 
 struct Reader(&'static Map);
@@ -169,7 +169,7 @@ impl Map {
 
     /// True if the evaluation is for the input as it is.
     fn evaluated(&self) -> bool {
-        self.seen.get() == Some(self.input.tree().hash())
+        self.seen.get() == Some(self.input.tree().digest())
     }
 
     /// The layers, a copy: asking them may ask the map again.
@@ -187,7 +187,7 @@ impl Map {
         Some(
             layers
                 .iter()
-                .map(|l| (!l.failed()).then(|| l.tree().hash()))
+                .map(|l| (!l.failed()).then(|| l.tree().digest()))
                 .collect(),
         )
     }
@@ -198,7 +198,7 @@ impl Map {
     /// Then they go: a run no layer holds any more lets go of its result.
     fn evaluate(&self) {
         let tree = self.input.tree();
-        self.seen.set(Some(tree.hash()));
+        self.seen.set(Some(tree.digest()));
         let returned = purebin_run::mapping(|| (self.mapping)(&tree));
         let mut layers: Vec<Layer> = Vec::new();
         for i in returned {
@@ -230,11 +230,7 @@ impl Map {
         }
         let result = if why.is_empty() {
             let trees: Vec<Tree> = layers.iter().map(|l| l.tree()).collect();
-            Ok(if trees.is_empty() {
-                Tree::empty()
-            } else {
-                Tree::overlay(&trees)
-            })
+            Ok(Tree::overlay(&trees))
         } else {
             Err(why.join("; "))
         };
@@ -383,7 +379,7 @@ impl Var for Reader {
         }
         let layers = self.0.layers();
         let trees: Vec<Tree> = layers.iter().map(|l| l.tree()).collect();
-        purebin_posix::fs::used_in_layers(&layers, &trees, at, what);
+        purebin_posix::fs::used_in_layers(&layers, &trees, tree, at, what);
     }
     /// Nothing: the map holds its layers, and lets go of one its mapping
     /// no longer returns.

@@ -575,7 +575,7 @@ fn name_identity(tree: &Tree) -> Option<String> {
 }
 
 /// A digest of `tree`'s [identity](Tree::identity), known without its
-/// contents once [`identified`](Tree::identified).
+/// contents.
 fn identity_digest(tree: &Tree) -> [u8; 32] {
     sha256(tree.identity().as_bytes())
 }

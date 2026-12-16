@@ -23,7 +23,7 @@ and the input at `/in/src`. The input moves through three versions
    first result is a hit known by its hash alone (`Tree::stored`).
    `sum`'s first result read `/in` as one, its identity: it's known
    from `make`'s output's hash and the path by one record
-   (`Tree::identified`, `Load::hash_at`), so `sum` hits without
+   (`Tree::part`, `Load::hash_at`), so `sum` hits without
    `make`'s contents: read 0 times (`Cache::contents_read`);
 4. `/sum.txt` edited, and this boot's results forgotten again: `make`
    hits, `sum` executes. Its input, `make`'s `/out`, is read by the hash
@@ -34,8 +34,8 @@ Then a part that is only compared. `part` (`user/part.rs`) copies its
 input to `/outside.txt` and writes the same `/out/big.bin` for every
 input. Its consumer (`sum` again) is given its `/out` with its `/none`,
 where nothing is, over it, and `/none` on its own, each cached as one.
-The overlay's identity is `/out`'s, whether `part` just executed (the
-empty layer is seen to be) or hit (its hash says so). The input moves through three
+The overlay's identity is `/out`'s, whether `part` just executed or hit:
+the empty layer's hash says it adds nothing. The input moves through three
 versions: `part` executes for each, its consumer only for the first, as
 `/out` stays the same, so the later outputs' `/out` is never read. Back
 at the first version and then the second, this boot's results forgotten
@@ -46,6 +46,15 @@ consumer's other input changes (`more`, at `/in/more`), with `part` at its
 third version: the consumer executes, and `part` still hits, as
 `/out`'s contents are stored under their hash and an empty directory's
 are known.
+
+Then a folder cut from an overlay: `cut` (`sum` again) is given `/out` of
+`part`'s input with its output over it, cached as one. That's identified
+by the overlay and the path (`at:<hex>`), which needs no contents. For
+the first two versions `cut` executes, and `part` again before it: the
+overlay needs all of `part`'s output, and only its `/out` was stored. It
+executes for the second though its `/out` is the same: the overlay is
+another. Back at the first version, this boot's results forgotten, both
+hit: nothing is fetched or made again to learn the folder's identity.
 
 `expected.txt` is the kernel's output (checked by hand: the counts of
 each phase after a forgotten result).
