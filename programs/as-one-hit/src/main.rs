@@ -22,6 +22,7 @@
 
 extern crate alloc;
 
+use alloc::boxed::Box;
 use core::str;
 
 use purebin_machine::{Bytes, Failure, Kernel, Process, println};
@@ -282,6 +283,27 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
             part_input.set(part_version("0\n"));
             purebin_run::wait(part).await?;
         }
+        println!("-- make: all of its output stored, and its /out's hash; results forgotten");
+        let folder = fs::at(make.output(), "/out");
+        let version = |text: &str| {
+            let text = alloc::format!("{text} {boot}\n");
+            Tree::empty().file_bytes("/make.txt", Bytes::copy_of(text.as_bytes()).expect("RAM"))
+        };
+        input.set(version("first"));
+        purebin_run::tree(make.output()).await?;
+        purebin_run::until(Box::new([folder as _])).await;
+        input.set(version("second"));
+        purebin_run::until(Box::new([folder as _])).await; // the first is forgotten
+        let (ran, hits) = (make.executions(), make.hits());
+        cache.evict(b"none");
+        input.set(version("first"));
+        let small = purebin_run::tree(folder).await?.read("/small.txt");
+        println!(
+            "its /out read: {}; make: ran {}x more, {} hits more",
+            small.is_some_and(|b| b.starts_with(b"first")),
+            make.executions() - ran,
+            make.hits() - hits
+        );
         Ok(())
     }
 }

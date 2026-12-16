@@ -73,5 +73,12 @@ Only `/out` was stored of that output, so its hit can't be had whole and
 `part` executes again. Read once, all of it is stored: the second time
 it hits.
 
+And a part whose hash is recorded but whose contents aren't stored on
+their own: setup reads all of `make`'s output, and its `/out` is only
+asked for its identity. Forgotten, `make` hits, and reading `/out` cuts it
+from the whole output's contents: `make` doesn't execute. (`make.txt` has
+the boot's time in it: once read, the part is stored, for later tests
+too.)
+
 `expected.txt` is the kernel's output (checked by hand: the counts of
 each phase after a forgotten result).

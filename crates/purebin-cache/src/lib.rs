@@ -1498,6 +1498,12 @@ impl Again {
         self.makers.borrow_mut().insert(at, maker);
     }
 
+    /// True if no run is known to have it as its output.
+    fn only_a_part(&self) -> bool {
+        let makers = self.makers.borrow();
+        !makers.values().any(|m| matches!(m, Maker::Run(_)))
+    }
+
     /// The tree made again, all of it here; another one if what made it
     /// makes something else now, which may still hold what's wanted. If
     /// it's the same, its contents are stored again, as they were used.
@@ -1593,6 +1599,9 @@ impl StoredTree {
             }
             let read = cache.reading(|l| cache.contents(l, &of));
             let Some((tree, from)) = read.await else {
+                if of.only_a_part() {
+                    return Err(Lost); // it's cut from the whole (`stored_part`)
+                }
                 return match of.clone().made().await {
                     Ok(tree) if tree.hash() == hash => Ok(tree),
                     _ => Err(of.give_up()),

@@ -44,3 +44,5 @@ the map's input: ran 2x, 1 hits; /new.txt has 8 bytes
 -- part: all of it read here, results forgotten: only its /out was stored
 /outside.txt: Some("2"); part: ran 7x, 10 hits
 /outside.txt: Some("2"); part: ran 7x, 12 hits
+-- make: all of its output stored, and its /out's hash; results forgotten
+its /out read: true; make: ran 0x more, 1 hits more
