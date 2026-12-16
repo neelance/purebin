@@ -8,8 +8,8 @@ use core::cell::Cell;
 
 use purebin_graph::Node;
 use purebin_machine::syscall::Errno;
-use purebin_machine::{Ended, KernelLocked, hash};
-use purebin_posix::fs::{Reads, Tree, Use};
+use purebin_machine::{Ended, KernelLocked};
+use purebin_posix::fs::{ReadSet, Tree, Use};
 
 /// What a run is looked up and stored under: its stage's part and its
 /// arguments (the engine adds what else says what the run does, such as
@@ -48,25 +48,15 @@ pub struct StageKey {
     pub covered: usize,
 }
 
-/// One input's read set ([`Reads::export`](purebin_posix::fs::Reads::export)'s
-/// text), or its shape ([`Reads::shape`](purebin_posix::fs::Reads::shape)), with
-/// the text's SHA-256: equal hashes, equal sets. A run keeps what an input
-/// showed in a shape's ways by the input's tree and the shape's hash
-/// (runs over the same inputs check the same shapes), and an engine can
-/// key what it stores by the hashes instead of the texts.
+/// The shape of one input's read set
+/// ([`ReadSet::shape`](purebin_posix::fs::ReadSet::shape)), with the
+/// text's SHA-256. A run keeps what an input showed in a shape's ways by
+/// the input's tree and the shape's hash: runs over the same inputs check
+/// the same shapes.
 #[derive(Clone)]
-pub struct Set {
+pub struct Shape {
     pub hash: [u8; 32],
     pub text: Rc<[u8]>,
-}
-
-impl Set {
-    pub fn new(text: Rc<[u8]>) -> Set {
-        Set {
-            hash: hash::sha256(&text),
-            text,
-        }
-    }
 }
 
 /// An engine's answer to a run about to decide ([`Engine::decide`]).
@@ -75,7 +65,7 @@ pub enum Answer {
     /// tree, terminal output and read sets (one per mount point of its
     /// tool, in the order [`Tool::mount`](super::Tool::mount) gave them,
     /// then the root's if none was mounted at `/`).
-    Hit(u32, Tree, Vec<u8>, Vec<Vec<u8>>),
+    Hit(u32, Tree, Vec<u8>, Vec<ReadSet>),
     /// An execution with the same key is in flight: decide again once
     /// this node is ready (that execution stored).
     Wait(&'static dyn Node),
@@ -99,14 +89,14 @@ pub trait Engine {
     /// claim); else, without `start`, [`Answer::Miss`].
     ///
     /// `observe` takes the shapes of a stored execution's read sets
-    /// ([`Reads::shape`](purebin_posix::fs::Reads::shape): one per input,
+    /// ([`ReadSet::shape`]: one per input,
     /// then the tool's root's and own files') and returns what the inputs
     /// show in those ways now. The execution holds if that equals its read
     /// sets. `None`: the shapes are for other inputs.
     fn decide(
         &'static self,
         key: &RunKey<'_>,
-        observe: &dyn Fn(&[Set]) -> Option<Vec<Set>>,
+        observe: &dyn Fn(&[Shape]) -> Option<Vec<ReadSet>>,
         start: Option<&mut dyn FnMut() -> &'static dyn Node>,
     ) -> Answer;
     /// Stores an execution of `key` that `ended` (an abort isn't a
@@ -116,7 +106,7 @@ pub trait Engine {
         key: &RunKey<'_>,
         ended: Ended,
         output: &Tree,
-        reads: &[&Reads],
+        reads: &[ReadSet],
         terminal: &[u8],
     ) -> Result<(), Errno>;
     /// The tree at `path` (normalized; `b""` for all of it) of `output`,
@@ -140,7 +130,7 @@ impl Engine for Plain {
     fn decide(
         &'static self,
         _key: &RunKey<'_>,
-        _observe: &dyn Fn(&[Set]) -> Option<Vec<Set>>,
+        _observe: &dyn Fn(&[Shape]) -> Option<Vec<ReadSet>>,
         start: Option<&mut dyn FnMut() -> &'static dyn Node>,
     ) -> Answer {
         match start {
@@ -156,7 +146,7 @@ impl Engine for Plain {
         _key: &RunKey<'_>,
         _ended: Ended,
         _output: &Tree,
-        _reads: &[&Reads],
+        _reads: &[ReadSet],
         _terminal: &[u8],
     ) -> Result<(), Errno> {
         Ok(())

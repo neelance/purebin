@@ -1294,7 +1294,8 @@ impl Run {
         shape
             .snapshots
             .set((shape.snapshots.get().0 + 1, shape.snapshots.get().1));
-        self.read(w.reads.iter().map(|r| Some(r.export())).collect());
+        let reads: Vec<ReadSet> = w.reads.iter().map(|r| r.read_set()).collect();
+        self.read(reads.iter().cloned().map(Some).collect());
         {
             let mut last = self.last.borrow_mut();
             last.state = ExecutionState::Stopped;
@@ -1303,7 +1304,7 @@ impl Run {
         shape.startup_ms.set(shape.startup_ms.get() + crate::now_ms() - self.started_ms.get());
         *self.state.borrow_mut() = State::Stopped(Taken {
             at,
-            reads: w.reads.iter().map(|r| r.read_set()).collect(),
+            reads,
             stopped,
             worker: w,
         });
@@ -1445,7 +1446,8 @@ impl Worker {
         } else {
             Tree::empty()
         };
-        let stored = &self.reads[run.stage.covered..];
+        let reads: Vec<ReadSet> = self.reads.iter().map(|r| r.read_set()).collect();
+        let stored = &reads[run.stage.covered..];
         if !run.stops
             && let Err(e) = engine().store(&run.started_key(), ended, &output, stored, &terminal)
         {
@@ -1463,7 +1465,7 @@ impl Worker {
             run.again(self); // no result: it decides again once its input is made again
             return;
         }
-        run.read(self.reads.iter().map(|r| Some(r.export())).collect());
+        run.read(reads.into_iter().map(Some).collect());
         run.ran(self, (status, output));
     }
 
@@ -1511,7 +1513,7 @@ impl Worker {
                 retry: true,
             }),
             &Tree::empty(),
-            &self.reads,
+            &[],
             &[],
         ) {
             purebin_machine::klog!(

@@ -66,7 +66,6 @@ mod world;
 
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
-use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, OnceCell, RefCell};
@@ -75,13 +74,13 @@ use core::{fmt, iter, mem, ptr, str};
 
 use futures_util::FutureExt;
 
-pub use engine::{Answer, Engine, RunKey, Set, StageKey, use_engine};
+pub use engine::{Answer, Engine, RunKey, Shape, StageKey, use_engine};
 use execution::{Execution, State as ExecutionState, TERMINAL_KEPT};
 use purebin_graph::{Node, Step};
 use purebin_machine::{Failure, KernelLocked, clock, hash};
 use purebin_posix::fs;
 use purebin_posix::fs::{
-    FileSystem, Held, Hold, Lost, Mounted, Reads, Subtree, Tree, Use, Var,
+    FileSystem, Held, Hold, Lost, Mounted, ReadSet, Reads, Subtree, Tree, Use, Var,
 };
 use tool::Worker;
 pub use tool::{Tool, mapping};
@@ -130,9 +129,9 @@ impl In {
         self.0.tree().name().is_some()
     }
 
-    /// True if the exported read set `set` still holds for it.
-    fn holds(self, set: &[u8]) -> bool {
-        Reads::hold_in(self.0, set)
+    /// True if the read set `set` still holds for it.
+    fn holds(self, set: &ReadSet) -> bool {
+        set.holds_in(self.0)
     }
 
     /// Identifies the variable: [`Tool::mount`] gives the same stage
@@ -289,9 +288,9 @@ pub struct Run {
     /// The last output with exit status 0: what its [`RunOutput`] holds.
     good: RefCell<Tree>,
     last: RefCell<Execution>,
-    /// What its result read of each input, as exported read sets. Changes
+    /// What its result read of each input. Changes
     /// elsewhere in an input leave the result standing.
-    read: RefCell<Vec<Option<Vec<u8>>>>,
+    read: RefCell<Vec<Option<ReadSet>>>,
     /// The inputs and values when the current (or last) execution started:
     /// its [`identity`](Run::identity) while it runs.
     started_with: RefCell<Given>,
@@ -380,9 +379,9 @@ impl Run {
         purebin_machine::subsystem::changed();
     }
 
-    /// What its result read: one exported set per input, `None` for a
+    /// What its result read: one set per input, `None` for a
     /// mount a label covers (a cache hit has no set for it).
-    fn read(&self, sets: Vec<Option<Vec<u8>>>) {
+    fn read(&self, sets: Vec<Option<ReadSet>>) {
         *self.read.borrow_mut() = sets;
     }
 
@@ -531,7 +530,7 @@ impl Run {
         if let State::Running(w) = *self.state.borrow() {
             return w.read_lines();
         }
-        self.result_read_sets(Reads::lines_of)
+        self.result_read_sets(|at, set| set.lines(at))
             .into_iter()
             .flatten()
             .collect()
@@ -543,13 +542,13 @@ impl Run {
         if let State::Running(w) = *self.state.borrow() {
             return w.read_count();
         }
-        self.result_read_sets(|_, set| Reads::count_of(set))
+        self.result_read_sets(|_, set| set.count())
             .into_iter()
             .sum()
     }
 
     /// `each` of its result's read sets, with its mount point.
-    fn result_read_sets<T>(&self, each: impl Fn(&str, &[u8]) -> T) -> Vec<T> {
+    fn result_read_sets<T>(&self, each: impl Fn(&str, &ReadSet) -> T) -> Vec<T> {
         let read = self.read.borrow();
         self.tool
             .shape
@@ -726,7 +725,7 @@ impl Run {
         // read of it: the tool's own trees count too, because a labelled
         // tool's records outlive the kernel that made them. Not the mounts
         // a label covers: the record has no sets for them.
-        let observe = |shapes: &[Set]| -> Option<Vec<Set>> {
+        let observe = |shapes: &[Shape]| -> Option<Vec<ReadSet>> {
             if shapes.len() != decided_by.len() {
                 return None;
             }
@@ -1174,13 +1173,13 @@ impl purebin_machine::exit::Cause for Run {
 /// checks again each time it asks the host. Not cached while the tree's
 /// contents are still coming, unless the input is named or cached as one
 /// (its identity is then all it shows).
-fn observed(var: &dyn Var, shape: &Set) -> Option<Set> {
+fn observed(var: &dyn Var, shape: &Shape) -> Option<ReadSet> {
     let tree = var.tree();
     let key = (tree.digest(), shape.hash);
     if let Some(v) = OBSERVED.borrow().get(&key) {
         return v.clone();
     }
-    let v = Reads::values_in(var, &shape.text).map(|v| Set::new(Rc::from(v)));
+    let v = Reads::values_in(var, &shape.text);
     if tree.is_here() || tree.name().is_some() || var.as_one() {
         let mut kept = OBSERVED.borrow_mut();
         if kept.len() >= OBSERVED_KEPT {
@@ -1194,5 +1193,5 @@ fn observed(var: &dyn Var, shape: &Set) -> Option<Set> {
 /// How many observations [`observed`] keeps before it starts over.
 const OBSERVED_KEPT: usize = 4096;
 
-static OBSERVED: KernelLocked<RefCell<BTreeMap<([u8; 32], [u8; 32]), Option<Set>>>> =
+static OBSERVED: KernelLocked<RefCell<BTreeMap<([u8; 32], [u8; 32]), Option<ReadSet>>>> =
     KernelLocked::new(RefCell::new(BTreeMap::new()));

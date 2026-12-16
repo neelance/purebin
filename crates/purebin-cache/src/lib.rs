@@ -46,7 +46,7 @@
 //!   - A run's key (its tool, arguments and environment, and the kernel's
 //!     identity or a tool's label, `Tool::identity`) gives a level-1 key.
 //!     Its record lists its executions' shapes, one blob per line. A shape
-//!     is the ways each path was read, per input ([`Reads::shape`]),
+//!     is the ways each path was read, per input ([`ReadSet::shape`]),
 //!     without what was found. Its blob lists a blob per input (`refs`, a
 //!     reference per line), so runs that read the same of an input (the
 //!     same programs' files) share that one.
@@ -203,9 +203,9 @@ use purebin_posix::fs::Load;
 mod cycle;
 use purebin_machine::hash::{hex, sha256};
 use purebin_posix::fd::{S_IFDIR, S_IFLNK};
-use purebin_posix::fs::{FileSystem, Lost, Reads, Tree, TreeBuilder, Use};
+use purebin_posix::fs::{FileSystem, Lost, ReadSet, Reads, Tree, TreeBuilder, Use};
 use purebin_run::execution::TERMINAL_KEPT;
-use purebin_run::{Answer, Engine, RunKey, Set};
+use purebin_run::{Answer, Engine, RunKey, Shape};
 
 /// The kernel uses the cache, declared by [`host_cache!`](crate::host_cache):
 /// the record xtask finds in the kernel image. It holds the Google Cloud
@@ -314,7 +314,7 @@ pub struct Cache {
     shapes: RefCell<BTreeMap<Vec<u8>, Vec<Vec<u8>>>>,
     /// Shapes read or stored, by reference. A shape has one read set's
     /// shape per input.
-    shape_sets: RefCell<BTreeMap<Vec<u8>, Rc<[Set]>>>,
+    shape_sets: RefCell<BTreeMap<Vec<u8>, Rc<[Shape]>>>,
     /// Blobs many lookups read (read sets, manifests' chunks), by hash.
     /// Each is read once a boot ([`Lookup::shared`]).
     shared: RefCell<BTreeMap<Vec<u8>, Rc<Vec<u8>>>>,
@@ -593,8 +593,8 @@ impl Cache {
         &self,
         l: &Rc<Lookup>,
         l1: &[u8],
-        observe: &dyn Fn(&[Set]) -> Option<Vec<Set>>,
-    ) -> Poll<Option<(Stored, Tree, Vec<Set>)>> {
+        observe: &dyn Fn(&[Shape]) -> Option<Vec<ReadSet>>,
+    ) -> Poll<Option<(Stored, Tree, Vec<ReadSet>)>> {
         let mut pending = false;
         for pass in 0..2 {
             let shapes = if pass == 0 {
@@ -633,7 +633,7 @@ impl Cache {
                 let Some(values) = observe(&sets) else {
                     continue;
                 };
-                match self.result(l, &level2(l1, &shape, values.iter().map(|v| &v.hash))) {
+                match self.result(l, &level2(l1, &shape, &values)) {
                     Poll::Pending => pending = true,
                     Poll::Ready(None) => {}
                     Poll::Ready(Some((result, tree))) => {
@@ -652,7 +652,7 @@ impl Cache {
     /// The shape `shape` refers to ([`Ref`]): one read set's shape per
     /// input. Each is a blob of its own, listed as `refs` and a reference
     /// per line, so runs over the same inputs share them.
-    fn shape_sets(&self, l: &Rc<Lookup>, shape: &[u8]) -> Poll<Option<Rc<[Set]>>> {
+    fn shape_sets(&self, l: &Rc<Lookup>, shape: &[u8]) -> Poll<Option<Rc<[Shape]>>> {
         if let Some(sets) = self.shape_sets.borrow().get(shape) {
             return Poll::Ready(Some(sets.clone()));
         }
@@ -674,7 +674,7 @@ impl Cache {
             match l.shared(&r) {
                 Poll::Pending => pending = true,
                 Poll::Ready(None) => return Poll::Ready(None),
-                Poll::Ready(Some(set)) => sets.push(Set {
+                Poll::Ready(Some(set)) => sets.push(Shape {
                     hash: unhex(&r.hash).expect("a parsed reference's hash"),
                     text: Rc::from(&set[..]),
                 }),
@@ -683,7 +683,7 @@ impl Cache {
         if pending {
             return Poll::Pending;
         }
-        let sets: Rc<[Set]> = Rc::from(sets);
+        let sets: Rc<[Shape]> = Rc::from(sets);
         self.shape_sets
             .borrow_mut()
             .insert(shape.to_vec(), sets.clone());
@@ -942,21 +942,17 @@ impl Cache {
         &'static self,
         l1: &[u8],
         output: &Tree,
-        reads: &[Vec<u8>],
+        reads: &[ReadSet],
         status: u32,
         terminal: &[u8],
     ) -> Result<(), Errno> {
-        let sets: Vec<Vec<u8>> = reads
-            .iter()
-            .map(|r| Reads::shape(r).ok_or(Errno::EINVAL))
-            .collect::<Result<_, _>>()?;
         let mut refs = b"refs\n".to_vec();
         let mut shapes = Vec::new();
-        for set in sets {
+        for set in reads.iter().map(ReadSet::shape) {
             let r = self.put_blob(set.clone());
             refs.extend_from_slice(&r.text());
             refs.push(b'\n');
-            shapes.push(Set {
+            shapes.push(Shape {
                 hash: unhex(&r.hash).expect("a blob's hash"),
                 text: Rc::from(set),
             });
@@ -981,11 +977,7 @@ impl Cache {
             status,
             terminal: terminal.to_vec(),
         };
-        let l2 = level2(
-            l1,
-            &shape,
-            reads.iter().map(|r| sha256(r)).collect::<Vec<_>>().iter(),
-        );
+        let l2 = level2(l1, &shape, reads);
         self.put(b"ac", &l2, result.bytes());
         // Its tree is here, also for other results with the same output,
         // and replaces one found lost.
@@ -1304,7 +1296,7 @@ impl Engine for Cache {
     fn decide(
         &'static self,
         key: &RunKey<'_>,
-        observe: &dyn Fn(&[Set]) -> Option<Vec<Set>>,
+        observe: &dyn Fn(&[Shape]) -> Option<Vec<ReadSet>>,
         start: Option<&mut dyn FnMut() -> &'static dyn Node>,
     ) -> Answer {
         let (l1, per) = self.key(key);
@@ -1326,7 +1318,7 @@ impl Engine for Cache {
                         result.status,
                         tree,
                         result.terminal,
-                        reads.iter().map(|r| r.text.to_vec()).collect(),
+                        reads,
                     );
                 }
             }
@@ -1350,7 +1342,7 @@ impl Engine for Cache {
         key: &RunKey<'_>,
         ended: Ended,
         output: &Tree,
-        reads: &[&Reads],
+        reads: &[ReadSet],
         terminal: &[u8],
     ) -> Result<(), Errno> {
         let (l1, per) = self.key(key);
@@ -1358,8 +1350,7 @@ impl Engine for Cache {
         let Ended::Exited(status) = ended else {
             return Ok(());
         };
-        let exported: Vec<Vec<u8>> = reads.iter().map(|r| r.export()).collect();
-        self.store_result(&l1, output, &exported, status, terminal)
+        self.store_result(&l1, output, reads, status, terminal)
     }
     /// Stores the hash of the tree at `path` of `output`, if that's a part
     /// of it, under `output`'s hash and `path`; and if its contents were
@@ -1854,10 +1845,11 @@ fn manifest_lines(
 /// The level-2 key (hex) of a result of level-1 key `l1` with shape
 /// `shape` (its reference) whose read sets have the SHA-256s `reads`, one
 /// per input. It's the hash of the two keys and the sets' hashes, so a key
-/// hashes 32 bytes per input however much each read. The hash of a set is
-/// kept with what the run observed ([`Set`]).
-fn level2<'a>(l1: &[u8], shape: &[u8], reads: impl Iterator<Item = &'a [u8; 32]>) -> Vec<u8> {
-    ac_key("result", [l1, shape].into_iter().chain(reads.map(|r| &r[..])))
+/// hashes 32 bytes per input however much each read. A set keeps its hash
+/// ([`ReadSet::digest`]).
+fn level2(l1: &[u8], shape: &[u8], reads: &[ReadSet]) -> Vec<u8> {
+    let reads: Vec<[u8; 32]> = reads.iter().map(ReadSet::digest).collect();
+    ac_key("result", [l1, shape].into_iter().chain(reads.iter().map(|r| &r[..])))
 }
 
 /// The version of how [`ac_key`] encodes a key's parts, and of what a

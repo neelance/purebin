@@ -37,7 +37,7 @@ everything back: unchanged (3 paths re-read)
 the same tree built anew: unchanged (0 paths re-read)
 built anew, a read file in lib changed: changed /src/lib/c.js (3 paths re-read)
 -- re-read 12x in all
-as exported: the exported reads hold
-a link to "-", new target: the exported reads don't hold
-  and back: the exported reads hold
+as the run found it: the reads hold, in the cache hold
+a link to "-", new target: the reads don't hold, in the cache don't hold
+  and back: the reads hold, in the cache hold
 after clear: unchanged (0 paths re-read)

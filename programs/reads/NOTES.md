@@ -30,10 +30,11 @@ hashes): an identical one re-reads nothing, one with `lib/c.js` changed
 re-reads the root, `lib` and that file. One check per edit compares
 trees (12 in all).
 
-Last, the reads as the cache stores them (`Reads::export`'s text) are
-checked against the source as the run found it (`Reads::hold_in`): the
-program also read a link whose target is `-` and a file whose name holds
-a tab, values the text escapes. They hold; a new target of that link
+Last, the reads as a run keeps them (`ReadSet`) are checked against the
+source as the run found it, and as the cache finds them, by their shape
+and hash (`Reads::values_in`): the program also read a link whose target
+is `-` and a file whose name holds a tab, values the text behind both
+escapes. They hold; a new target of that link
 doesn't.
 
 `expected.txt` is this kernel's own output (nothing to compare with on

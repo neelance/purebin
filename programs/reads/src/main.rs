@@ -45,7 +45,7 @@ purebin_machine::handler! {
         // the source, since it still holds the tree the run was given.
         let unchanged = (0..30).filter(|_| reads.changed().is_none()).count();
         println!("-- {unchanged} checks with nothing changed: re-read {}x", reads.rechecks());
-        let text = reads.export(); // checked after the edits below
+        let set = reads.read_set(); // checked after the edits below
         println!("-- edits:");
         check(reads, "nothing");
         src.remove("/unused.js");
@@ -91,15 +91,18 @@ purebin_machine::handler! {
         // Once per check after an edit. Each re-reads only the paths under
         // what the edit made new: the root and the edited path.
         println!("-- re-read {}x in all", reads.rechecks());
-        // The reads as the cache stores them, read back and checked
-        // against the source as the run found it: a link to `-` and a name
-        // with a tab hold, and a new target of that link is noticed.
+        // The reads as a run keeps them, checked against the source as the
+        // run found it, and as the cache finds them: by their shape and
+        // hash. A link to `-` and a name with a tab hold, and a new target
+        // of that link is noticed.
         let holds = |what: &str| {
-            let r = if Reads::hold_in(src, &text) { "hold" } else { "don't hold" };
-            println!("{what}: the exported reads {r}");
+            let says = |holds| if holds { "hold" } else { "don't hold" };
+            let now = Reads::values_in(src, &set.shape()).expect("a set's shape");
+            let (kept, cached) = (set.holds_in(src), now.digest() == set.digest());
+            println!("{what}: the reads {}, in the cache {}", says(kept), says(cached));
         };
         src.set(copy(b"console.log('c')\n"));
-        holds("as exported");
+        holds("as the run found it");
         src.remove("/dash");
         src.symlink("/dash", "-x");
         holds("a link to \"-\", new target");

@@ -111,9 +111,9 @@ pub struct Reads {
 }
 
 impl Reads {
-    /// The version of [`export`](Self::export)'s text. A store of it
-    /// keys by it, so text written in another version is a miss, never
-    /// misread.
+    /// The version of a set's text and shape ([`ReadSet`]). A store of
+    /// them keys by it, so those written in another version are a miss,
+    /// never misread.
     #[doc(hidden)]
     pub const FORMAT: &'static str = "root names";
 
@@ -167,7 +167,7 @@ impl Reads {
     ) {
         let mut seen = self.seen.borrow_mut();
         if !seen.contains_key(path)
-            && let Some(was) = self.base.borrow().as_ref().and_then(|b| b.0.seen.get(path))
+            && let Some(was) = self.base.borrow().as_ref().and_then(|b| b.get(path))
         {
             let mut copy = was.clone();
             let slot = field(&mut copy);
@@ -372,7 +372,7 @@ impl Reads {
         let mut mine = self.seen.borrow_mut();
         *mine = merged;
         *self.base.borrow_mut() = None;
-        for (path, was) in &set.0.seen {
+        for (path, was) in set.0.seen.iter() {
             mine.entry(path.clone()).or_insert_with(|| was.clone());
         }
     }
@@ -383,10 +383,8 @@ impl Reads {
         let Some(base) = &*self.base.borrow() else {
             return seen.clone();
         };
-        let mut all = base.0.seen.clone();
-        for (path, s) in seen.iter() {
-            all.insert(path.clone(), s.clone());
-        }
+        let mut all: BTreeMap<_, _> = base.0.seen.iter().cloned().collect();
+        all.extend(seen.iter().map(|(path, s)| (path.clone(), s.clone())));
         all
     }
 
@@ -395,7 +393,7 @@ impl Reads {
     /// `mode 100755 size 12`, `sha256 0123abcd` (the first 4 bytes),
     /// `-> target`, `is <identity>`, `whole 0123abcd`.
     pub fn lines(&self) -> Vec<String> {
-        lines(&self.at, &self.merged())
+        lines(&self.at, self.merged().iter())
     }
 
     /// How many [`lines`](Self::lines) there are, without making them.
@@ -407,95 +405,28 @@ impl Reads {
                 base.0.seen.len()
                     + seen
                         .keys()
-                        .filter(|p| !base.0.seen.contains_key(*p))
+                        .filter(|p| base.get(p).is_none())
                         .count()
             }
         }
     }
 
-    /// How many [`lines_of`](Self::lines_of) `exported` has, without
-    /// making them: one per path.
-    #[doc(hidden)]
-    pub fn count_of(exported: &[u8]) -> usize {
-        exported.iter().filter(|&&b| b == b'\n').count()
-    }
-
-    /// As [`lines`](Self::lines), for what a stored result read:
-    /// `exported`, one read set from [`export`](Self::export), of a file
-    /// system mounted at `at`.
-    #[doc(hidden)]
-    pub fn lines_of(at: &str, exported: &[u8]) -> Vec<String> {
-        parse(exported).map_or_else(Vec::new, |seen| {
-            lines(at.trim_matches('/').as_bytes(), &seen)
-        })
-    }
-
-    /// The observations as text for the cache, one line per path, sorted.
-    /// Each line holds, separated by tabs, the path within the file
-    /// system, kind, mode and size, content hash, link target, identity
-    /// and whole hash; `-` for what wasn't observed. Values are escaped
-    /// (`field`): a backslash, tab or newline, and a value `-`.
-    /// [`hold_in`](Self::hold_in) checks it against an input again.
-    #[doc(hidden)]
-    pub fn export(&self) -> Vec<u8> {
-        let seen = self.seen.borrow();
-        let Some(base) = &*self.base.borrow() else {
-            return export(&seen);
-        };
-        // The base's lines as text already (one export for every run
-        // continuing it), this run's own merged in by path.
-        let text = base.text();
-        let mut out = Vec::with_capacity(text.len());
-        let mut own = seen.iter().peekable();
-        for line in text.split_inclusive(|&b| b == b'\n') {
-            let path = path_of(line).unwrap_or_default();
-            while let Some((p, s)) = own.next_if(|(p, _)| **p < path) {
-                export_one(&mut out, p, s);
-            }
-            match own.next_if(|(p, _)| **p == path) {
-                Some((p, s)) => export_one(&mut out, p, s),
-                None => out.extend_from_slice(line),
-            }
-        }
-        for (p, s) in own {
-            export_one(&mut out, p, s);
-        }
-        out
-    }
-
-    /// The observations so far, as a set to take on or check later.
+    /// The observations so far, as a set to keep.
     #[doc(hidden)]
     pub fn read_set(&self) -> ReadSet {
-        ReadSet::new(self.merged())
+        ReadSet::new(self.merged().into_iter().collect())
     }
 
-    /// The shape of `exported`, one read set: which ways each path was
-    /// observed, without what was found. It is [`export`](Self::export)'s
-    /// text with every observed field `+`. Read sets of one shape differ
-    /// only in what was found ([`values_in`](Self::values_in)).
+    /// What `var`'s tree, as it is now, shows in the ways `shape`
+    /// ([`ReadSet::shape`]) says. It equals a recorded set of that shape
+    /// exactly when that one holds ([`ReadSet::holds_in`]), and is then
+    /// what the recorded run observed. A named tree is observed by its
+    /// name alone.
     #[doc(hidden)]
-    pub fn shape(exported: &[u8]) -> Option<Vec<u8>> {
-        let mut out = Vec::new();
-        for line in exported.split(|&b| b == b'\n').filter(|l| !l.is_empty()) {
-            let mut fields = line.split(|&b| b == b'\t');
-            out.extend_from_slice(fields.next()?);
-            for f in fields {
-                out.extend_from_slice(if f == b"-" { b"\t-" } else { b"\t+" });
-            }
-            out.push(b'\n');
-        }
-        Some(out)
-    }
-
-    /// What `var`'s tree, as it is now, shows in the ways `shape` says, as
-    /// a read set. It equals a recorded one of that shape exactly when
-    /// that one holds ([`hold_in`](Self::hold_in)). A named tree is
-    /// observed by its name alone.
-    #[doc(hidden)]
-    pub fn values_in(var: &dyn super::Var, shape: &[u8]) -> Option<Vec<u8>> {
+    pub fn values_in(var: &dyn super::Var, shape: &[u8]) -> Option<ReadSet> {
         let tree = var.tree();
         let view = tree.view();
-        let mut now = BTreeMap::new();
+        let mut now = Vec::new();
         for line in shape.split(|&b| b == b'\n').filter(|l| !l.is_empty()) {
             let f: Vec<&[u8]> = line.split(|&b| b == b'\t').collect();
             let [path, kind, meta, contents, link, id, whole] = f[..] else {
@@ -512,53 +443,48 @@ impl Reads {
             };
             let path = unfield(path)??;
             let seen = observe(&view, None, Some(&tree), &path, &way);
-            now.insert(path, seen);
+            now.push((path, seen)); // sorted, as the shape is
         }
-        Some(export(&now))
-    }
-
-    /// True if `var`'s tree, as it is now, looks as `exported`, one read
-    /// set, says: a recorded run's reads checked against an input without
-    /// mounting it. A named tree is checked by its name alone, so a
-    /// store's reads hold before it's fetched.
-    #[doc(hidden)]
-    pub fn hold_in(var: &dyn super::Var, exported: &[u8]) -> bool {
-        ReadSet::parse(exported).is_some_and(|set| set.holds_in(var))
+        Some(ReadSet::new(now))
     }
 }
 
-/// One read set, kept for the runs that take it on ([`Reads::import`]) or
-/// check it ([`holds_in`](Self::holds_in)): a snapshot's. From
-/// [`Reads::read_set`], or [`Reads::export`]'s text read back. Clones
-/// share it.
+/// One read set: what a run observed of one input ([`Reads::read_set`]),
+/// or what an input shows in the same ways ([`Reads::values_in`]). A run
+/// keeps its result's, to check them ([`holds_in`](Self::holds_in)) when
+/// an input changed; the runs continuing a snapshot take its on
+/// ([`Reads::import`]). Clones share it.
 #[doc(hidden)]
 #[derive(Clone)]
 pub struct ReadSet(Rc<Set>);
 
 struct Set {
-    seen: BTreeMap<Vec<u8>, Seen>,
-    /// [`export`]'s text of it, made the first time it's asked for.
-    text: OnceCell<Vec<u8>>,
+    /// Sorted by path. A list, since it never changes and runs keep
+    /// hundreds of thousands of entries.
+    seen: Box<[(Vec<u8>, Seen)]>,
+    digest: OnceCell<[u8; 32]>,
 }
 
 impl ReadSet {
-    fn new(seen: BTreeMap<Vec<u8>, Seen>) -> ReadSet {
+    /// `seen` is sorted by path.
+    fn new(seen: Vec<(Vec<u8>, Seen)>) -> ReadSet {
         ReadSet(Rc::new(Set {
-            seen,
-            text: OnceCell::new(),
+            seen: seen.into_boxed_slice(),
+            digest: OnceCell::new(),
         }))
     }
 
-    /// `exported` read back; `None` if it's malformed.
-    pub fn parse(exported: &[u8]) -> Option<ReadSet> {
-        parse(exported).map(ReadSet::new)
+    /// What was seen of `path`.
+    fn get(&self, path: &[u8]) -> Option<&Seen> {
+        let seen = &self.0.seen;
+        let i = seen.binary_search_by(|(p, _)| p[..].cmp(path)).ok()?;
+        Some(&seen[i].1)
     }
 
-    fn text(&self) -> &[u8] {
-        self.0.text.get_or_init(|| export(&self.0.seen))
-    }
-
-    /// As [`Reads::hold_in`].
+    /// True if `var`'s tree, as it is now, looks as the set says: a run's
+    /// reads checked against an input without mounting it. A named tree is
+    /// checked by its name alone, so a store's reads hold before it's
+    /// fetched.
     pub fn holds_in(&self, var: &dyn super::Var) -> bool {
         let tree = var.tree();
         let view = tree.view();
@@ -566,6 +492,58 @@ impl ReadSet {
             .seen
             .iter()
             .all(|(path, was)| observe(&view, None, Some(&tree), path, was) == *was)
+    }
+
+    /// The set as text for the cache, one line per path, sorted. Each line
+    /// holds, separated by tabs, the path within the file system, kind,
+    /// mode and size, content hash, link target, identity and whole hash;
+    /// `-` for what wasn't observed. Values are escaped (`field`): a
+    /// backslash, tab or newline, and a value `-`. Only its hash is stored
+    /// ([`digest`](Self::digest)) and its [shape](Self::shape), so nothing
+    /// reads it back.
+    fn text(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        for (path, s) in self.0.seen.iter() {
+            text_line(&mut out, path, s);
+        }
+        out
+    }
+
+    /// The SHA-256 of its text: equal for equal sets.
+    pub fn digest(&self) -> [u8; 32] {
+        *self.0.digest.get_or_init(|| sha256(&self.text()))
+    }
+
+    /// Its shape: which ways each path was observed, without what was
+    /// found. It's the set's text with every observed field `+`. Sets of
+    /// one shape differ only in what was found ([`Reads::values_in`]).
+    pub fn shape(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        for (path, s) in self.0.seen.iter() {
+            field(&mut out, Some(path));
+            for observed in [
+                s.kind.is_some(),
+                s.meta.is_some(),
+                s.contents.is_some(),
+                s.link.is_some(),
+                s.id.is_some(),
+                s.whole.is_some(),
+            ] {
+                out.extend_from_slice(if observed { b"\t+" } else { b"\t-" });
+            }
+            out.push(b'\n');
+        }
+        out
+    }
+
+    /// As [`Reads::lines`], for a file system mounted at `at`.
+    pub fn lines(&self, at: &str) -> Vec<String> {
+        lines(at.trim_matches('/').as_bytes(), self.0.seen.iter().map(|(p, s)| (p, s)))
+    }
+
+    /// How many [`lines`](Self::lines) there are, without making them.
+    pub fn count(&self) -> usize {
+        self.0.seen.len()
     }
 }
 
@@ -667,18 +645,9 @@ fn listing_hash(fs: &dyn FileSystem, node: usize) -> [u8; 32] {
     sha256(&all)
 }
 
-/// Observations `seen` as [`Reads::export`]'s text.
-fn export(seen: &BTreeMap<Vec<u8>, Seen>) -> Vec<u8> {
-    let mut out = Vec::new();
-    for (path, s) in seen.iter() {
-        export_one(&mut out, path, s);
-    }
-    out
-}
-
-/// The line of [`export`]'s text for `path`, seen as `s`: its fields, each
-/// written by [`field`].
-fn export_one(out: &mut Vec<u8>, path: &[u8], s: &Seen) {
+/// The line of a set's text ([`ReadSet::text`]) for `path`, seen as `s`:
+/// its fields, each written by [`field`].
+fn text_line(out: &mut Vec<u8>, path: &[u8], s: &Seen) {
     use alloc::format;
     field(out, Some(path));
     let kind = s.kind.map(|k| format!("{k:o}"));
@@ -699,7 +668,7 @@ fn export_one(out: &mut Vec<u8>, path: &[u8], s: &Seen) {
     out.push(b'\n');
 }
 
-/// One field of [`export`]'s text: `-` if `value` wasn't observed, else
+/// One field of a set's text or shape: `-` if `value` wasn't observed, else
 /// `value` with `\`, tab and newline escaped (`\\`, `\t`, `\n`), and a
 /// value that is `-` itself as `\-`. So no value reads as unobserved, and
 /// none splits a line or a field. [`unfield`] reads it back.
@@ -745,74 +714,11 @@ fn unfield(text: &[u8]) -> Option<Option<Vec<u8>>> {
     Some(Some(value))
 }
 
-/// The path of one line of [`export`]'s text, read back.
-fn path_of(line: &[u8]) -> Option<Vec<u8>> {
-    let end = line.iter().position(|&b| b == b'\t').unwrap_or(line.len());
-    unfield(&line[..end])?
-}
-
-/// Reads [`Reads::export`]'s text back; `None` if it's malformed.
-fn parse(text: &[u8]) -> Option<BTreeMap<Vec<u8>, Seen>> {
-    let mut seen = BTreeMap::new();
-    for line in text.split(|&b| b == b'\n').filter(|l| !l.is_empty()) {
-        let mut f = Vec::with_capacity(7);
-        for text in line.split(|&b| b == b'\t') {
-            f.push(unfield(text)?);
-        }
-        let Ok([path, kind, meta, contents, link, id, whole]) = <[_; 7]>::try_from(f) else {
-            return None;
-        };
-        let num = |s: &[u8], radix| {
-            str::from_utf8(s)
-                .ok()
-                .and_then(|s| i64::from_str_radix(s, radix).ok())
-        };
-        let hash = |hex: &[u8]| -> Option<[u8; 32]> {
-            let mut h = [0u8; 32];
-            if hex.len() != 64 {
-                return None;
-            }
-            for (i, b) in h.iter_mut().enumerate() {
-                *b = u8::from_str_radix(str::from_utf8(&hex[2 * i..2 * i + 2]).ok()?, 16).ok()?;
-            }
-            Some(h)
-        };
-        let s = Seen {
-            kind: match kind {
-                Some(k) => Some(num(&k, 8)? as u32),
-                None => None,
-            },
-            meta: match meta {
-                Some(m) => {
-                    let comma = m.iter().position(|&b| b == b',')?;
-                    Some((num(&m[..comma], 8)? as u32, num(&m[comma + 1..], 10)?))
-                }
-                None => None,
-            },
-            contents: match contents {
-                Some(h) => Some(hash(&h)?),
-                None => None,
-            },
-            link,
-            id: match id {
-                Some(id) => Some(String::from_utf8(id).ok()?),
-                None => None,
-            },
-            whole: match whole {
-                Some(h) => Some(hash(&h)?),
-                None => None,
-            },
-        };
-        seen.insert(path?, s);
-    }
-    Some(seen)
-}
-
 /// The lines of [`Reads::lines`] for observations `seen` at mount point
 /// `at` (no leading `/`).
-fn lines(at: &[u8], seen: &BTreeMap<Vec<u8>, Seen>) -> Vec<String> {
+fn lines<'a>(at: &[u8], seen: impl Iterator<Item = (&'a Vec<u8>, &'a Seen)>) -> Vec<String> {
     use alloc::format;
-    seen.iter()
+    seen
         .map(|(path, s)| {
             let mut line = String::from_utf8_lossy(&full(at, path)).into_owned();
             match s.kind {
