@@ -50,13 +50,13 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
     let make = Tool::new(k, "/bin/make", c_syscalls)
         .mount("/src", input)
         .mount_read_only("/bin", bin.clone())
-        .run(&[]);
+        .run(&["a line"]); // another output for another `make.txt`
     // `make` again, given all of the first's output, which it doesn't read.
     let again = Tool::new(k, "/bin/make", c_syscalls)
         .mount("/src", input)
         .mount("/given", make.output())
         .mount_read_only("/bin", bin)
-        .run(&[]);
+        .run(&["a line"]);
     let out = fs::cache_as_one(make.output().at("/out"));
     let sum = Tool::new(k, "/in/bin/sum", c_syscalls)
         .mount("/in", out)

@@ -287,6 +287,9 @@ pub struct Run {
     goods: Cell<u32>,
     /// The last output with exit status 0: what its [`RunOutput`] holds.
     good: RefCell<Tree>,
+    /// Its output lost a file ([`lost`](Run::lost)), and it has no new
+    /// result yet.
+    lost: Cell<bool>,
     last: RefCell<Execution>,
     /// What its result read of each input. Changes
     /// elsewhere in an input leave the result standing.
@@ -362,6 +365,9 @@ impl Run {
             self.goods.set(self.goods.get() + 1);
         }
         *self.state.borrow_mut() = State::Ended(status, out);
+        if self.lost.replace(false) {
+            fs::made_again();
+        }
         self.state_changed();
         if self.holds.get() == 0 {
             // Released while it executed: stored, but nothing keeps it.
@@ -585,6 +591,7 @@ impl Run {
             );
             *self.state.borrow_mut() = State::Asking;
             *self.seen.borrow_mut() = None;
+            self.lost.set(true);
             self.state_changed();
         }
         true

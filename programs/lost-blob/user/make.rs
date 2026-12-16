@@ -1,5 +1,6 @@
 //! Reads /src/make.txt (its input), then writes /out/big.bin (1.5 MiB:
-//! byte i is i % 251) and /out/small.txt.
+//! byte i is i % 251) and /out/small.txt: the same whatever it read, or
+//! with an argument the first line of what it read.
 
 #![no_std]
 #![no_main]
@@ -31,12 +32,13 @@ const BIG: usize = 1536 << 10;
 static mut BIG_BUF: [u8; BIG] = [0; BIG];
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn main() -> c_int {
+unsafe extern "C" fn main(argc: c_int) -> c_int {
     unsafe {
         let big = (&raw mut BIG_BUF).cast::<u8>();
         let mut seed = [0u8; 64];
         let mut fd = open(c"/src/make.txt".as_ptr(), O_RDONLY);
-        if fd < 0 || read(fd, seed.as_mut_ptr(), seed.len()) < 0 {
+        let n = if fd < 0 { -1 } else { read(fd, seed.as_mut_ptr(), seed.len()) };
+        if n < 0 {
             printf(c"make: can't read /src/make.txt\n".as_ptr());
             return 1;
         }
@@ -63,7 +65,9 @@ unsafe extern "C" fn main() -> c_int {
             O_WRONLY | O_CREAT | O_TRUNC,
             0o644 as c_uint,
         );
-        if fd < 0 || write(fd, c"small\n".as_ptr().cast(), 6) != 6 {
+        let line = seed[..n as usize].split_inclusive(|&b| b == b'\n').next();
+        let small = if argc > 1 { line.unwrap_or(b"") } else { b"small\n" };
+        if fd < 0 || write(fd, small.as_ptr(), small.len()) != small.len() as isize {
             printf(c"make: can't write /out/small.txt\n".as_ptr());
             return 1;
         }

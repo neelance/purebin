@@ -5,7 +5,8 @@ names: what an all-hits boot of a harness with a large `node_modules`
 does.
 
 `make` (`lost-blob`'s binary, linked) writes `/out/big.bin` (1.5 MiB)
-and `/out/small.txt`; `sum` (`cache-trees`' binary, linked) reads
+and `/out/small.txt` (its input's first line, so another output for
+another input: the last one's `/out`, still here, doesn't do); `sum` (`cache-trees`' binary, linked) reads
 `make`'s output's `/out`, cached as one (`fs::cache_as_one`), at `/in`,
 and the input at `/in/src`. The input moves through three versions
 (a `Source` setup's `async` block sets to each):

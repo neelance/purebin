@@ -1,11 +1,39 @@
-sum: 4 files, 1572879 bytes, fnv f069fd29b7e13abd
-make: ran 1x, 0 cache hits; sum: ran 1x
+sum: 4 files, 1572883 bytes, fnv 5105a9fc3891cffd
+sum: 4 files, 1572883 bytes, fnv 5105a9fc3891cffd
+sum: 4 files, 1572883 bytes, fnv 5105a9fc3891cffd
+make: ran 1x, 0 cache hits
+OF=output: ran 1x
+OF=map: ran 1x
+OF=overlay: ran 1x
+-- /make.txt's second line gone
+sum: 4 files, 1572878 bytes, fnv d4dcf82e6cac7566
+sum: 4 files, 1572878 bytes, fnv d4dcf82e6cac7566
+sum: 4 files, 1572878 bytes, fnv d4dcf82e6cac7566
+make: ran 2x, 0 cache hits
+OF=output: ran 2x
+OF=map: ran 2x
+OF=overlay: ran 2x
 -- /make.txt edited
-sum: 4 files, 1572887 bytes, fnv 29f420a4fa8df05c
-make: ran 2x, 0 cache hits; sum: ran 2x
+sum: 4 files, 1572882 bytes, fnv b4980219c70deadc
+sum: 4 files, 1572882 bytes, fnv b4980219c70deadc
+sum: 4 files, 1572882 bytes, fnv b4980219c70deadc
+make: ran 3x, 0 cache hits
+OF=output: ran 3x
+OF=map: ran 3x
+OF=overlay: ran 3x
 -- /make.txt back, /sum.txt edited; the host lost big.bin
-sum: 4 files, 1572887 bytes, fnv 8e31cc3e064cff32
-make: ran 3x, 1 cache hits; sum: ran 4x
--- /make.txt edited again
-sum: 4 files, 1572895 bytes, fnv c2bf313b525fb97f
-make: ran 3x, 2 cache hits; sum: ran 5x
+sum: 4 files, 1572886 bytes, fnv 6b30e1a0459bb5b1
+sum: 4 files, 1572886 bytes, fnv 6b30e1a0459bb5b1
+sum: 4 files, 1572886 bytes, fnv 6b30e1a0459bb5b1
+make: ran 4x, 1 cache hits
+OF=output: ran 5x
+OF=map: ran 5x
+OF=overlay: ran 5x
+-- /make.txt's second line back
+sum: 4 files, 1572891 bytes, fnv 9699e63479274572
+sum: 4 files, 1572891 bytes, fnv 9699e63479274572
+sum: 4 files, 1572891 bytes, fnv 9699e63479274572
+make: ran 4x, 2 cache hits
+OF=output: ran 6x
+OF=map: ran 6x
+OF=overlay: ran 6x

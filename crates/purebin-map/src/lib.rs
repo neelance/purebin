@@ -92,7 +92,7 @@ use core::cell::{Cell, OnceCell, RefCell};
 use core::{fmt, mem};
 
 use purebin_graph::{List, Node, Step};
-use purebin_posix::fs::{Hold, Tree, Use, Var};
+use purebin_posix::fs::{Hold, MadeOf, Tree, Use, Var};
 use purebin_run::{In, Run};
 
 /// A mapped build step.
@@ -100,8 +100,8 @@ pub struct Map {
     name: &'static str,
     input: &'static dyn Var,
     mapping: Box<dyn Fn(&Tree) -> Vec<In>>,
-    /// The input's tree's digest the evaluation is for.
-    seen: Cell<Option<[u8; 32]>>,
+    /// The input's tree the evaluation is for.
+    seen: Cell<Option<MadeOf>>,
     /// The evaluation's layers, in order. The scheduler advances what the
     /// first that can go needs.
     layers: RefCell<Vec<Layer>>,
@@ -122,9 +122,9 @@ struct Layer {
     _holds: Vec<Hold>,
 }
 
-/// What a result was made from, per layer: its tree's digest
-/// ([`Tree::digest`]), or none if it failed.
-type Made = Option<[u8; 32]>;
+/// What a result was made from, per layer: its tree, or none if it
+/// failed.
+type Made = Option<MadeOf>;
 
 struct Reader(&'static Map);
 
@@ -169,7 +169,7 @@ impl Map {
 
     /// True if the evaluation is for the input as it is.
     fn evaluated(&self) -> bool {
-        self.seen.get() == Some(self.input.tree().digest())
+        self.seen.get() == Some(MadeOf::now(&self.input.tree()))
     }
 
     /// The layers, a copy: asking them may ask the map again.
@@ -187,7 +187,7 @@ impl Map {
         Some(
             layers
                 .iter()
-                .map(|l| (!l.failed()).then(|| l.tree().digest()))
+                .map(|l| (!l.failed()).then(|| MadeOf::now(&l.tree())))
                 .collect(),
         )
     }
@@ -198,7 +198,7 @@ impl Map {
     /// Then they go: a run no layer holds any more lets go of its result.
     fn evaluate(&self) {
         let tree = self.input.tree();
-        self.seen.set(Some(tree.digest()));
+        self.seen.set(Some(MadeOf::now(&tree)));
         let returned = purebin_run::mapping(|| (self.mapping)(&tree));
         let mut layers: Vec<Layer> = Vec::new();
         for i in returned {

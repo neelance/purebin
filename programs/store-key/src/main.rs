@@ -15,7 +15,7 @@ use purebin_machine::{Failure, Kernel, Process, println};
 use purebin_net::Net;
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{Files, Tree, Var};
-use purebin_posix::{fd, mem, process};
+use purebin_posix::{fd, fs, mem, process};
 use purebin_run::Tool;
 
 purebin_machine::entry!(setup);
@@ -42,7 +42,12 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
     );
     let src = |npm| nix.closure(npm).tree("lib/node_modules/npm");
     let a = version.mount_read_only("/src", src(NPM_26)).run(&[]);
-    let b = version.mount_read_only("/src", src(NPM_24)).run(&[]);
+    // The same directory, cut from the store: a run asks for its identity
+    // before the store path is fetched.
+    let npm_24 = nix.closure(NPM_24);
+    let in_store = npm_24.file("lib/node_modules/npm").strip_prefix("/nix/store");
+    let cut = fs::at(npm_24.store(), in_store.expect("a path in the store"));
+    let b = version.mount_read_only("/src", cut).run(&[]);
     // Both runs' statuses; b's output is read below.
     let ran = [a, b];
     async move {

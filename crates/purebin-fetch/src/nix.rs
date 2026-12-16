@@ -60,7 +60,7 @@ use purebin_cache::{Cache, Lookup};
 use purebin_graph::{Node, Step};
 use purebin_machine::hash::{hex, sha256};
 use purebin_machine::{Bytes, Subsystem, record, subsystem};
-use purebin_posix::fs::{Tree, TreeBuilder, Var};
+use purebin_posix::fs::{Load, Lost, Tree, TreeBuilder, Var};
 
 use crate::download::{Downloads, Fetch, Hash};
 
@@ -200,13 +200,15 @@ impl Nix {
         assert!(!closures.is_empty(), "nix: store_of needs a closure");
         let mut tops: Vec<&str> = closures.iter().map(|c| &*c.top).collect();
         tops.sort();
-        let identity: Rc<str> = Rc::from(tops.join("+"));
-        Box::leak(Box::new(ClosureStore {
-            closures: closures.to_vec(),
-            to_come: Tree::to_come(identity.clone()),
-            identity,
-            tree: OnceCell::new(),
-        }))
+        let members_of = closures.to_vec();
+        StoreTree::new(closures.to_vec(), Rc::from(tops.join("+")), move || {
+            let mut members = Vec::new();
+            for c in &members_of {
+                c.nix.members(&c.top, &mut members);
+            }
+            let trees: Vec<Tree> = members.iter().filter_map(|base| self.tree(base)).collect();
+            Tree::overlay(&trees)
+        })
     }
 
     /// The closure of `path` (`/nix/store/<hash>-<name>`), fetched when
@@ -286,6 +288,11 @@ impl Nix {
 
     fn path(&self, base: &str) -> Option<Rc<StorePath>> {
         self.paths.borrow().iter().find(|p| p.base == base).cloned()
+    }
+
+    /// The tree of store path `base`, once it's here.
+    fn tree(&self, base: &str) -> Option<Tree> {
+        self.path(base)?.tree.borrow().clone()
     }
 
     /// Moves store path `p` on. True if it did something.
@@ -491,12 +498,12 @@ impl Closure {
     /// is here. Panics then if the store path has nothing at `path`.
     pub fn tree(&'static self, path: &str) -> &'static dyn Var {
         let prefix: Rc<str> = Rc::from(format!("{}/{}", self.top, path.trim_matches('/')));
-        Box::leak(Box::new(StoreDir {
-            closure: self,
-            to_come: Tree::to_come(prefix.clone()),
-            prefix,
-            tree: OnceCell::new(),
-        }))
+        StoreTree::new(alloc::vec![self], prefix.clone(), move || {
+            let top = self.nix.tree(&self.top);
+            let top = top.expect("nix: a closure here without its top store path");
+            assert!(top.contains(&prefix), "nix: nothing at /nix/store/{prefix}");
+            top.at(&prefix)
+        })
     }
 }
 
@@ -561,68 +568,38 @@ impl Subsystem for Nix {
     }
 }
 
-/// A directory of a closure's top store path as a tree
-/// ([`Closure::tree`]), once the closure is here.
-struct StoreDir {
-    closure: &'static Closure,
-    /// `<hash>-<name>/<dir>`. It's also its trees' name, as its paths
-    /// don't name the store path.
-    prefix: Rc<str>,
-    /// Its tree until the closure is here.
-    to_come: Tree,
-    tree: OnceCell<Tree>,
-}
-
-impl Node for StoreDir {
-    fn ready(&self) -> bool {
-        self.closure.ready()
-    }
-    fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
-        each(self.closure);
-    }
-}
-
-impl Var for StoreDir {
-    fn tree(&self) -> Tree {
-        if !self.ready() {
-            return self.to_come.clone();
-        }
-        self.tree
-            .get_or_init(|| {
-                let top = self
-                    .closure
-                    .nix
-                    .path(&self.closure.top)
-                    .and_then(|p| p.tree.borrow().clone());
-                let top = top.expect("nix: a closure here without its top store path");
-                assert!(
-                    top.contains(&self.prefix),
-                    "nix: nothing at /nix/store/{}",
-                    self.prefix
-                );
-                top.at(&self.prefix).named(self.prefix.clone())
-            })
-            .clone()
-    }
-}
-
-/// Closures' store paths as one tree ([`Nix::store_of`]) of each store
-/// path's tree, shared. Made once they're all here. It's named, so a run
+/// A tree made of closures' store paths ([`Nix::store_of`],
+/// [`Closure::tree`]), shared, once they're all here. It's one tree from
+/// the start, named, so what is made of it before counts after, and a run
 /// records its name, not what it read of it. Nothing is lost, as a store
 /// never changes under its name.
-struct ClosureStore {
+struct StoreTree {
     closures: Vec<&'static Closure>,
-    /// Its trees' name: the closures' top store paths, sorted, joined by
-    /// `+`.
-    identity: Rc<str>,
-    /// Its tree until the closures are here.
-    to_come: Tree,
-    tree: OnceCell<Tree>,
+    tree: Tree,
 }
 
-impl Node for ClosureStore {
+impl StoreTree {
+    /// The tree `make` makes once `closures` are here, named `name`.
+    fn new(
+        closures: Vec<&'static Closure>,
+        name: Rc<str>,
+        make: impl Fn() -> Tree + 'static,
+    ) -> &'static StoreTree {
+        let contents = FromStore {
+            closures: closures.clone(),
+            make,
+            made: OnceCell::new(),
+        };
+        Box::leak(Box::new(StoreTree {
+            closures,
+            tree: Tree::to_come(name, Rc::new(contents)),
+        }))
+    }
+}
+
+impl Node for StoreTree {
     fn ready(&self) -> bool {
-        self.closures.iter().all(|c| c.ready())
+        all_here(&self.closures)
     }
     fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
         for c in &self.closures {
@@ -631,24 +608,30 @@ impl Node for ClosureStore {
     }
 }
 
-impl Var for ClosureStore {
+impl Var for StoreTree {
     fn tree(&self) -> Tree {
-        if !self.ready() {
-            return self.to_come.clone();
+        let _ = self.tree.here(); // for who looks at it once it's ready
+        self.tree.clone()
+    }
+}
+
+fn all_here(closures: &[&'static Closure]) -> bool {
+    closures.iter().all(|c| c.ready())
+}
+
+/// A [`StoreTree`]'s contents, for it and the trees at its paths.
+struct FromStore<F> {
+    closures: Vec<&'static Closure>,
+    make: F,
+    made: OnceCell<Tree>,
+}
+
+impl<F: Fn() -> Tree> Load for FromStore<F> {
+    fn load(&self) -> Poll<Result<Tree, Lost>> {
+        if !all_here(&self.closures) {
+            return Poll::Pending;
         }
-        self.tree
-            .get_or_init(|| {
-                let mut members = Vec::new();
-                for c in &self.closures {
-                    c.nix.members(&c.top, &mut members);
-                }
-                let trees: Vec<Tree> = members
-                    .iter()
-                    .filter_map(|base| self.closures[0].nix.path(base)?.tree.borrow().clone())
-                    .collect();
-                Tree::overlay(&trees).named(self.identity.clone())
-            })
-            .clone()
+        Poll::Ready(Ok(self.made.get_or_init(&self.make).clone()))
     }
 }
 

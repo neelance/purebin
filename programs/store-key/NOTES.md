@@ -7,7 +7,9 @@ tree (`lib/node_modules/npm` of its store path) at `/src`: `a` with Node
 paths, so only the tree's identity tells them apart: a tree inside a
 store path is named by that store path (`Tree::named`: its paths'
 identities are the name and the path), and a run's record holds them, so `b` is executed instead of taking `a`'s
-record. As when a harness picks the version with a kernel argument,
+record. `b`'s is cut from the store with `fs::at`, and is asked for before
+the store path is fetched: the contents then come in that same tree.
+As when a harness picks the version with a kernel argument,
 which isn't part of the kernel image.
 
 Needs cache.nixos.org the first time (then the store paths are cached).

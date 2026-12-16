@@ -63,7 +63,7 @@ use alloc::vec::Vec;
 use core::borrow::Borrow;
 use core::cell::{OnceCell, RefCell};
 use core::task::{Poll, ready};
-use core::{ptr, str};
+use core::str;
 
 use futures_util::future::{FutureExt, LocalBoxFuture, Shared};
 
@@ -108,15 +108,6 @@ pub trait Load {
     }
 }
 
-/// Contents that come as another tree ([`Tree::to_come`]): never by this.
-struct Elsewhere;
-
-impl Load for Elsewhere {
-    fn load(&self) -> Poll<Result<Tree, Lost>> {
-        Poll::Pending
-    }
-}
-
 /// Contents to come ([`Tree::here`]) and what they are once here.
 struct Later {
     how: How,
@@ -139,16 +130,6 @@ impl Later {
             how,
             got: OnceCell::new(),
         }))
-    }
-
-    /// True if it's `other` or comes the same way from the same trees.
-    fn same(&self, other: &Later) -> bool {
-        ptr::eq(self, other)
-            || match (&self.how, &other.how) {
-                (How::Stored(a, _), How::Stored(b, _)) => a == b,
-                (How::At(a, p), How::At(b, q)) => p == q && a.is(b),
-                _ => false,
-            }
     }
 }
 
@@ -612,14 +593,12 @@ impl Tree {
         }
     }
 
-    /// The tree named `name` while its contents are to come, for a variable
-    /// that has them as another tree of that name once it's ready (a store
-    /// path's, once fetched). It never has contents itself: a listing of
-    /// it panics, as of any tree to come, instead of finding an empty
-    /// directory.
-    pub fn to_come(name: impl Into<Rc<str>>) -> Tree {
+    /// The tree named `name` ([`named`](Self::named)), its contents brought
+    /// by `load` when something asks, as a [`stored`](Self::stored) tree's
+    /// are. E.g. a store path, once it's fetched.
+    pub fn to_come(name: impl Into<Rc<str>>, load: Rc<dyn Load>) -> Tree {
         let name = name.into();
-        Tree::stored(sha256(name.as_bytes()), Rc::new(Elsewhere)).named(name)
+        Tree::stored(sha256(name.as_bytes()), load).named(name)
     }
 
     /// Ready once its contents are here (or [`Lost`]). If they come later
@@ -944,43 +923,17 @@ impl Tree {
         }
     }
 
-    /// True if it is `other`: the same root and name, not merely equal
-    /// contents. Trees to come are the same if they come the same way;
-    /// overlays if their layers are the same, and the trees at a path of
-    /// them if the path is too.
+    /// True if both have the same [`identity`](Self::identity), so they
+    /// hold the same. The contents of one may be lost and the other's here:
+    /// what is kept of a tree compares [`MadeOf`](super::MadeOf).
     pub fn is(&self, other: &Tree) -> bool {
-        match (&self.id, &other.id) {
-            (Id::Overlay(a), Id::Overlay(b)) => {
-                return Rc::ptr_eq(a, b)
-                    || (a.layers.len() == b.layers.len()
-                        && a.layers.iter().zip(b.layers.iter()).all(|(a, b)| a.is(b)));
-            }
-            (Id::Folder(a), Id::Folder(b)) => {
-                return Rc::ptr_eq(a, b) || (a.path == b.path && a.overlay.is(&b.overlay));
-            }
-            (Id::Overlay(_) | Id::Folder(_), _) | (_, Id::Overlay(_) | Id::Folder(_)) => {
-                return false;
-            }
-            _ => {}
-        }
-        let same = match (&self.later, &other.later) {
-            (Some(a), Some(b)) => a.same(b),
-            (None, None) => match (&self.root, &other.root) {
-                (Some(a), Some(b)) => a.same(b),
-                _ => false,
-            },
-            _ => false,
-        };
-        same && self.name() == other.name()
+        self.digest() == other.digest()
     }
 
     /// True if both trees hold the same node at `path`: shared, not a copy
-    /// (an update shares what it didn't touch). Trees to come must be the
-    /// same tree ([`is`](Self::is)).
+    /// (an update shares what it didn't touch). False if one's contents
+    /// aren't here.
     pub fn same_node(&self, other: &Tree, path: &str) -> bool {
-        if self.pending() || other.pending() {
-            return self.is(other);
-        }
         match (self.entry(path.as_bytes()), other.entry(path.as_bytes())) {
             (Some(a), Some(b)) => a.same(&b),
             _ => false,
@@ -992,13 +945,11 @@ impl Tree {
     /// hold the same thing, so everything at and under it is the same in
     /// both. The same is shared, equal by known hashes, or nothing in
     /// either; only the directories along the path are read. `None` if
-    /// there's no such part, or for trees named differently.
+    /// there's no such part, for trees named differently, or while one's
+    /// contents aren't here.
     pub(super) fn same_from(&self, other: &Tree, path: &[u8]) -> Option<usize> {
         if self.name() != other.name() {
             return None;
-        }
-        if self.pending() || other.pending() {
-            return self.is(other).then_some(0);
         }
         let (mut a, mut b) = (self.root()?, other.root()?);
         let mut end = 0;

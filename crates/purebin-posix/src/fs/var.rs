@@ -17,12 +17,12 @@
 use alloc::boxed::Box;
 use alloc::rc::Rc;
 use alloc::vec::Vec;
-use core::cell::{OnceCell, RefCell};
+use core::cell::{Cell, RefCell};
+use core::slice;
 use core::task::Poll;
 
 use purebin_graph::{Node, Step};
-use purebin_machine::Bytes;
-use purebin_machine::hash::sha256;
+use purebin_machine::{Bytes, KernelLocked};
 use purebin_machine::syscall::Errno;
 
 use super::{Access, Fetch, FileSystem, Lost, Tree};
@@ -140,18 +140,16 @@ impl Drop for Hold {
 /// ([`drop_when_idle`](crate::idle::drop_when_idle)).
 struct Shown {
     tree: Tree,
+    made_of: MadeOf,
     fs: Box<super::TreeFs>,
-    /// The SHA-256 of its tree's identity, once asked: a mount cached as
-    /// one records it at every read ([`Shows::identity_digest`]).
-    digest: OnceCell<[u8; 32]>,
 }
 
 impl Shown {
     fn of(tree: Tree) -> Shown {
         Shown {
+            made_of: MadeOf::now(&tree),
             fs: Box::new(tree.view()),
             tree,
-            digest: OnceCell::new(),
         }
     }
 
@@ -217,7 +215,7 @@ impl Shows {
             .shown
             .borrow()
             .as_ref()
-            .is_some_and(|s| s.tree.is(&tree));
+            .is_some_and(|s| s.made_of == MadeOf::now(&tree));
         if !same {
             retire(self.shown.borrow_mut().replace(Shown::of(tree)));
         }
@@ -229,19 +227,6 @@ impl Shows {
             return None;
         }
         self.shown.borrow().as_ref().map(|s| s.tree.clone())
-    }
-
-    /// The SHA-256 of the identity of the tree it shows (as
-    /// [`tree`](Self::tree)), computed once per tree shown.
-    pub(super) fn identity_digest(&self) -> [u8; 32] {
-        if self.live || self.shown.borrow().is_none() {
-            self.bind();
-        }
-        let shown = self.shown.borrow();
-        let shown = shown.as_ref().expect("shown");
-        *shown
-            .digest
-            .get_or_init(|| sha256(shown.tree.identity().as_bytes()))
     }
 
     /// The tree it shows, bound now if nothing is yet (as [`get`](Self::get)).
@@ -333,48 +318,84 @@ struct Answers {
     tree: purebin_graph::Kept<Tree>,
 }
 
-/// A tree made from other trees, kept while they are the same trees
-/// ([`Tree::is`]: the same root and name, not merely shared nodes), so
-/// the same value is returned and what was learned of it (its version,
-/// its identity) stays.
+/// What something kept was made of: a tree, by its identity
+/// ([`Tree::digest`]). Equal to what it is [`now`](Self::now) while
+/// nothing has to be made again: the tree has the same identity, and no
+/// lost output came back meanwhile ([`made_again`]). That has the identity
+/// it had, but what was made of it before holds the contents that were
+/// lost. (Contents to come do come in the tree that waits for them, so
+/// their coming changes nothing.)
+#[doc(hidden)]
+#[derive(Clone, Copy, PartialEq)]
+pub struct MadeOf {
+    identity: [u8; 32],
+    made_again: u32,
+}
+
+impl MadeOf {
+    pub fn now(tree: &Tree) -> MadeOf {
+        MadeOf {
+            identity: tree.digest(),
+            made_again: MADE_AGAIN.get(),
+        }
+    }
+}
+
+static MADE_AGAIN: KernelLocked<Cell<u32>> = KernelLocked::new(Cell::new(0));
+
+/// Called when contents that were lost ([`Var::lost`]) are here again as
+/// another tree of the same identity: all that was made of trees is made
+/// again ([`MadeOf`]). It's rare, so which trees had them isn't kept.
+#[doc(hidden)]
+pub fn made_again() {
+    MADE_AGAIN.set(MADE_AGAIN.get() + 1);
+}
+
+/// A tree made from other trees, kept while what it was made of is the
+/// same ([`MadeOf`]), so contents are fetched and layers merged once.
 #[derive(Default)]
-struct Derived(RefCell<Option<(Vec<Tree>, Tree)>>);
+struct Derived(RefCell<Option<Made>>);
+
+struct Made {
+    made_of: Vec<MadeOf>,
+    inputs: Vec<Tree>,
+    out: Tree,
+}
 
 impl Derived {
     /// The tree `make` made of `inputs`, or the last one if the inputs
     /// are the same trees as then.
     fn get(&self, inputs: Vec<Tree>, make: impl FnOnce(&[Tree]) -> Tree) -> Tree {
-        if let Some((last, out)) = &*self.0.borrow()
-            && last.len() == inputs.len()
-            && last.iter().zip(&inputs).all(|(a, b)| a.is(b))
-        {
-            return out.clone();
+        if let Some(out) = self.of(&inputs) {
+            return out;
         }
         let out = make(&inputs);
-        *self.0.borrow_mut() = Some((inputs, out.clone()));
+        *self.0.borrow_mut() = Some(Made {
+            made_of: inputs.iter().map(MadeOf::now).collect(),
+            inputs,
+            out: out.clone(),
+        });
         out
     }
 
-    /// The tree made of `input` alone, if it's the last one made.
-    fn of(&self, input: &Tree) -> Option<Tree> {
-        match &*self.0.borrow() {
-            Some((inputs, out)) if inputs[0].is(input) => Some(out.clone()),
-            _ => None,
-        }
+    /// The tree made of `inputs`, if it's the last one made.
+    fn of(&self, inputs: &[Tree]) -> Option<Tree> {
+        let kept = self.0.borrow();
+        let kept = kept.as_ref()?;
+        let same = kept.made_of.iter().copied().eq(inputs.iter().map(MadeOf::now));
+        same.then(|| kept.out.clone())
     }
 
     /// The last tree made.
     fn last(&self) -> Option<Tree> {
-        self.0.borrow().as_ref().map(|(_, out)| out.clone())
+        self.0.borrow().as_ref().map(|k| k.out.clone())
     }
 
     /// The trees `out` was made of, if it's the last one made. Only the
     /// last is kept: a tree its variable no longer holds has none.
     fn inputs_of(&self, out: &Tree) -> Option<Vec<Tree>> {
-        match &*self.0.borrow() {
-            Some((inputs, last)) if last.is(out) => Some(inputs.clone()),
-            _ => None,
-        }
+        let kept = self.0.borrow();
+        kept.as_ref().filter(|k| k.out.is(out)).map(|k| k.inputs.clone())
     }
 }
 
@@ -464,7 +485,7 @@ impl Subtree {
     /// Its part of what `var` holds now, if that's known without asking.
     fn known(&self) -> Option<Tree> {
         let base = self.var.tree();
-        if let Some(part) = self.last.of(&base) {
+        if let Some(part) = self.last.of(slice::from_ref(&base)) {
             return Some(part);
         }
         base.parts_known()

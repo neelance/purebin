@@ -939,6 +939,7 @@ impl Tool {
             again: Cell::new(false),
             goods: Cell::new(0),
             good: RefCell::new(Tree::empty()),
+            lost: Cell::new(false),
             last: RefCell::new(Execution::new(ExecutionState::Waiting, None)),
             read: RefCell::new(alloc::vec![None; n]),
             started_with: RefCell::default(),

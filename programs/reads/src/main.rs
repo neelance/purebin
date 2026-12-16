@@ -88,8 +88,9 @@ purebin_machine::handler! {
         check(reads, "the same tree built anew");
         src.set(copy(b"console.log('C')\n"));
         check(reads, "built anew, a read file in lib changed");
-        // Once per check after an edit. Each re-reads only the paths under
-        // what the edit made new: the root and the edited path.
+        // Once per check after an edit that gave another tree. Each re-reads
+        // only the paths under what the edit made new: the root and the
+        // edited path.
         println!("-- re-read {}x in all", reads.rechecks());
         // The reads as a run keeps them, checked against the source as the
         // run found it, and as the cache finds them: by their shape and

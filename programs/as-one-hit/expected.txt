@@ -1,13 +1,13 @@
-sum: 4 files, 1572879 bytes, fnv f069fd29b7e13abd
+sum: 4 files, 1572878 bytes, fnv d4dcf82e6cac7566
 make: ran 1x, 0 hits; sum: ran 1x, 0 hits; make's contents read 0x
 make's output stored: all of it false, its /out true
 -- /make.txt edited
-sum: 4 files, 1572887 bytes, fnv 29f420a4fa8df05c
+sum: 4 files, 1572894 bytes, fnv 6628760e81ddc9c8
 make: ran 2x, 0 hits; sum: ran 2x, 0 hits; make's contents read 0x
 -- /make.txt back; this boot's results forgotten
 make: ran 2x, 1 hits; sum: ran 2x, 1 hits; make's contents read 0x
 -- /sum.txt edited; this boot's results forgotten
-sum: 4 files, 1572887 bytes, fnv 8e31cc3e064cff32
+sum: 4 files, 1572886 bytes, fnv 6b30e1a0459bb5b1
 make: ran 2x, 1 hits; sum: ran 3x, 1 hits; make's contents read 1x
 -- part: the first version
 sum: 1 files, 1572864 bytes, fnv e652af6d208e53a0
