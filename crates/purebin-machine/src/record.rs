@@ -15,11 +15,17 @@ use core::str;
 /// Each record has an input section of its own and no `#[used]`, so it is
 /// in the kernel exactly when the code declaring it is linked: xtask sets
 /// up a device only for a kernel that can use it. The linker script gathers the
-/// sections of one kind.
+/// sections of one kind. Only a kernel has them: built for the host
+/// (`cargo doc`), macOS wouldn't take such a section's name.
 #[macro_export]
 macro_rules! record {
     ($section:literal, $ty:ty, $value:expr) => {{
-        #[unsafe(link_section = concat!($section, ".", module_path!(), ".", line!(), ".", column!()))]
+        #[cfg_attr(
+            target_os = "none",
+            unsafe(link_section = concat!(
+                $section, ".", module_path!(), ".", line!(), ".", column!()
+            ))
+        )]
         static RECORD: $ty = $value;
         ::core::hint::black_box(&RECORD)
     }};
