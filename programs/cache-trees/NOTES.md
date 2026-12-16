@@ -1,9 +1,10 @@
 # cache-trees
 
 Kernel for trees stored in the action cache and read back from the host,
-with no program of its own. The harness makes a tree of 3082 entries
+with no program of its own. The harness makes a tree of 3084 entries
 (3000 small files in 40 directories, which go into packs; a 400 KiB file,
-a blob of its own; a symbolic link: over 1 MiB of blobs, so a tree read
+a blob of its own; three symbolic links, two with names that aren't
+UTF-8: over 1 MiB of blobs, so a tree read
 back has its files fetched when opened, `EAGER`), so its manifest is larger than a
 chunk (`purebin_cache`, `CHUNK`): it is stored in chunks and a
 list of them. The same tree without `/pkg-07` is stored too: most of its

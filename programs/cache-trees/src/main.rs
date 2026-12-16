@@ -191,7 +191,7 @@ fn tree() -> Tree {
     for i in 0..3000 {
         let text = format!("file {i}\n").repeat(1 + i % 50);
         b.file_bytes(
-            &format!("/pkg-{:02}/lib/f{i:04}.js", i % 40),
+            format!("/pkg-{:02}/lib/f{i:04}.js", i % 40),
             Bytes::copy_of(text.as_bytes()).expect("memory"),
         );
     }
@@ -200,6 +200,9 @@ fn tree() -> Tree {
         Bytes::copy_of(&[7; 400 << 10]).expect("memory"),
     );
     b.symlink("/pkg-01/link", b"lib/f0001.js");
+    // Names are bytes: two that would be the same as text.
+    b.symlink(b"/pkg-03/\xfe", b"lib");
+    b.symlink(b"/pkg-03/\xff", b"lib");
     b.finish()
 }
 

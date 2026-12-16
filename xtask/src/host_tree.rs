@@ -332,8 +332,8 @@ fn frame(kind: u8, id: u32, body: &[u8]) -> Vec<u8> {
 
 /// Answers the kernel on `stream` until it goes away: first every
 /// directory's root, then each root as it's published, and the listings
-/// and files it asks for. Files are read by several threads, each answer
-/// sent when ready: one large or slow file doesn't hold up the others.
+/// and files it asks for. Several threads answer, each answer sent when
+/// ready: one large or slow file doesn't hold up the others.
 fn serve(stream: UnixStream, shares: &[Arc<Share>], listings: &Listings) -> Result<(), String> {
     let mut reader = stream.try_clone().map_err(|e| e.to_string())?;
     let kernel = match shares.first() {
@@ -355,31 +355,38 @@ fn serve(stream: UnixStream, shares: &[Arc<Share>], listings: &Listings) -> Resu
         Some(w) => w.write_all(&reply).is_ok(),
         None => false,
     };
-    let (gets, queue) = mpsc::channel::<(u32, Vec<u8>)>();
+    let answer = |kind: u8, id: u32, body: &[u8]| -> Vec<u8> {
+        let hash: [u8; 32] = body[..32].try_into().unwrap();
+        let rest = &body[32..];
+        if kind == LIST {
+            return match listings.lock().unwrap().get(&hash) {
+                Some(l) => frame(LISTING, id, l),
+                None => frame(NONE, id, &[]),
+            };
+        }
+        let n = *rest.first().unwrap_or(&0) as usize;
+        let (tag, path) = (
+            rest.get(1..1 + n).unwrap_or(&[]),
+            rest.get(1 + n..).unwrap_or(&[]),
+        );
+        let share = shares.iter().find(|s| s.tag.as_bytes() == tag);
+        match share.and_then(|s| read_file(&s.dir, path, &hash)) {
+            Some(b) => frame(BYTES, id, &b),
+            None => frame(NONE, id, &[]),
+        }
+    };
+    // This thread only reads: the kernel takes no answers while it sends a
+    // request, so a request must never wait for an answer to go out.
+    let (requests, queue) = mpsc::channel::<(u8, u32, Vec<u8>)>();
     let queue = Mutex::new(queue);
     thread::scope(|scope| {
         for _ in 0..threads() {
             scope.spawn(|| {
                 loop {
-                    let Ok((id, body)) = queue.lock().unwrap().recv() else {
+                    let Ok((kind, id, body)) = queue.lock().unwrap().recv() else {
                         return;
                     };
-                    let sha: [u8; 32] = body[..32].try_into().unwrap();
-                    let rest = &body[32..];
-                    let n = *rest.first().unwrap_or(&0) as usize;
-                    let (tag, path) = (
-                        rest.get(1..1 + n).unwrap_or(&[]),
-                        rest.get(1 + n..).unwrap_or(&[]),
-                    );
-                    let reply = match shares
-                        .iter()
-                        .find(|s| s.tag.as_bytes() == tag)
-                        .and_then(|s| read_file(&s.dir, path, &sha))
-                    {
-                        Some(b) => frame(BYTES, id, &b),
-                        None => frame(NONE, id, &[]),
-                    };
-                    if !send(reply) {
+                    if !send(answer(kind, id, &body)) {
                         return;
                     }
                 }
@@ -393,23 +400,12 @@ fn serve(stream: UnixStream, shares: &[Arc<Share>], listings: &Listings) -> Resu
                 return Err("a short request".to_string());
             }
             let (kind, id) = (body[0], u32::from_le_bytes(body[1..5].try_into().unwrap()));
-            match kind {
-                LIST => {
-                    let hash: [u8; 32] = body[5..37].try_into().unwrap();
-                    let listing = listings.lock().unwrap().get(&hash).cloned();
-                    let reply = match listing {
-                        Some(l) => frame(LISTING, id, &l),
-                        None => frame(NONE, id, &[]),
-                    };
-                    if !send(reply) {
-                        break;
-                    }
-                }
-                GET => drop(gets.send((id, body.split_off(5)))),
-                _ => return Err(format!("an unknown request ({kind})")),
+            if kind != LIST && kind != GET {
+                return Err(format!("an unknown request ({kind})"));
             }
+            drop(requests.send((kind, id, body.split_off(5))));
         }
-        drop(gets); // the readers end
+        drop(requests); // the workers end
         Ok(())
     })?;
     *kernel.lock().unwrap() = None;

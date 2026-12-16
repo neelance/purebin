@@ -1168,7 +1168,6 @@ impl Cache {
             return Poll::Ready(None);
         }
         let mut tree = TreeBuilder::new();
-        let path = |p: &[u8]| String::from_utf8_lossy(&[b"/", p].concat()).into_owned();
         // Each blob, and its load, which its files' futures share.
         let mut blobs: BTreeMap<Vec<u8>, (Rc<Blob>, BlobBytes)> = BTreeMap::new();
         for (chunk, range) in &lines {
@@ -1177,11 +1176,11 @@ impl Cache {
             // The file's own reference, the blob it is in, and where in it.
             let (p, file, blob, at) = match f[..] {
                 [b"d", p] => {
-                    tree.dir(&path(p));
+                    tree.dir(p);
                     continue;
                 }
                 [b"l", target, p] => {
-                    tree.symlink(&path(p), target);
+                    tree.symlink(p, target);
                     continue;
                 }
                 [b"f", blob, p] => {
@@ -1228,7 +1227,7 @@ impl Cache {
                 parts.len() - 1
             };
             let bytes = load.clone().map(move |all| Ok(all?[index].clone()));
-            tree.file_fetched(&path(p), file.size as usize, sha, bytes.boxed_local().shared());
+            tree.file_fetched(p, file.size as usize, sha, bytes.boxed_local().shared());
         }
         let hashes: Vec<Vec<u8>> = blobs.keys().cloned().collect();
         if self.lost_any(&hashes) {
@@ -1397,7 +1396,7 @@ impl Cache {
         if !output.is_here() {
             return;
         }
-        let part = output.at(&String::from_utf8_lossy(path));
+        let part = output.at(path);
         if what == Use::Contents
             && part.hash() != Tree::empty().hash()
             && let Err(e) = self.put_contents(&part, output, path)
@@ -1473,7 +1472,7 @@ impl Cache {
         path: Vec<u8>,
     ) -> Result<Tree, Lost> {
         let cut = {
-            let (whole, path) = (whole.clone(), String::from_utf8_lossy(&path).into_owned());
+            let (whole, path) = (whole.clone(), path.clone());
             async move || whole.contents.clone().await?.part(&path).await
         };
         let key = at_key(&whole.hash, &path);

@@ -59,7 +59,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
                 .into_iter()
                 .filter(|n| {
                     let out = tool.run(&[n]).output().tree();
-                    out.contains(&format!("/work/out/{n}"))
+                    out.contains(format!("/work/out/{n}"))
                 })
                 .count()
         };

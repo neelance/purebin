@@ -502,8 +502,8 @@ impl Closure {
         StoreTree::new(alloc::vec![self], prefix.clone(), move || {
             let top = self.nix.tree(&self.top);
             let top = top.expect("nix: a closure here without its top store path");
-            assert!(top.contains(&prefix), "nix: nothing at /nix/store/{prefix}");
-            top.at(&prefix)
+            assert!(top.contains(&*prefix), "nix: nothing at /nix/store/{prefix}");
+            top.at(&*prefix)
         })
     }
 }

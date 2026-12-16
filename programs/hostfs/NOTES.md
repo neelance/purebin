@@ -28,5 +28,5 @@ COPYFILE_DISABLE=1 tar --no-xattrs -cf /tmp/hostfs.tar bin/hostfs share
 podman machine ssh 'd=$(mktemp -d) && cd $d && tar xf - && mkdir -p r/app && cp bin/hostfs r/ && sudo mount --bind $d/share r/app && sudo mount -o remount,bind,ro r/app && sudo chroot r /hostfs; sudo umount r/app; cd / && rm -rf $d' < /tmp/hostfs.tar
 ```
 
-Shortcuts: see `crates/purebin-host/src/dir.rs` (read-only, synchronous,
+Shortcuts: see `crates/purebin-host/src/dir.rs` (read-only, listed whole,
 host times not shown; xtask hashes the directory, `xtask/src/host_tree.rs`).

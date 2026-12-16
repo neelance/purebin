@@ -34,10 +34,9 @@
 //! A directory may be here only by its hash, its entries fetched on the
 //! first look inside, as a file's bytes are when it's opened ([`Fetch`]).
 //! A syscall whose path leads through it waits for them
-//! ([`FileSystem::lookup`]). A host directory's tree is one: the host
-//! hashes and lists it ([`Listing`], [`Tree::listed`]). Its hash is the
-//! same as if its entries were here, and is checked against them when they
-//! come.
+//! ([`FileSystem::lookup`]). Its hash is the same as if its entries were
+//! here, and is checked against them when they come
+//! ([`TreeBuilder::dir_fetched`]).
 //!
 //! A whole tree may come later ([`Tree::stored`]), e.g. a run's output
 //! the action cache has by its hash: what brings it is a shared future of
@@ -297,27 +296,6 @@ pub type Coming = LocalBoxFuture<'static, Result<(), Lost>>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Lost;
 
-/// Where a directory's entries come from when a tree has it only by its
-/// hash ([`Tree::listed`]): asked on the first look inside it.
-pub trait Listing {
-    /// The entries of the directory at `path` (relative to the tree's
-    /// root) whose hash is `hash`.
-    fn list(&self, path: &[u8], hash: &[u8; 32]) -> Vec<(Rc<[u8]>, Listed)>;
-}
-
-/// An entry of a directory a [`Listing`] lists.
-pub enum Listed {
-    /// A file by its size and bytes' SHA-256, fetched when opened.
-    File {
-        size: usize,
-        sha: [u8; 32],
-        fetch: Fetch,
-    },
-    /// A directory by its hash, listed in turn.
-    Dir([u8; 32]),
-    Link(Rc<[u8]>),
-}
-
 impl Dir {
     fn of(entries: BTreeMap<Rc<[u8]>, Entry>) -> Dir {
         Dir {
@@ -334,33 +312,6 @@ impl Dir {
             entries: Contents::Fetched(entries.boxed_local().shared()),
             hash: OnceCell::from(hash),
         }
-    }
-
-    /// The directory at `path` whose hash is `hash`, as `listing` lists it.
-    fn listed(listing: Rc<dyn Listing>, path: Vec<u8>, hash: [u8; 32]) -> Dir {
-        Dir::fetched(hash, async move {
-            let mut entries = BTreeMap::new();
-            for (name, l) in listing.list(&path, &hash) {
-                let e = match l {
-                    Listed::File { size, sha, fetch } => {
-                        Entry::File(Rc::new(File::fetched(size, sha, fetch)))
-                    }
-                    Listed::Dir(h) => {
-                        let path = join(&path, &name);
-                        Entry::Dir(Rc::new(Dir::listed(listing.clone(), path, h)))
-                    }
-                    Listed::Link(t) => Entry::Link(t),
-                };
-                entries.insert(name, e);
-            }
-            if hash_entries(&entries) != hash {
-                purebin_machine::klog!(
-                    "tree: the listing of /{} doesn't match its hash",
-                    str::from_utf8(&path).unwrap_or("?")
-                );
-            }
-            Ok(Rc::new(entries))
-        })
     }
 }
 
@@ -817,12 +768,8 @@ impl Tree {
     /// and the path: both whether its contents are here or not. Of any
     /// other, it's identified by its hash. Panics if the contents, which
     /// say it, aren't here yet: [`part`](Self::part) asks.
-    pub fn at(&self, path: &str) -> Tree {
-        self.at_bytes(path.as_bytes())
-    }
-
-    /// [`at`](Self::at), for a path of bytes.
-    pub(super) fn at_bytes(&self, path: &[u8]) -> Tree {
+    pub fn at(&self, path: impl AsRef<[u8]>) -> Tree {
+        let path = path.as_ref();
         self.known_at(path).unwrap_or_else(|| {
             let path = String::from_utf8_lossy(path);
             panic!("tree: {path} of a tree whose contents aren't here yet")
@@ -874,8 +821,8 @@ impl Tree {
     /// for its contents or for its store, which may know the part's hash
     /// without them ([`stored_in_parts`](Self::stored_in_parts)). What the
     /// part holds may still be to come.
-    pub fn part(&self, path: &str) -> Fetch<Tree> {
-        let parsed = Path::parse(path.as_bytes()).unwrap_or_else(|_| panic!("tree: path too long"));
+    pub fn part(&self, path: impl AsRef<[u8]>) -> Fetch<Tree> {
+        let parsed = Path::parse(path.as_ref()).unwrap_or_else(|_| panic!("tree: path too long"));
         let p = parsed.as_bytes();
         if let Some(t) = self.known_at(p) {
             return future::ready(Ok(t)).boxed_local().shared();
@@ -884,12 +831,6 @@ impl Tree {
             Id::Stored(s) if let Some(part) = &s.parts && !self.is_here() => part(p),
             _ => self.cut(p).map_ok(Tree::holding).boxed_local().shared(),
         }
-    }
-
-    /// The tree whose hash is `hash`, its directories listed by
-    /// `listing` on the first look inside each.
-    pub fn listed(hash: [u8; 32], listing: Rc<dyn Listing>) -> Tree {
-        Tree::of(Rc::new(Dir::listed(listing, Vec::new(), hash)))
     }
 
     fn with(&self, path: &str, entry: Option<Entry>) -> Tree {
@@ -1066,8 +1007,8 @@ impl Tree {
     }
 
     /// True if something is at `path`. Nothing is fetched.
-    pub fn contains(&self, path: &str) -> bool {
-        self.entry(path.as_bytes()).is_some()
+    pub fn contains(&self, path: impl AsRef<[u8]>) -> bool {
+        self.entry(path.as_ref()).is_some()
     }
 
     /// `layers` overlaid, each over the ones before it, path by path, with
@@ -1123,9 +1064,8 @@ impl Tree {
     }
 
     /// The paths of its regular files (absolute, sorted), as bytes (as
-    /// [`walk`](Self::walk)'s). Unlike `walk`, it fetches no file's bytes;
-    /// a directory known by its hash is listed. Panics if its contents
-    /// aren't here yet.
+    /// [`walk`](Self::walk)'s). Unlike `walk`, it fetches no file's bytes.
+    /// Panics if its contents aren't here yet.
     pub fn files(&self) -> Vec<Vec<u8>> {
         let mut out = Vec::new();
         self.each(format_args!("files"), &mut |path, e| {
@@ -1219,8 +1159,8 @@ impl TreeBuilder {
 
     /// Puts `b` at `path`, its parents made; `None` makes a directory,
     /// kept if there.
-    fn put(&mut self, path: &str, b: Option<Build>) {
-        let parts = components(path.as_bytes());
+    fn put(&mut self, path: impl AsRef<[u8]>, b: Option<Build>) {
+        let parts = components(path.as_ref());
         let Some((last, dirs)) = parts.split_last() else {
             return;
         };
@@ -1235,7 +1175,7 @@ impl TreeBuilder {
     }
 
     /// A file at `path` holding `bytes`, shared.
-    pub fn file_bytes(&mut self, path: &str, bytes: Bytes) {
+    pub fn file_bytes(&mut self, path: impl AsRef<[u8]>, bytes: Bytes) {
         self.put(
             path,
             Some(Build::Done(Entry::File(Rc::new(File::of(bytes))))),
@@ -1245,7 +1185,13 @@ impl TreeBuilder {
     /// A file at `path` of `size` bytes whose SHA-256 is `sha`, its bytes
     /// from `fetch` when a program opens it. The tree and its hash are the
     /// same as with the bytes here.
-    pub fn file_fetched(&mut self, path: &str, size: usize, sha: [u8; 32], fetch: Fetch) {
+    pub fn file_fetched(
+        &mut self,
+        path: impl AsRef<[u8]>,
+        size: usize,
+        sha: [u8; 32],
+        fetch: Fetch,
+    ) {
         let f = File::fetched(size, sha, fetch);
         self.put(path, Some(Build::Done(Entry::File(Rc::new(f)))));
     }
@@ -1254,7 +1200,12 @@ impl TreeBuilder {
     /// tree `fetch` brings (its root) when a program's path leads into it.
     /// The tree and its hash are the same as with them here. If they don't
     /// match the hash, they can't be had ([`Lost`]).
-    pub fn dir_fetched(&mut self, path: &str, hash: [u8; 32], fetch: Fetch<Tree>) {
+    pub fn dir_fetched(
+        &mut self,
+        path: impl AsRef<[u8]>,
+        hash: [u8; 32],
+        fetch: Fetch<Tree>,
+    ) {
         let d = Dir::fetched(hash, async move {
             let Entry::Dir(d) = fetch.await?.root.get().await? else {
                 return Err(Lost);
@@ -1270,13 +1221,13 @@ impl TreeBuilder {
 
     /// A directory at `path`. One already there is kept, with what's in
     /// it.
-    pub fn dir(&mut self, path: &str) {
+    pub fn dir(&mut self, path: impl AsRef<[u8]>) {
         self.put(path, None);
     }
 
     /// `tree` at `path`, whatever its kind, shared, not copied. Panics if
     /// its contents aren't here yet ([`Tree::here`]).
-    pub fn tree(&mut self, path: &str, tree: Tree) {
+    pub fn tree(&mut self, path: impl AsRef<[u8]>, tree: Tree) {
         let Poll::Ready(Ok(root)) = tree.root() else {
             panic!("tree: added to another before its contents are here");
         };
@@ -1285,7 +1236,7 @@ impl TreeBuilder {
 
     /// What is at `at` in `from`, shared, at `path`. A file not fetched
     /// yet stays so. False if nothing is there.
-    pub(crate) fn entry_of(&mut self, path: &str, from: &Tree, at: &[u8]) -> bool {
+    pub(crate) fn entry_of(&mut self, path: &[u8], from: &Tree, at: &[u8]) -> bool {
         let Some(e) = from.entry(at) else {
             return false;
         };
@@ -1294,7 +1245,7 @@ impl TreeBuilder {
     }
 
     /// A symbolic link at `path` to `target`.
-    pub fn symlink(&mut self, path: &str, target: &[u8]) {
+    pub fn symlink(&mut self, path: impl AsRef<[u8]>, target: &[u8]) {
         self.put(path, Some(Build::Done(Entry::Link(Rc::from(target)))));
     }
 

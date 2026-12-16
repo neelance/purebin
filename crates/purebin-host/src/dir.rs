@@ -2,18 +2,16 @@
 //! of it, each the directory as it was at one time.
 
 use alloc::boxed::Box;
-use alloc::rc::Rc;
-use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
-use core::str;
+use core::{fmt, str};
 
 use futures_channel::oneshot::Canceled;
-use futures_util::FutureExt;
-use purebin_graph::Node;
+use futures_util::future::{FutureExt, LocalBoxFuture, TryFutureExt, try_join_all};
+use purebin_graph::{Node, Step};
 use purebin_machine::subsystem::Subsystem;
-use purebin_machine::{Bytes, Process, process, record, subsystem};
-use purebin_posix::fs::{Listed, Listing, Lost, Mounted, Tree, Var};
+use purebin_machine::{Bytes, Process, clock, hash, process, record, subsystem};
+use purebin_posix::fs::{Lost, Mounted, Tree, TreeBuilder, Var};
 
 use crate::link::{GET, LIST, link};
 
@@ -174,70 +172,109 @@ macro_rules! host_dir {
     }};
 }
 
+/// How long (ns) the first tree may take before xtask is taken to be gone.
+const WAIT_NS: u64 = 30_000_000_000;
+
 /// A host directory, as a variable holding its trees.
 pub struct Host {
     dir: &'static HostDir,
-    root: Cell<[u8; 32]>,
+    files: HostFiles,
+    /// The last root xtask sent.
+    root: Cell<Option<[u8; 32]>>,
+    /// That root's tree, while its listings are on the way.
+    coming: RefCell<Option<LocalBoxFuture<'static, Result<Tree, Lost>>>>,
+    /// True if it couldn't be had.
+    lost: Cell<bool>,
+    /// The last tree that came.
     tree: RefCell<Tree>,
 }
 
 impl Host {
     /// The host directory `dir` (declared with [`host_dir!`](crate::host_dir))
-    /// as a variable holding trees of it. Panics if xtask doesn't serve
-    /// it, e.g. the kernel wasn't started by xtask.
+    /// as a variable holding trees of it. Returns once the first one came.
+    /// Panics if xtask doesn't serve it, e.g. the kernel wasn't started by
+    /// xtask.
     pub fn new(dir: &'static HostDir) -> &'static Host {
-        let root = link()
-            .borrow_mut()
-            .first_root(dir.tag())
-            .unwrap_or_else(|| {
-                panic!(
-                    "host directory {}: xtask sent no root (run the kernel with xtask)",
-                    dir.path()
-                )
-            });
         let host: &'static Host = Box::leak(Box::new(Host {
             dir,
-            root: Cell::new([0; 32]),
+            files: HostFiles {
+                tag: dir.tag(),
+                unreadable: Box::leak(Box::new(Cell::new(false))),
+            },
+            root: Cell::new(None),
+            coming: RefCell::new(None),
+            lost: Cell::new(false),
             tree: RefCell::new(Tree::empty()),
         }));
-        host.take(root);
+        let mut since = clock::uptime_ns();
+        while host.root.get().is_none() || host.coming.borrow().is_some() {
+            if host.check() {
+                since = clock::uptime_ns();
+            }
+            assert!(
+                clock::uptime_ns() < since + WAIT_NS,
+                "host directory {}: no answer from xtask (run the kernel with xtask)",
+                dir.path()
+            );
+            core::hint::spin_loop();
+        }
         subsystem::register_subsystem(host);
         host
     }
 
-    fn take(&self, root: [u8; 32]) {
-        self.root.set(root);
-        *self.tree.borrow_mut() = Tree::listed(
-            root,
-            Rc::new(Lister {
-                tag: self.dir.tag(),
-            }),
-        );
-    }
-
-    /// Takes in what xtask sent. If the directory's root changed, the
-    /// variable holds its tree and this returns true.
+    /// Takes in what xtask sent: a new root, whose tree it then asks for,
+    /// or the rest of that tree, which the variable holds from then on.
+    /// True if it became ready or stopped being it.
     pub fn check(&self) -> bool {
         let root = {
             let mut l = link().borrow_mut();
             l.poll();
-            l.root(self.dir.tag())
+            l.root(self.files.tag)
         };
-        match root {
-            Some(root) if root != self.root.get() => {
-                purebin_machine::klog!("host directory {}: changed: a new tree", self.dir.path());
-                self.take(root);
-                true
-            }
-            _ => false,
+        let mut changed = false;
+        if let Some(root) = root.filter(|&r| self.root.get() != Some(r)) {
+            self.root.set(Some(root));
+            self.lost.set(false);
+            // A file that couldn't be read stays so in its tree: none of it
+            // is taken over, until a tree made anew came.
+            let unreadable = self.files.unreadable;
+            let anew = unreadable.get();
+            let had = (!anew).then(|| self.tree());
+            let tree = self.files.tree(Vec::new(), root, had);
+            let tree = tree.inspect_ok(move |_| unreadable.set(unreadable.get() && !anew));
+            *self.coming.borrow_mut() = Some(tree.boxed_local());
+            changed = true;
         }
+        let came = self.coming.borrow_mut().as_mut().and_then(|f| f.now_or_never());
+        let Some(came) = came else { return changed };
+        *self.coming.borrow_mut() = None;
+        match came {
+            Ok(tree) => {
+                purebin_machine::klog!("host directory {}: a new tree", self.dir.path());
+                *self.tree.borrow_mut() = tree;
+            }
+            Err(Lost) => self.lost.set(true),
+        }
+        true
     }
 }
 
-/// Always holds a tree.
+/// Ready while it holds the tree of the last root: not while a newer
+/// one's listings are on the way.
 impl Node for Host {
     fn ready(&self) -> bool {
-        true
+        self.coming.borrow().is_none() && !self.lost.get()
+    }
+    fn advance(&self) -> Step {
+        Step::WaitsOutside
+    }
+    fn failed(&self) -> bool {
+        self.lost.get()
+    }
+    fn why_failed(&self, report: &mut dyn FnMut(fmt::Arguments<'_>)) {
+        if self.lost.get() {
+            report(format_args!("host directory {}: its tree can't be had", self.dir.path()));
+        }
     }
 }
 
@@ -257,8 +294,8 @@ impl From<&'static Host> for Mounted {
 /// exits (a change it made shows before its run ends). Keeps the kernel
 /// up, since a change can come from outside.
 impl Subsystem for Host {
-    /// True if it holds a new tree, or answers came: the graph has a step
-    /// to take, or a thread to run.
+    /// True if it became ready or stopped being it: the graph has a step
+    /// to take.
     fn poll(&self) -> bool {
         self.check()
     }
@@ -272,99 +309,109 @@ impl Subsystem for Host {
     }
 }
 
-/// Lists a host directory's directories from xtask's listings.
-struct Lister {
-    /// The directory's tag, for its files.
+/// A host directory's files, as xtask serves them.
+#[derive(Clone, Copy)]
+struct HostFiles {
     tag: &'static [u8],
+    /// Set once a file couldn't be read.
+    unreadable: &'static Cell<bool>,
 }
 
-impl Listing for Lister {
-    /// Waits for xtask's answer: a listing is asked for once per directory
-    /// and boot, and takes one round trip.
-    fn list(&self, path: &[u8], hash: &[u8; 32]) -> Vec<(Rc<[u8]>, Listed)> {
-        let text = {
-            let mut l = link().borrow_mut();
-            let answered = l.ask(LIST, &[hash]);
-            l.wait(answered)
-        };
-        let Some(text) = text else {
-            purebin_machine::klog!(
-                "host directory: no listing {} (/{})",
-                hex(hash),
-                str::from_utf8(path).unwrap_or("?")
-            );
-            return Vec::new();
-        };
-        let mut out = Vec::new();
-        for line in text.split(|&b| b == b'\n').filter(|l| !l.is_empty()) {
-            let f: Vec<Vec<u8>> = line.split(|&b| b == b'\t').map(unescape).collect();
-            let entry = match (&f[0][..], f.len()) {
-                (b"f", 4) => {
-                    let (Some(size), Some(sha)) = (
-                        str::from_utf8(&f[2]).ok().and_then(|s| s.parse().ok()),
-                        unhex(&f[3]),
-                    ) else {
-                        continue;
-                    };
-                    let file = if path.is_empty() {
-                        f[1].clone()
-                    } else {
-                        [path, b"/", &f[1]].concat()
-                    };
-                    Listed::File {
-                        size,
-                        sha,
-                        fetch: read(self.tag, file, sha).boxed_local().shared(),
+impl HostFiles {
+    /// The directory at `path` whose hash is `hash`: its listing, then its
+    /// directories', asked for at once. What didn't change is taken from
+    /// `had`, what was there before. [`Lost`] if a listing can't be had or
+    /// doesn't match its hash.
+    fn tree(
+        self,
+        path: Vec<u8>,
+        hash: [u8; 32],
+        had: Option<Tree>,
+    ) -> LocalBoxFuture<'static, Result<Tree, Lost>> {
+        async move {
+            if let Some(had) = had.as_ref().filter(|t| t.hash() == hash) {
+                return Ok(had.clone());
+            }
+            let answered = link().borrow_mut().ask(LIST, &[&hash]);
+            let listing = answered.await.ok().flatten().unwrap_or_default();
+            let mut tree = TreeBuilder::new();
+            let mut dirs = Vec::new();
+            for line in listing.split(|&b| b == b'\n').filter(|l| !l.is_empty()) {
+                let f: Vec<Vec<u8>> = line.split(|&b| b == b'\t').map(unescape).collect();
+                // A line that says something else is missing from the hash.
+                match &f[..] {
+                    [kind, name, size, sha] if kind == b"f" => {
+                        let size = str::from_utf8(size).ok().and_then(|s| s.parse().ok());
+                        if let (Some(size), Some(sha)) = (size, unhex(sha)) {
+                            let bytes = self.read(join(&path, name), sha);
+                            tree.file_fetched(name, size, sha, bytes.boxed_local().shared());
+                        }
                     }
+                    [kind, name, hash] if kind == b"d" => {
+                        if let Some(hash) = unhex(hash) {
+                            let had = had.as_ref().filter(|t| t.contains(name)).map(|t| t.at(name));
+                            let dir = self.tree(join(&path, name), hash, had);
+                            let name = name.clone();
+                            dirs.push(async move { Ok((name, dir.await?)) });
+                        }
+                    }
+                    [kind, name, target] if kind == b"l" => tree.symlink(name, target),
+                    _ => {}
                 }
-                (b"d", 3) => {
-                    let Some(h) = unhex(&f[2]) else { continue };
-                    Listed::Dir(h)
-                }
-                (b"l", 3) => Listed::Link(Rc::from(&f[2][..])),
-                _ => continue,
-            };
-            out.push((Rc::from(&f[1][..]), entry));
+            }
+            for (name, dir) in try_join_all(dirs).await? {
+                tree.tree(name, dir);
+            }
+            let tree = tree.finish();
+            if tree.hash() != hash {
+                purebin_machine::klog!(
+                    "host directory: the listing of /{} is missing or doesn't match its hash {}",
+                    str::from_utf8(&path).unwrap_or("?"),
+                    hash::hex(&hash)
+                );
+                return Err(Lost);
+            }
+            Ok(tree)
         }
-        out
+        .boxed_local()
+    }
+
+    /// The bytes of the file at `path`, read when a program opens it: asks
+    /// xtask for them, by their hash, and is pending until they come. The
+    /// thread opening the file waits without holding up the kernel.
+    async fn read(self, path: Vec<u8>, sha: [u8; 32]) -> Result<Bytes, Lost> {
+        let answered = {
+            let tag = [&[self.tag.len() as u8][..], self.tag].concat();
+            link().borrow_mut().ask(GET, &[&sha, &tag, &path])
+        };
+        // The host subsystem takes in answers as they come (`Host::check`).
+        match answered.await {
+            Ok(Some(d)) => return Bytes::copy_of(&d).ok_or(Lost),
+            Ok(None) => {}
+            Err(Canceled) => return Err(Lost),
+        }
+        // Changed since its root was hashed: what reads it would mix two
+        // states of the directory.
+        self.unreadable.set(true);
+        purebin_machine::klog!(
+            "host directory: /{} changed since it was listed",
+            str::from_utf8(&path).unwrap_or("?")
+        );
+        if let Some(p) = process::try_current_process()
+            && p.is_running()
+        {
+            p.abort("a host file changed while it was read", true);
+        }
+        Err(Lost)
     }
 }
 
-/// A file of a host directory, read when a program opens it: asks xtask
-/// for the bytes, by their hash, and is pending until they come. The
-/// thread opening the file waits without holding up the kernel.
-async fn read(tag: &'static [u8], path: Vec<u8>, sha: [u8; 32]) -> Result<Bytes, Lost> {
-    let answered = {
-        let tag = [&[tag.len() as u8][..], tag].concat();
-        link().borrow_mut().ask(GET, &[&sha, &tag, &path])
-    };
-    // The host subsystem takes in answers as they come (`Host::check`).
-    match answered.await {
-        Ok(Some(d)) => return Bytes::copy_of(&d).ok_or(Lost),
-        Ok(None) => {}
-        Err(Canceled) => return Err(Lost),
+/// The entry `name` of the directory at `path`, `b""` for the root.
+fn join(path: &[u8], name: &[u8]) -> Vec<u8> {
+    match path {
+        b"" => name.to_vec(),
+        _ => [path, b"/", name].concat(),
     }
-    // Changed since its root was hashed: what reads it would mix two
-    // states of the directory.
-    purebin_machine::klog!(
-        "host directory: /{} changed since it was listed",
-        str::from_utf8(&path).unwrap_or("?")
-    );
-    if let Some(p) = process::try_current_process()
-        && p.is_running()
-    {
-        p.abort("a host file changed while it was read", true);
-    }
-    Err(Lost)
-}
-
-fn hex(b: &[u8]) -> String {
-    use core::fmt::Write;
-    let mut s = String::new();
-    for x in b {
-        let _ = write!(s, "{x:02x}");
-    }
-    s
 }
 
 fn unhex(s: &[u8]) -> Option<[u8; 32]> {

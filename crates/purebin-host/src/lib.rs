@@ -25,13 +25,18 @@
 //! before they're sent. It sends each directory's root when the kernel
 //! connects and whenever the tree changed.
 //!
-//! The variable holds the tree of the last root xtask sent
-//! ([`Tree::listed`](purebin_posix::fs::Tree::listed)). A directory is
-//! listed on the first look inside, waiting for the answer (one round
-//! trip). A file's bytes are asked for when a program opens it, and the
-//! program waits for them without holding up the kernel. A new root is
-//! taken while the kernel polls and whenever a program exits; it's a new
-//! tree, and runs that read what changed run again.
+//! The variable holds the tree of the last root xtask sent, whole: for a
+//! new root, the kernel asks for the listings of the directories that
+//! changed, all at once, and the variable isn't ready until they came.
+//! What reads it (a map, a run deciding) waits as for any input, and never
+//! sees a part of a tree. If a listing can't be had, the variable has
+//! failed, and what needs it is behind that failure, until the next root.
+//! [`Host::new`] waits for the first tree. A new root is taken while the
+//! kernel polls and whenever a program exits; runs that read what changed
+//! run again.
+//!
+//! A file's bytes are asked for when a program opens it, and the program
+//! waits for them without holding up the kernel.
 //!
 //! Programs see what a tree shows: files and directories 0755 (the host's
 //! `x` bits aren't kept), links 0777, owned by root, listings sorted by
@@ -39,7 +44,9 @@
 //! program should depend on contents, not on when they were written. Sockets and pipes
 //! aren't there.
 //!
-//! Shortcuts: a file is copied into RAM when opened. A file that changed
+//! Shortcuts: every directory is listed, also those nothing looks into
+//! (a directory of many thousands may want a list command). A file is
+//! copied into RAM when opened. A file that changed
 //! after its tree was hashed doesn't have its hash: xtask has none to send,
 //! the process reading it is aborted (`Process::abort`), and a tool's run
 //! retries it, by then with the new root. A change xtask learns of late

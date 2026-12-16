@@ -79,7 +79,7 @@ use ram::Ram;
 pub use reads::{ReadSet, Reads};
 pub use source::Source;
 pub use tree::{
-    Coming, Fetch, Item, Listed, Listing, Lost, Tree, TreeBuilder, TreeFs,
+    Coming, Fetch, Item, Lost, Tree, TreeBuilder, TreeFs,
 };
 pub use var::{
     AsOne, Held, Hold, LastReady, MadeOf, Overlaid, Subtree, Use, Var, at, cache_as_one, last_ready,
@@ -983,7 +983,7 @@ impl Files {
             |w| {
                 let at = w.full.as_bytes();
                 let view = self.view_tree(&|p, _| under(&p[1..], at) || under(at, &p[1..]));
-                view.at_bytes(&[&b"/"[..], at].concat())
+                view.at([&b"/"[..], at].concat())
             },
         );
         send_tree(tree, dir);
@@ -1012,7 +1012,7 @@ impl Files {
 
     /// Shares what is at normalized path `p` in the input mounted there into
     /// `b` at `at`. False if there's no input there.
-    fn input_entry(&self, p: &[u8], at: &str, b: &mut TreeBuilder) -> bool {
+    fn input_entry(&self, p: &[u8], at: &[u8], b: &mut TreeBuilder) -> bool {
         self.with_mount_at(p, |m| {
             m.shows
                 .is_some_and(|s| b.entry_of(at, &s.tree(), &p[m.at.as_bytes().len()..]))

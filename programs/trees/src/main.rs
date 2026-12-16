@@ -23,7 +23,7 @@ use purebin_machine::syscall::{Ctx, Errno, SysResult};
 use purebin_machine::{Bytes, Failure, Kernel, Process, hash, println};
 use purebin_posix::fd::{Fds, S_IFDIR, S_IFLNK};
 use purebin_posix::fs::{
-    Access, FileSystem, Fetch, Files, Item, Listed, Listing, Lost, Source, Tree,
+    Access, FileSystem, Fetch, Files, Item, Lost, Source, Tree,
     TreeBuilder, TreeFs, Var,
 };
 use purebin_posix::{fd, mem, process};
@@ -311,7 +311,10 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
 
     // Names are bytes: two that aren't UTF-8 walk as two paths, each its
     // own (a host directory's listing can hold such names).
-    let odd = Tree::listed(Bytes2::hash(), Rc::new(Bytes2));
+    let mut odd = TreeBuilder::new();
+    odd.symlink(b"\xfe", b"t");
+    odd.symlink(b"\xff", b"t");
+    let odd = odd.finish();
     let paths: Vec<Vec<u8>> = odd.walk().into_iter().map(|(p, _)| p).collect();
     println!(
         "names that aren't UTF-8, walked: {}",
@@ -360,37 +363,6 @@ fn coming(tree: &Tree) -> (Rc<Cell<bool>>, Fetch<Tree>) {
         false => Poll::Pending,
     });
     (came, contents.boxed_local().shared())
-}
-
-/// A directory of two links, named by bytes that aren't UTF-8.
-struct Bytes2;
-
-impl Bytes2 {
-    const NAMES: [&'static [u8]; 2] = [b"\xfe", b"\xff"];
-
-    /// Its hash, as a tree hashes a directory: each name and its entry's.
-    fn hash() -> [u8; 32] {
-        let mut link = hash::Sha256::new();
-        link.update(b"l\0t");
-        let link = link.finish();
-        let mut h = hash::Sha256::new();
-        h.update(b"d\0");
-        for name in Bytes2::NAMES {
-            h.update(name);
-            h.update(b"\0");
-            h.update(&link);
-        }
-        h.finish()
-    }
-}
-
-impl Listing for Bytes2 {
-    fn list(&self, _path: &[u8], _hash: &[u8; 32]) -> Vec<(Rc<[u8]>, Listed)> {
-        Bytes2::NAMES
-            .iter()
-            .map(|n| (Rc::from(*n), Listed::Link(Rc::from(&b"t"[..]))))
-            .collect()
-    }
 }
 
 /// What the program here (musl, stdio) calls.

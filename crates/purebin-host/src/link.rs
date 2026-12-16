@@ -29,9 +29,9 @@ use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
-use futures_channel::oneshot::{self, Canceled, Receiver, Sender};
+use futures_channel::oneshot::{self, Receiver, Sender};
 use purebin_machine::virtio::Hal;
-use purebin_machine::{KernelLocked, clock, virtio};
+use purebin_machine::{KernelLocked, virtio};
 use virtio_drivers::queue::VirtQueue;
 use virtio_drivers::transport::mmio::MmioTransport;
 use virtio_drivers::transport::{DeviceType, Transport};
@@ -57,10 +57,6 @@ const QUEUE: usize = 16;
 /// Port 0's queues.
 const RECEIVE_Q: u16 = 0;
 const TRANSMIT_Q: u16 = 1;
-
-/// How long (ns) a request waited for synchronously may take before the
-/// channel is taken to be gone.
-const WAIT_NS: u64 = 30_000_000_000;
 
 bitflags::bitflags! {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -242,42 +238,8 @@ impl Link {
         came
     }
 
-    /// Waits for a request's answer, polling. `None` if xtask had none,
-    /// or none came.
-    pub(crate) fn wait(&mut self, mut answered: Receiver<Option<Vec<u8>>>) -> Option<Vec<u8>> {
-        let since = clock::uptime_ns();
-        loop {
-            self.poll();
-            match answered.try_recv() {
-                Ok(Some(answer)) => return answer,
-                Ok(None) => {}
-                Err(Canceled) => return None,
-            }
-            if clock::uptime_ns() > since + WAIT_NS {
-                purebin_machine::klog!("host directories: no answer from xtask");
-                return None;
-            }
-            core::hint::spin_loop();
-        }
-    }
-
     /// Directory `tag`'s last root, if one came.
     pub(crate) fn root(&self, tag: &[u8]) -> Option<[u8; 32]> {
         self.roots.get(tag).copied()
-    }
-
-    /// Waits for directory `tag`'s first root.
-    pub(crate) fn first_root(&mut self, tag: &[u8]) -> Option<[u8; 32]> {
-        let since = clock::uptime_ns();
-        loop {
-            self.poll();
-            if let Some(r) = self.root(tag) {
-                return Some(r);
-            }
-            if clock::uptime_ns() > since + WAIT_NS {
-                return None;
-            }
-            core::hint::spin_loop();
-        }
     }
 }

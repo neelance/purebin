@@ -411,7 +411,6 @@ impl Files {
                 continue; // written in place
             }
             let abs = [&b"/"[..], &p].concat();
-            let at = String::from_utf8_lossy(&abs);
             let layered = match layer.at(&p) {
                 Layered::Entry(n) => Some(n),
                 _ => None,
@@ -429,23 +428,23 @@ impl Files {
                         .any(|m| m.at.as_bytes() != p && under(m.at.as_bytes(), &p))
                 {
                     // Nothing written in it: the input's, shared.
-                    any |= self.input_entry(&p, &at, b);
+                    any |= self.input_entry(&p, &abs, b);
                     continue;
                 }
                 let made = layered.is_some_and(|n| layer.made(n));
                 let below = self.collect(&p, keep, b);
                 if made && !below {
-                    b.dir(&at);
+                    b.dir(&abs);
                 }
                 any |= made || below;
             } else if let Some(target) = fs.readlink(node) {
-                b.symlink(&at, &target);
+                b.symlink(&abs, &target);
                 any = true;
             } else {
                 if layered.is_none() {
                     // The input's file, shared. Its bytes needn't be here
                     // (a cache hit's are fetched when opened).
-                    if self.input_entry(&p, &at, b) {
+                    if self.input_entry(&p, &abs, b) {
                         any = true;
                         continue;
                     }
@@ -453,7 +452,7 @@ impl Files {
                 // A file the run wrote: the layer has its bytes. (An
                 // input's is its tree's entry, above.)
                 let bytes = fs.contents(node).expect("a file the run wrote has its bytes");
-                b.file_bytes(&at, bytes);
+                b.file_bytes(&abs, bytes);
                 any = true;
             }
         }
