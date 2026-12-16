@@ -1,10 +1,10 @@
 //! Kernel for a tool's limit on executions at once
 //! (`Tool::max_executions`). `nap` (`user/nap.rs`) sleeps, then writes a
 //! file; while it sleeps the kernel starts the next run that must execute.
-//! There are two tools of it, one limited to two at once and one with room
-//! for all, each with four runs that all execute (no cache). Their setup
-//! puts them in `/work`, also a process that reuses an image set up for an
-//! earlier run. See NOTES.md.
+//! There are two tools of it, one limited to two at once (two of its runs
+//! are of a stage made from it) and one with room for all, each with four
+//! runs that all execute (no cache). Their setup puts them in `/work`, also
+//! a process that reuses an image set up for an earlier run. See NOTES.md.
 
 #![no_std]
 #![no_main]
@@ -19,7 +19,7 @@ use purebin_machine::{Failure, Kernel, Process, println};
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{Files, Tree, Var};
 use purebin_posix::{fd, mem, process, thread};
-use purebin_run::Tool;
+use purebin_run::{Run, Tool};
 
 purebin_machine::entry!(setup);
 
@@ -37,9 +37,17 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
         .mount("/", Tree::empty().dir("/work"))
         .mount_read_only("/bin", Tree::empty().file("/nap", NAP))
         .max_executions(ALL);
-    let mut codes = [limited.run(&["a"]); 8];
+    // A stage made from it, under the same limit.
+    let below = limited.named("nap below");
+    let limited_runs = [
+        limited.run(&["a"]),
+        limited.run(&["b"]),
+        below.run(&["c"]),
+        below.run(&["d"]),
+    ];
+    let mut codes = [limited_runs[0]; 8];
     for (i, name) in ["a", "b", "c", "d"].into_iter().enumerate() {
-        codes[i] = limited.run(&[name]);
+        codes[i] = limited_runs[i];
         codes[4 + i] = free.run(&[name]);
     }
     async move {
@@ -54,19 +62,17 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
             free.runs(),
             free.most_at_once()
         );
-        let in_work = |tool: &'static Tool| {
+        let in_work = |runs: &[&'static Run]| {
             ["a", "b", "c", "d"]
                 .into_iter()
-                .filter(|n| {
-                    let out = tool.run(&[n]).output().tree();
-                    out.contains(format!("/work/out/{n}"))
-                })
+                .zip(runs)
+                .filter(|(n, run)| run.output().tree().contains(format!("/work/out/{n}")))
                 .count()
         };
         println!(
             "wrote in /work: {} and {} of 4",
-            in_work(limited),
-            in_work(free)
+            in_work(&codes[..ALL]),
+            in_work(&codes[ALL..])
         );
         println!("exit {}", purebin_machine::exit::code(status));
         status

@@ -112,6 +112,13 @@ impl Var for Slot {
 /// The syscall lines a stage adds ([`Tool::new`], [`Tool::setup`]).
 type Setup = dyn Fn(&'static Process, &'static Fds, &'static Files);
 
+/// At most `most` executions at once of the stages under it
+/// ([`Tool::max_executions`]).
+struct Limit {
+    most: usize,
+    executing: Cell<usize>,
+}
+
 /// A stage of a tool ([module docs](self)): what it adds to the stage it's
 /// made from, and what that resolves to along its chain. Lives for the
 /// rest of the boot.
@@ -138,13 +145,10 @@ pub struct Tool {
     /// After an aborted execution: the first wait and the longest (ms),
     /// and how many retries.
     pub(super) retry: (u64, u64, u32),
-    /// The stages on its chain that limit their executions
-    /// ([`max_executions`](Self::max_executions)): its own limits.
-    limits: Vec<&'static Tool>,
-    /// For a stage that limits: how many it allows, and how many of the
-    /// executions below it there are now.
-    limit: Option<usize>,
-    executing: Cell<usize>,
+    /// The limits its executions are under: those set on its chain
+    /// ([`max_executions`](Self::max_executions)), each shared by every
+    /// stage made from the one that set it.
+    limits: Vec<&'static Limit>,
     /// Stages made from it, by what they add and the value's id.
     children: RefCell<BTreeMap<(String, usize), &'static Tool>>,
     /// Its runs by arguments, each made when first asked for.
@@ -407,8 +411,6 @@ impl Tool {
             last: false,
             retry: (super::RETRY_FIRST_MS, super::RETRY_MAX_MS, super::RETRIES),
             limits: Vec::new(),
-            limit: None,
-            executing: Cell::new(0),
             children: RefCell::default(),
             runs: RefCell::default(),
             key: OnceCell::new(),
@@ -459,8 +461,6 @@ impl Tool {
             last: self.last,
             retry: self.retry,
             limits: self.limits.clone(),
-            limit: None,
-            executing: Cell::new(0),
             children: RefCell::default(),
             runs: RefCell::default(),
             key: OnceCell::new(),
@@ -735,7 +735,8 @@ impl Tool {
         assert!(n > 0, "tool {}: at least one execution at once", self.shape.name);
         self.child(alloc::format!("max {n}"), 0, |me| {
             let mut t = me.with_shape(me.shape, None);
-            t.limit = Some(n);
+            let limit = Limit { most: n, executing: Cell::new(0) };
+            t.limits.push(Box::leak(Box::new(limit)));
             t
         })
     }
@@ -743,11 +744,10 @@ impl Tool {
     /// Room for another execution of its runs: under every limit on its
     /// chain, or its shape's default (one per core).
     pub(super) fn has_room(&self) -> bool {
-        if self.limits.is_empty() && self.limit.is_none() {
+        if self.limits.is_empty() {
             self.shape.executing() < cores::count()
         } else {
-            self.limit_chain()
-                .all(|l| l.executing.get() < l.limit.expect("a limit"))
+            self.limits.iter().all(|l| l.executing.get() < l.most)
         }
     }
 
@@ -755,14 +755,6 @@ impl Tool {
     /// ([`start`](Self::start)), if any.
     pub(super) fn startup(&self) -> Option<&'static Run> {
         self.startup.get()
-    }
-
-    /// The limiting stages on its chain, itself included.
-    fn limit_chain(&self) -> impl Iterator<Item = &Tool> {
-        self.limits
-            .iter()
-            .map(|l| &**l)
-            .chain(self.limit.is_some().then_some(self))
     }
 
     /// What reports call it: its [`named`](Self::named) name, else its
@@ -959,7 +951,7 @@ impl Tool {
     /// fresh process, or a clone of its startup.
     pub(super) fn spawn(&'static self, run: &'static Run) -> &'static Worker {
         let w = self.shape.spawn(run, &self.inputs);
-        for l in self.limit_chain() {
+        for l in &self.limits {
             l.executing.set(l.executing.get() + 1);
         }
         w
@@ -1471,7 +1463,7 @@ impl Worker {
 
     fn end_execution(&self) -> Option<(&'static Process, &'static Run)> {
         let ended = self.execution.borrow_mut().take()?;
-        for l in ended.1.tool.limit_chain() {
+        for l in &ended.1.tool.limits {
             l.executing.set(l.executing.get() - 1);
         }
         set_executing(ended.0, None);
