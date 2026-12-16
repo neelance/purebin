@@ -1567,7 +1567,14 @@ impl Load for TreeLoad {
                 let hash = match self.at_record(path) {
                     Poll::Pending => return Poll::Pending,
                     Poll::Ready(None) => return whole(),
-                    Poll::Ready(Some(hash)) => hash,
+                    // Nothing, or an empty directory: the hash says it all.
+                    Poll::Ready(Some(hash)) => match [Tree::nothing(), Tree::empty()]
+                        .into_iter()
+                        .find(|t| t.hash() == hash)
+                    {
+                        Some(tree) => return Poll::Ready(Ok(tree)),
+                        None => hash,
+                    },
                 };
                 let part = self
                     .cache

@@ -18,7 +18,9 @@ hides it. It's identified by what it holds, a named layer's too, and
 the same whether it was asked for before a layer came or after. Of three
 layers, a file in the middle one hides the bottom's directory, and the
 top's directory there hides the file. With a middle layer to come, what
-is at any path is to come. Two thousand
+is at any path is to come. A layer to come that turns out to hold
+nothing has no part in the overlay's identity, as if it had been known;
+an empty directory over one is all the overlay holds. Two thousand
 layers folded one at a time make one flat overlay (nested, they
 overflowed the kernel's stack). A tree whose contents come later (`Tree::stored`,
 with a `Load` of the harness's that holds them back until told): the

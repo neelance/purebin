@@ -32,14 +32,19 @@ and the input at `/in/src`. The input moves through three versions
 
 Then a part that is only compared. `part` (`user/part.rs`) copies its
 input to `/outside.txt` and writes the same `/out/big.bin` for every
-input. Its consumer (`sum` again) is given its `/out`, and its `/none`,
-where nothing is, each cached as one. The input moves through three
+input. Its consumer (`sum` again) is given its `/out` with its `/none`,
+where nothing is, over it, and `/none` on its own, each cached as one.
+The overlay's identity is `/out`'s, whether `part` just executed (the
+empty layer is seen to be) or hit (its hash says so). The input moves through three
 versions: `part` executes for each, its consumer only for the first, as
 `/out` stays the same, so the later outputs' `/out` is never read. Back
 at the first version and then the second, this boot's results forgotten
 each time, `part` hits: the hash of each output's `/out` and `/none` was
 kept when the consumer decided by it (`Use::Identity`), not only when it
-read it. Without that, `part` executes again, in every boot.
+read it. Without that, `part` executes again, in every boot. Last, the
+consumer's other input changes (`more`, at `/in/more`), with `part` at its
+third version: the consumer executes, and `part` still hits, as
+`/out`'s contents are stored under their hash and nothing's are known.
 
 `expected.txt` is the kernel's output (checked by hand: the counts of
 each phase after a forgotten result).

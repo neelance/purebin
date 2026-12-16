@@ -20,3 +20,6 @@ part: ran 3x, 0 hits; its consumer: ran 1x, 0 hits
 part: ran 3x, 1 hits; its consumer: ran 1x, 1 hits
 -- part: the second again, results forgotten: its /out was compared
 part: ran 3x, 2 hits; its consumer: ran 1x, 2 hits
+-- part: its consumer's other input, results forgotten
+sum: 2 files, 1572869 bytes, fnv edc6975b98aebc01
+part: ran 3x, 3 hits; its consumer: ran 2x, 2 hits

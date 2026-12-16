@@ -532,34 +532,64 @@ pub(super) fn supplying_layers(layers: &[Tree], path: &[u8]) -> Option<Vec<usize
 enum Has {
     Nothing,
     EmptyDir,
-    /// A directory with something in it, or contents still to come.
+    /// A directory with something in it, or a named one's contents to come.
     Dir,
     /// A file or a link.
     Other,
+    /// Contents to come, of a hash that isn't known or says no more than
+    /// that there's something.
+    Unknown,
 }
 
 impl Has {
-    /// One whose contents are to come counts as a directory.
+    /// By its hash if its contents are to come and that's known. Asks for
+    /// nothing.
     fn of(t: &Tree) -> Has {
-        if t.pending() {
+        if !t.pending() {
+            return match t.root() {
+                None => Has::Nothing,
+                Some(e @ Entry::Dir(_)) if e.hash() == Tree::empty().hash() => Has::EmptyDir,
+                Some(Entry::Dir(_)) => Has::Dir,
+                Some(_) => Has::Other,
+            };
+        }
+        if t.name().is_some() {
             return Has::Dir;
         }
-        match t.root() {
-            None => Has::Nothing,
-            Some(e @ Entry::Dir(_)) if e.hash() == Tree::empty().hash() => Has::EmptyDir,
-            Some(Entry::Dir(_)) => Has::Dir,
-            Some(_) => Has::Other,
+        let hash = t.later.as_ref().and_then(|l| match &l.how {
+            How::Stored(hash, _) => Some(*hash),
+            _ => l.hash.get().copied(),
+        });
+        match hash {
+            Some(h) if h == nothing_hash() => Has::Nothing,
+            Some(h) if h == Tree::empty().hash() => Has::EmptyDir,
+            _ => Has::Unknown,
         }
     }
 }
 
-/// Which of an overlay's layers (bottom first; each unnamed and here,
-/// and what it holds) it keeps, bottom first: the rule of
-/// [`Tree::overlay`]. An unnamed layer that is nothing goes, and an
-/// unnamed empty directory under a kept layer, or right over a directory.
-/// The bottom one of layers that hold something is kept.
+/// What [`kept`] looks at of `layers`, an [unknown](Has::Unknown) one
+/// taken for `unknown`.
+fn shapes(layers: &[Tree], unknown: Has) -> Vec<(bool, Has)> {
+    let has = |t| match Has::of(t) {
+        Has::Unknown => unknown,
+        has => has,
+    };
+    layers
+        .iter()
+        .map(|t| (matches!(t.id, Id::Merkle), has(t)))
+        .collect()
+}
+
+/// Which of an overlay's layers (bottom first; each unnamed or not, and
+/// what it holds) add something, bottom first: the rule of
+/// [`Tree::overlay`]. An unnamed layer that is nothing doesn't, nor an
+/// unnamed empty directory under one that does, or right over a directory.
+/// The bottom one of layers that hold something does. One that may is
+/// among them.
 fn kept(layers: &[(bool, Has)]) -> Vec<usize> {
     let mut kept: Vec<usize> = Vec::new(); // top first
+    let mut sure = false; // one kept holds something
     for (i, &(unnamed, has)) in layers.iter().enumerate().rev() {
         if unnamed {
             match has {
@@ -567,13 +597,14 @@ fn kept(layers: &[(bool, Has)]) -> Vec<usize> {
                 Has::EmptyDir => {
                     let below = layers[..i].iter().rev().find(|(_, h)| *h != Has::Nothing);
                     let dir = |h: Has| matches!(h, Has::EmptyDir | Has::Dir);
-                    if !kept.is_empty() || below.is_some_and(|(_, h)| dir(*h)) {
+                    if sure || below.is_some_and(|(_, h)| dir(*h)) {
                         continue;
                     }
                 }
-                Has::Dir | Has::Other => {}
+                Has::Dir | Has::Other | Has::Unknown => {}
             }
         }
+        sure |= !matches!(has, Has::Nothing | Has::Unknown);
         kept.push(i);
     }
     kept.reverse();
@@ -847,23 +878,37 @@ impl Tree {
     }
 
     /// What it holds, as a value. A named tree's is `name:<name>`. An
-    /// overlay's is `overlay:<hex>`, a SHA-256 over its layers' identities
-    /// in order, the same however they were grouped. Neither needs
+    /// overlay's is `overlay:<hex>`, a SHA-256 over the identities of its
+    /// layers that add something ([`overlay`](Self::overlay)), in order,
+    /// the same however they were grouped and whether they were here when
+    /// it was made; of one such layer it's that layer's. Neither needs
     /// contents. Any other tree's is
     /// `sha256:<hex>`, its [`hash`](Self::hash).
+    ///
+    /// Shortcut: a layer with something in it still to come counts as a
+    /// directory (its hash doesn't say), so an empty directory over it is
+    /// left out. It's a run's output or a directory of one.
     pub fn identity(&self) -> String {
         match &self.id {
             Id::Named(n) => alloc::format!("name:{}", n.name),
             Id::Merkle => alloc::format!("sha256:{}", hash::hex(&self.hash())),
             Id::Overlay(o) => {
                 o.id.get_or_init(|| {
+                    // Known first: then each one's hash says if it's empty.
+                    let ids: Vec<String> = o.layers.iter().map(Tree::identity).collect();
+                    let keep = kept(&shapes(&o.layers, Has::Dir));
+                    match keep[..] {
+                        [] => return Tree::nothing().identity(),
+                        [one] => return ids[one].clone(),
+                        _ => {}
+                    }
                     let mut h = Sha256::new();
                     h.update(b"o\0");
-                    for (i, l) in o.layers.iter().enumerate() {
+                    for (i, &k) in keep.iter().enumerate() {
                         if i > 0 {
                             h.update(b"\0");
                         }
-                        h.update(l.identity().as_bytes());
+                        h.update(ids[k].as_bytes());
                     }
                     alloc::format!("overlay:{}", hash::hex(&h.finish()))
                 })
@@ -873,17 +918,12 @@ impl Tree {
     }
 
     /// The overlay of `layers` (bottom first, none an overlay), whose root
-    /// is `root` if known. Layers that add nothing go ([`kept`]).
-    /// Shortcut: a layer whose contents are to come counts as a directory
-    /// (they're a run's output, or a stored tree), so which layers go
-    /// doesn't change when they come, nor does the identity. Of none left
+    /// is `root` if known. Layers known to add nothing go ([`kept`]); one
+    /// that turns out to stays, without a part in the identity
+    /// ([`identity`](Self::identity)). Of none left
     /// it's nothing, of one that layer itself.
     fn layered(layers: Vec<Tree>, root: Option<Option<Entry>>) -> Tree {
-        let shapes: Vec<(bool, Has)> = layers
-            .iter()
-            .map(|t| (matches!(t.id, Id::Merkle) && !t.pending(), Has::of(t)))
-            .collect();
-        let keep = kept(&shapes);
+        let keep = kept(&shapes(&layers, Has::Unknown));
         let mut layers: Vec<Option<Tree>> = layers.into_iter().map(Some).collect();
         let mut kept: Vec<Tree> = keep.iter().filter_map(|&k| layers[k].take()).collect();
         match kept.len() {

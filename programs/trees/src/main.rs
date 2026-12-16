@@ -216,6 +216,24 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
         waiting.hash() == three.hash()
     );
 
+    // Layers that turn out to hold nothing: their overlay is identified as
+    // without them, as if they had been here from the start. An empty
+    // directory over one isn't left out: it's all there is.
+    let late = Rc::new(Late(Cell::new(false), t2.clone()));
+    let nothing = Tree::stored(t2.hash(), late.clone()).at("/none");
+    let (over, dir) = (
+        Tree::overlay(&[upper.clone(), nothing.clone()]),
+        Tree::overlay(&[nothing, Tree::empty()]),
+    );
+    late.0.set(true);
+    let here = over.here() == Poll::Ready(Ok(())) && dir.here() == Poll::Ready(Ok(()));
+    println!(
+        "a layer to come, then nothing: here {}, identified as without it {}; under an empty directory, that {}",
+        here,
+        over.identity() == upper.identity(),
+        dir.hash() == Tree::empty().hash() && dir.identity() == Tree::empty().identity()
+    );
+
     // Two thousand layers, folded one at a time as a chain of runs does:
     // a flat overlay, looked into and dropped without going deep (nested,
     // they overflowed the kernel's stack).

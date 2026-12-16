@@ -69,7 +69,8 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
         )
         .run(&[]);
     // `part`'s output changes with its input outside `/out` only. Its
-    // consumer is given `/out`, and `/none`, where nothing is.
+    // consumer is given `/out`, and `/none`, where nothing is: over `/out`
+    // and on its own.
     let part_input = Source::new();
     let part_version = |text| Tree::empty().file("/part.txt", text);
     part_input.set(part_version(b"0\n"));
@@ -80,8 +81,17 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
             Tree::empty().file("/part", purebin_machine::include_aligned!("../bin/part")),
         )
         .run(&[]);
+    let more = Source::new();
+    more.set(Tree::empty());
     let compares = Tool::new(k, "/bin/sum", c_syscalls)
-        .mount("/in", fs::cache_as_one(part.output().at("/out")))
+        .mount(
+            "/in",
+            fs::cache_as_one(fs::overlay(&[
+                part.output().at("/out"),
+                part.output().at("/none"),
+            ])),
+        )
+        .mount("/in/more", more)
         .mount("/none", fs::cache_as_one(part.output().at("/none")))
         .mount_read_only(
             "/bin",
@@ -148,6 +158,18 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
                 compares.hits()
             );
         }
+        println!("-- part: its consumer's other input, results forgotten");
+        cache.evict(b"none");
+        more.set(Tree::empty().file("/more.txt", b"more\n"));
+        part_input.set(part_version(b"2\n"));
+        purebin_run::wait(compares).await?;
+        println!(
+            "part: ran {}x, {} hits; its consumer: ran {}x, {} hits",
+            part.executions(),
+            part.hits(),
+            compares.executions(),
+            compares.hits()
+        );
         Ok(())
     }
 }
