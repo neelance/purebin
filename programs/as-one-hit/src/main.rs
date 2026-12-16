@@ -13,7 +13,8 @@
 //! Then the same for a part that was only compared, never read: `part`'s
 //! output changes outside its `/out`, so its consumer hits. A later boot
 //! has `part`'s result without executing it. Last, for a folder cut from
-//! an overlay with `part`'s output in it. See NOTES.md.
+//! an overlay with `part`'s output in it. And for a small output, of
+//! whose part nothing is stored. See NOTES.md.
 
 #![no_std]
 #![no_main]
@@ -117,6 +118,27 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
             ),
         )
         .run(&[]);
+    // A small output (`/out/new.txt`, 8 bytes), and a run reading its
+    // `/out`, with an input of its own.
+    let sum_bin = || {
+        Tree::empty().file(
+            "/sum",
+            purebin_machine::include_aligned!("../../cache-trees/bin/sum"),
+        )
+    };
+    let small_input = Source::new(); // whether the file is there before
+    small_input.set(Tree::empty());
+    let small = Tool::new(k, "/bin/sum", c_syscalls)
+        .mount("/out", small_input)
+        .mount_read_only("/bin", sum_bin())
+        .run(&["/out/new.txt"]);
+    let beside = Source::new();
+    beside.set(Tree::empty());
+    let reads_small = Tool::new(k, "/bin/sum", c_syscalls)
+        .mount("/in", small.output().at("/out"))
+        .mount("/in/more", beside)
+        .mount_read_only("/bin", sum_bin())
+        .run(&[]);
     async move {
         let mut edits = edits.into_iter();
         let mut step = 0;
@@ -201,6 +223,33 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
                 part.hits(),
                 cut.executions(),
                 cut.hits()
+            );
+        }
+        let there = Tree::empty().file("/new.txt", b"before\n");
+        let more = Tree::empty().file("/more.txt", b"more\n");
+        for (label, before, more) in [
+            ("a small output: the first version", Tree::empty(), Tree::empty()),
+            ("a small output: its file was there", there, Tree::empty()),
+            (
+                "a small output: the first again, its consumer's other input, results forgotten",
+                Tree::empty(),
+                more,
+            ),
+        ] {
+            println!("-- {label}");
+            cache.evict(b"none");
+            small_input.set(before);
+            beside.set(more);
+            purebin_run::wait(reads_small).await?;
+            // All of it is stored with its result, and a hit reads that.
+            let all = small.output().tree();
+            println!(
+                "small: ran {}x, {} hits; its consumer: ran {}x; stored: all of it {}, its /out {}",
+                small.executions(),
+                small.hits(),
+                reads_small.executions(),
+                cache.contents_kept(&all.hash()),
+                cache.contents_kept(&all.at("/out").hash())
             );
         }
         Ok(())

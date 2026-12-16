@@ -57,5 +57,17 @@ executes for the second though its `/out` is the same: the overlay is
 another. Back at the first version, this boot's results forgotten, both
 hit: nothing is fetched or made again to learn the folder's identity.
 
+Last, a small output: `small` (`sum` with an argument, which writes that
+file) writes `/out/new.txt`, 8 bytes, and `reads_small` (`sum`) reads its
+`/out`. Outputs up to 1 MiB are stored whole with their result and read
+whole with a hit, so nothing is stored of the part (the harness checks:
+`Cache::contents_kept`). A harness whose one run reads thousands of small
+outputs (a map's) would otherwise write three entries for each, in every
+boot, and lookups wait for writes. `small` executes again
+once the file is there before. Back at the first version, this boot's
+results forgotten and the consumer's other input changed, `small` hits
+and the consumer executes over the part of the output read with the
+hit.
+
 `expected.txt` is the kernel's output (checked by hand: the counts of
 each phase after a forgotten result).
