@@ -134,29 +134,28 @@
 //! manifests' chunks) are kept for the boot and read once.
 //!
 //! **Trees.** A hit's tree is known by its hash alone
-//! (`Tree::stored_in_parts`). A run that needs it, to decide or to
-//! execute, waits while its manifest is read (`Cache::trees`). What the
-//! host lost, a manifest or a blob, is made again while whoever needs it
-//! goes on waiting: a run with that output executes again
-//! (`Run::make_again`), and what was wanted is found in its new output by
-//! hash (`Again`), whatever else that output has. Only if it isn't there,
-//! or no run makes that tree any more, can it not be had: the program
-//! waiting for it is aborted if its input is another tree by now, and its
-//! run decides again for that one, else its call fails with `EIO`
-//! (`programs/lost-blob`, `programs/lost-again`). A result whose tree lost
-//! something is a miss for whoever asks after that, until it's stored
-//! again. A tree read has its files by hash and size, so
-//! its hash, and what runs read of it, are known without their bytes. A
-//! blob (a pack, a large file) is read when a program opens one of its
-//! files, and the open waits (`purebin_posix::fs::Fetch`). The
-//! harness reads files without waiting (`Tree::read`), so it's given a
-//! tree once all of it is here (`purebin_run::tree`). A tree read from
-//! the host, or a part of one (a hit's output an execution uses), is
-//! stored again by its manifest's lines under that part's path, which say
-//! where its files are, not by their bytes: the cache keeps the manifests
-//! it read for the boot. Any other tree is stored by its files' bytes: a
-//! run's output holds what it wrote, with its bytes. A tree mixing the
-//! two is stored only if all its bytes are here, else not (`EIO`).
+//! (`Tree::stored_in_parts`). A run that needs it, to decide or to execute,
+//! waits while its manifest is read (`Cache::trees`). What the host lost, a
+//! manifest or a blob, is made again while whoever needs it goes on
+//! waiting: a run with that output executes again (`Run::make_again`), and
+//! what was wanted is found in its new output by hash (`Again`), whatever
+//! else that output has. Only if it isn't there, or no run makes that tree
+//! any more, can it not be had: the program waiting for it is aborted if
+//! its input is another tree by now, and its run decides again for that
+//! one, else its call fails with `EIO` (`programs/lost-blob`,
+//! `programs/lost-again`). A result whose tree can't be had is a miss from
+//! then on, until it's stored again. A tree read has its files by hash and
+//! size, so its hash, and what runs read of it, are known without their
+//! bytes. A blob (a pack, a large file) is read when a program opens one of
+//! its files, and the open waits (`purebin_posix::fs::Fetch`). The harness
+//! reads files without waiting (`Tree::read`), so it's given a tree once
+//! all of it is here (`purebin_run::tree`). A tree read from the host, or a
+//! part of one (a hit's output an execution uses), is stored again by its
+//! manifest's lines under that part's path, which say where its files are,
+//! not by their bytes: the cache keeps the manifests it read for the boot.
+//! Any other tree is stored by its files' bytes: a run's output holds what
+//! it wrote, with its bytes. A tree mixing the two is stored only if all
+//! its bytes are here, else not (`EIO`).
 //!
 //! Shortcuts:
 //! - The kernel image hash changes with every rebuild of the kernel, so a
@@ -295,8 +294,9 @@ pub struct Cache {
     shared: RefCell<BTreeMap<Vec<u8>, Rc<Vec<u8>>>>,
     /// Results read or stored, by level-2 key. Their trees are in `trees`.
     results: RefCell<BTreeMap<Vec<u8>, Stored>>,
-    /// Blobs found missing or damaged this boot, by hash. A result whose
-    /// tree needs one is no hit.
+    /// Blobs found missing or damaged this boot, by hash: a tree whose
+    /// files are in one is stored by its files' bytes, not by where they
+    /// are.
     lost: RefCell<BTreeSet<Vec<u8>>>,
     /// Blobs the host is to act as if it had lost
     /// ([`evict`](Cache::evict)), by hash.
@@ -306,8 +306,8 @@ pub struct Cache {
     /// ([`keep`](Engine::keep)) unless one of those blobs was lost.
     kept: RefCell<BTreeMap<[u8; 32], Vec<Vec<u8>>>>,
     /// The trees stored, by hash: each is read once a boot, or here from the
-    /// start if a run stored it. One found lost stays so until it's stored
-    /// again ([`StoredTree::lost`]).
+    /// start if a run stored it. One that can't be had stays so until it's
+    /// stored again ([`StoredTree::given_up`]).
     trees: RefCell<BTreeMap<[u8; 32], Rc<StoredTree>>>,
     /// The `(hash, path)` records the host has ([`keep`](Engine::keep)).
     kept_at: RefCell<BTreeSet<Vec<u8>>>,
@@ -678,8 +678,8 @@ impl Cache {
         let result = self.results.borrow()[l2].clone();
         let hash = result.output;
         let tree = self.stored(hash);
-        if tree.lost() {
-            return Poll::Ready(None); // its files can't all be had
+        if tree.given_up() {
+            return Poll::Ready(None); // making it again didn't help
         }
         tree.again.made_by(Maker::Run(run));
         Poll::Ready(Some((result, tree.tree())))
@@ -1186,13 +1186,9 @@ impl Cache {
             let bytes = load.clone().map(move |all| all?[index].clone().ok_or(Lost));
             tree.file_fetched(p, file.size as usize, sha, bytes.boxed_local().shared());
         }
-        let hashes: Vec<Vec<u8>> = blobs.keys().cloned().collect();
-        if self.lost_any(&hashes) {
-            return Poll::Ready(None);
-        }
         let from = ReadFrom {
             manifest: r,
-            blobs: hashes,
+            blobs: blobs.into_keys().collect(),
         };
         Poll::Ready(Some((tree.finish(), from)))
     }
@@ -1333,7 +1329,8 @@ impl Cache {
         // Lost, it's stored once it's made again ([`Again::made`]). Made
         // again, what was read of it may still be in a blob that's gone.
         let made = self.trees.borrow().get(&output.hash()).cloned();
-        if made.as_ref().is_some_and(|t| t.lost()) {
+        let from = made.as_ref().and_then(|t| t.from.get());
+        if from.is_some_and(|f| self.lost_any(&f.blobs)) {
             return;
         }
         let made = made.filter(|t| t.from.get().is_none()).and_then(|t| t.here());
@@ -1377,7 +1374,7 @@ impl Cache {
     fn put_stored(&self, tree: StoredTree) {
         let _ = tree.contents.clone().now_or_never(); // here from now on
         let last = self.trees.borrow_mut().insert(tree.again.hash(), Rc::new(tree));
-        if last.is_some_and(|t| t.again.gave_up.get()) {
+        if last.is_some_and(|t| t.given_up()) {
             fs::replaced_lost();
         }
     }
@@ -1429,19 +1426,11 @@ impl Cache {
         }
         let own = self.stored(hash);
         own.again.made_by(Maker::Part(whole.clone(), path.clone()));
-        whole.parts.borrow_mut().insert(hash);
-        let contents = {
-            let whole = whole.clone();
-            async move {
-                match own.contents.clone().await {
-                    Ok(tree) => Ok(tree),
-                    // Not stored on its own: it counts only as a part of the
-                    // whole from now on.
-                    Err(Lost) => {
-                        whole.parts.borrow_mut().remove(&hash);
-                        cut().await
-                    }
-                }
+        let contents = async move {
+            match own.contents.clone().await {
+                Ok(tree) if !own.again.gave_up.get() => Ok(tree),
+                // Not stored on its own, or it lost something.
+                _ => cut().await,
             }
         };
         Ok(Tree::stored_in_parts(
@@ -1465,7 +1454,8 @@ struct Again {
     cache: &'static Cache,
     hash: Cell<[u8; 32]>,
     makers: RefCell<BTreeMap<usize, Maker>>,
-    /// True once something of the tree couldn't be had that way either.
+    /// True once something of the tree couldn't be had that way either, or
+    /// of a part of it.
     gave_up: Cell<bool>,
 }
 
@@ -1512,7 +1502,7 @@ impl Again {
             let hash = self.hash();
             // Since it was lost, perhaps.
             let there = self.cache.trees.borrow().get(&hash).cloned();
-            let there = there.filter(|t| t.from.get().is_none() && !t.lost());
+            let there = there.filter(|t| t.from.get().is_none());
             let tree = match there.and_then(|t| t.here()) {
                 Some(tree) => tree,
                 None => self.make().await?,
@@ -1547,9 +1537,15 @@ impl Again {
         Err(Lost)
     }
 
-    /// Nothing made again holds what was wanted.
+    /// Nothing made again holds what was wanted, so nor does a tree that
+    /// this is a part of.
     fn give_up(&self) -> Lost {
         self.gave_up.set(true);
+        for maker in self.makers.borrow().values() {
+            if let Maker::Part(whole, _) = maker {
+                whole.again.give_up();
+            }
+        }
         Lost
     }
 }
@@ -1561,8 +1557,6 @@ struct StoredTree {
     /// Where they were read from, once they are. None if a run stored them:
     /// their bytes are here.
     from: Rc<OnceCell<ReadFrom>>,
-    /// The parts of it read on their own, by hash.
-    parts: RefCell<BTreeSet<[u8; 32]>>,
 }
 
 /// Where the cache read a tree from: its manifest, and the blobs its files
@@ -1582,7 +1576,6 @@ impl StoredTree {
             again,
             contents: contents.boxed_local().shared(),
             from,
-            parts: RefCell::default(),
         }
     }
 
@@ -1621,19 +1614,14 @@ impl StoredTree {
         })
     }
 
+    /// True once its contents can't be had, or something of them.
+    fn given_up(&self) -> bool {
+        self.again.gave_up.get() || matches!(self.contents.peek(), Some(Err(Lost)))
+    }
+
     /// It, if its contents are here.
     fn here(&self) -> Option<Tree> {
         self.contents.peek().and_then(|t| t.clone().ok())
-    }
-
-    /// True if it can't be had, or a blob its files are in was lost, or
-    /// either is true of a part read on its own.
-    fn lost(&self) -> bool {
-        let cache = self.again.cache;
-        let trees = cache.trees.borrow();
-        matches!(self.contents.peek(), Some(Err(Lost)))
-            || self.from.get().is_some_and(|f| cache.lost_any(&f.blobs))
-            || (self.parts.borrow().iter()).any(|p| trees.get(p).is_some_and(|t| t.lost()))
     }
 }
 
@@ -1782,9 +1770,8 @@ impl Blob {
     /// Its files' bytes from `data`, the blob read (checked against its
     /// hash), or `None` if it's missing or a file's part of it doesn't
     /// have the file's hash. Then none of its files can be had from it, and
-    /// it's recorded lost: a miss for every tree in it this boot, never a
-    /// wrong byte. A part that is the whole blob under the blob's own
-    /// hash (an `f` line) isn't hashed again.
+    /// it's recorded lost: never a wrong byte. A part that is the whole
+    /// blob under the blob's own hash (an `f` line) isn't hashed again.
     fn files(&self, data: Option<&[u8]>) -> Option<Vec<Bytes>> {
         let parts = self.parts.borrow();
         let own = unhex(&self.r.hash);

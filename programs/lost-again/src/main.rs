@@ -36,7 +36,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
         ("the same", &["make"][..], any_time as Setup),
         ("another stamp", &["make", "stamp"], any_time),
         ("all another", &["make", "all"], any_time),
-        ("a failure", &["make", "fail"], two_times),
+        ("a failure", &["make", "fail"], not_the_third_time),
     ]
     .map(|(name, args, setup)| {
         let step = Tool::new(k, "/bin/step", setup)
@@ -83,6 +83,11 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
         // The last one's is behind a failure: the report says it.
         let _ = purebin_run::first_failure(&reads).await;
         report().await;
+
+        println!("-- /make.txt another, for the first version's output");
+        input.set(version(b"1 again", b"fourth\n"));
+        purebin_run::first_failure(&reads).await?;
+        report().await;
         for (name, make, _) in pairs {
             let code = purebin_machine::exit::code(purebin_run::wait(make).await);
             println!("{name}: make hit {}x, exit {code}", make.hits());
@@ -98,13 +103,14 @@ fn any_time(p: &'static Process, fds: &'static Fds, files: &'static Files) {
     purebin_machine::syscalls!(p, { CLOCK_GETTIME => time::clock_gettime });
 }
 
-/// The time can be had only twice.
-fn two_times(p: &'static Process, fds: &'static Fds, files: &'static Files) {
+/// The time can't be had in the third execution. musl asks again after an
+/// error, so that is two calls.
+fn not_the_third_time(p: &'static Process, fds: &'static Fds, files: &'static Files) {
     c_syscalls(p, fds, files);
     purebin_machine::syscalls!(p, {
         CLOCK_GETTIME => |ctx, args| {
             static CALLS: AtomicU32 = AtomicU32::new(0);
-            if CALLS.fetch_add(1, Relaxed) >= 2 {
+            if matches!(CALLS.fetch_add(1, Relaxed), 2 | 3) {
                 return Err(Errno::EPERM);
             }
             time::clock_gettime(ctx, args)

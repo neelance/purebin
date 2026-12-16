@@ -1,7 +1,8 @@
 //! `step make [stamp|fail|all]` reads /src/make.txt and writes /out/big.bin
-//! (1.5 MiB) and /out/stamp.txt: what it read, with an argument the time
-//! after it. big.bin is another for each argument, and with `all` depends on
-//! the time too. It exits with 3 if it can't have the time.
+//! (1.5 MiB) and /out/stamp.txt: the first two bytes it read, with `stamp`
+//! or `all` the time after them. big.bin is another for each argument, and
+//! with `all` depends on the time too. With an argument it exits with 3 if
+//! it can't have the time.
 //!
 //! `step read` reads /in/out/big.bin and /src/read.txt and writes
 //! /read.txt: how many bytes, whether each is as `make` writes it (one
@@ -106,10 +107,13 @@ unsafe extern "C" fn main(argc: c_int, argv: *const *const c_char) -> c_int {
                 return 1;
             }
             put(c"/out/big.bin".as_ptr(), big, BIG);
+            if first == 2 {
+                now = 0; // `fail`: only whether it could be had matters
+            }
             let n = snprintf(
                 line.as_mut_ptr().cast(),
                 line.len(),
-                c"%s%lld\n".as_ptr(),
+                c"%.2s%lld\n".as_ptr(),
                 text.as_ptr(),
                 now,
             );

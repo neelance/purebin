@@ -12,7 +12,12 @@ the same: make ran 3x, read 3x: 1572864 bytes, as written; third
 another stamp: make ran 3x, read 3x: 1572864 bytes, as written; third
 all another: make ran 3x, read 4x: 1572864 bytes, as written; third
 a failure: make ran 3x, read 3x: nothing
+-- /make.txt another, for the first version's output
+the same: make ran 4x, read 4x: 1572864 bytes, as written; fourth
+another stamp: make ran 4x, read 4x: 1572864 bytes, as written; fourth
+all another: make ran 4x, read 5x: 1572864 bytes, as written; fourth
+a failure: make ran 4x, read 4x: 1572864 bytes, as written; fourth
 the same: make hit 1x, exit 0
 another stamp: make hit 1x, exit 0
 all another: make hit 1x, exit 0
-a failure: make hit 1x, exit 3
+a failure: make hit 1x, exit 0
