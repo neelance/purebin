@@ -80,7 +80,7 @@ use purebin_graph::{Node, Step};
 use purebin_machine::{Failure, KernelLocked, clock, hash};
 use purebin_posix::fs;
 use purebin_posix::fs::{
-    FileSystem, Held, Hold, Lost, Mounted, ReadSet, Reads, Subtree, Tree, Use, Var,
+    FileSystem, Held, Hold, Lost, Miss, Mounted, ReadSet, Reads, Subtree, Tree, Use, Var,
 };
 use tool::Worker;
 pub use tool::{Tool, mapping};
@@ -1012,9 +1012,17 @@ impl Run {
             return true;
         };
         let view = input.var().tree().view();
-        match FileSystem::lookup(&view, rel.as_bytes()) {
-            Ok(node) => FileSystem::fetch(&view, node).is_none_or(|f| f.now_or_never().is_some()),
-            Err(_) => true,
+        // Then the directories above it, each once the one before is here.
+        loop {
+            let (Ok(node) | Err(Miss::Contents(node))) = view.lookup(rel.as_bytes()) else {
+                return true;
+            };
+            match view.fetch(node).map(FutureExt::now_or_never) {
+                None => return true,
+                Some(None) => return false,
+                Some(Some(Ok(()))) => {}
+                Some(Some(Err(Lost))) => return true, // its execution says so
+            }
         }
     }
 }
@@ -1187,7 +1195,7 @@ fn observed(var: &dyn Var, shape: &Shape) -> Option<ReadSet> {
         return v.clone();
     }
     let v = Reads::values_in(var, &shape.text);
-    if tree.is_here() || tree.name().is_some() || var.as_one() {
+    if v.is_some() && (tree.is_here() || tree.name().is_some() || var.as_one()) {
         let mut kept = OBSERVED.borrow_mut();
         if kept.len() >= OBSERVED_KEPT {
             kept.clear();

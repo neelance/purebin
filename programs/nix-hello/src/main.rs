@@ -54,6 +54,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
         // Sorted without their hashes, which differ between pins and
         // architectures.
         let mut names: Vec<_> = fs::walk(&store.tree().view())
+            .expect("the store is here")
             .into_iter()
             .map(|(path, _)| path)
             .filter(|path| !path.contains(&b'/'))

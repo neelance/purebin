@@ -37,8 +37,8 @@ use purebin_machine::syscall::{Ctx, Errno};
 
 use super::ram::{CopyUp, Layered};
 use super::{
-    Access, FileSystem, Files, Path, Ram, Tree, TreeBuilder, Walked, is_dir, is_link, join,
-    name_of, parent, under,
+    Access, FileSystem, Files, Miss, Path, Ram, Stopped, Tree, TreeBuilder, Walked, is_dir,
+    is_link, join, name_of, parent, under,
 };
 use crate::fd::{OpenFile, Stat};
 
@@ -68,6 +68,27 @@ pub(super) struct Resolved {
     pub(super) under: Under,
 }
 
+/// What is below the layer at a path: the file system, its node and its
+/// path there.
+type Below = (&'static dyn FileSystem, usize, Path);
+
+/// The node at `rel` of `fs`, or why there's none. `p` is the whole path,
+/// for who waits for what isn't here.
+fn look_in(
+    fs: &'static dyn FileSystem,
+    rel: &Path,
+    p: &[u8],
+) -> Result<Result<usize, Errno>, Stopped> {
+    match fs.lookup(rel.as_bytes()) {
+        Ok(node) => Ok(Ok(node)),
+        Err(Miss::Errno(e)) => Ok(Err(e)),
+        Err(Miss::Contents(node)) => {
+            let at = Path::parse(p)?;
+            Err(Stopped::Contents { fs, node, at })
+        }
+    }
+}
+
 impl Files {
     pub(super) fn layer(&self) -> &'static Ram {
         self.layer.get().expect("Files: the root is mounted first")
@@ -79,7 +100,7 @@ impl Files {
 
     /// Looks up `p` (normalized, links resolved up to it) in the layer if
     /// it covers the mount there, else below as a recorded read.
-    pub(super) fn resolve(&self, p: &[u8]) -> Result<Resolved, Errno> {
+    pub(super) fn resolve(&self, p: &[u8]) -> Result<Resolved, Stopped> {
         let (fs, rel, under) = self.mount_at(p)?;
         if under.overlaid {
             let layer = self.layer();
@@ -98,7 +119,7 @@ impl Files {
                 });
             }
         }
-        let node = fs.lookup(rel.as_bytes());
+        let node = look_in(fs, &rel, p)?;
         if let Some(r) = self.reads(fs) {
             r.looked_up(rel.as_bytes(), node);
         }
@@ -113,25 +134,27 @@ impl Files {
     /// What shows through the layer at `p` (normalized) from below, if
     /// anything: the file system, its node and its path there. Not a
     /// recorded read: the caller's walk recorded it.
-    fn below(&self, p: &[u8]) -> Option<(&'static dyn FileSystem, usize, Path)> {
-        let (fs, rel, under) = self.mount_at(p).ok()?;
+    fn below(&self, p: &[u8]) -> Result<Option<Below>, Stopped> {
+        let (fs, rel, under) = self.mount_at(p)?;
         let layer = self.layer();
         if !under.overlaid || layer.hidden(p) || matches!(layer.at(p), Layered::Whiteout) {
-            return None;
+            return Ok(None);
         }
-        let node = fs.lookup(rel.as_bytes()).ok()?;
-        Some((fs, node, rel))
+        let node = look_in(fs, &rel, p)?;
+        Ok(node.ok().map(|node| (fs, node, rel)))
     }
 
     /// Copies the directories above `p` (normalized) up into the layer.
-    fn copy_up_parents(&self, p: &[u8]) {
+    /// Done twice, it's as done once, so it may wait on the way
+    /// ([`looking`](Files::looking)).
+    fn copy_up_parents(&self, ctx: &mut Ctx<'_>, p: &[u8]) -> Result<(), Errno> {
         let layer = self.layer();
         for (i, _) in p.iter().enumerate().filter(|&(_, &b)| b == b'/') {
             let dir = &p[..i];
             if let Layered::Entry(_) = layer.at(dir) {
                 continue;
             }
-            match self.below(dir) {
+            match self.looking(ctx, || self.below(dir))? {
                 Some((fs, node, _)) => {
                     let st = fs.stat(node);
                     layer.copy_up(dir, CopyUp::Dir, (st.dev, st.ino), st.mtime as u64);
@@ -141,6 +164,7 @@ impl Files {
                 }
             }
         }
+        Ok(())
     }
 
     /// The layer's node for `p` (normalized), copying it up from below if
@@ -153,7 +177,7 @@ impl Files {
         if let Layered::Entry(node) = self.layer().at(p) {
             return Ok(node);
         }
-        let (fs, node, rel) = self.below(p).ok_or(Errno::ENOENT)?;
+        let (fs, node, rel) = self.looking(ctx, || self.below(p))?.ok_or(Errno::ENOENT)?;
         let reads = self.reads(fs);
         let st = fs.stat(node);
         let item = if let Some(target) = fs.readlink(node) {
@@ -172,7 +196,7 @@ impl Files {
                 data: fs.contents(node).ok_or(Errno::EIO)?,
             }
         };
-        self.copy_up_parents(p);
+        self.copy_up_parents(ctx, p)?;
         Ok(self
             .layer()
             .copy_up(p, item, (st.dev, st.ino), st.mtime as u64))
@@ -181,11 +205,11 @@ impl Files {
     /// The path in the layer for a new entry at walked path `w`, its
     /// parent directories copied up. A file system mounted that isn't
     /// under the layer (`/dev`) takes nothing new: `EROFS`.
-    pub(super) fn writable(&self, w: &Walked) -> Result<Path, Errno> {
+    pub(super) fn writable(&self, ctx: &mut Ctx<'_>, w: &Walked) -> Result<Path, Errno> {
         if w.under.read_only || !w.under.overlaid {
             return Err(Errno::EROFS);
         }
-        self.copy_up_parents(w.full.as_bytes());
+        self.copy_up_parents(ctx, w.full.as_bytes())?;
         Ok(w.full.clone())
     }
 
@@ -214,10 +238,10 @@ impl Files {
 
     /// Makes a directory at walked path `w`, where nothing is. It is
     /// opaque where a whiteout was.
-    pub(super) fn mkdir_at(&self, w: &Walked) -> Result<(), Errno> {
+    pub(super) fn mkdir_at(&self, ctx: &mut Ctx<'_>, w: &Walked) -> Result<(), Errno> {
         let was_deleted =
             w.under.overlaid && matches!(self.layer().at(w.full.as_bytes()), Layered::Whiteout);
-        let p = self.writable(w)?;
+        let p = self.writable(ctx, w)?;
         let node = self.layer().mkdir(p.as_bytes())?;
         if was_deleted {
             self.layer().set_opaque(node);
@@ -227,16 +251,24 @@ impl Files {
 
     /// Removes the file, or with `dir` the empty directory, at walked
     /// path `w` from the layer, leaving a whiteout if there's one below.
-    pub(super) fn remove(&self, w: &Walked, dir: bool) -> Result<(), Errno> {
+    pub(super) fn remove(
+        &self,
+        ctx: &mut Ctx<'_>,
+        w: &Walked,
+        dir: bool,
+    ) -> Result<(), Errno> {
         if w.under.read_only || !w.under.overlaid {
             return Err(Errno::EROFS);
         }
         let p = w.full.as_bytes();
-        if dir && !self.entries(p, true).is_empty() {
+        if dir && !self.looking(ctx, || self.entries(p, true))?.is_empty() {
             return Err(Errno::ENOTEMPTY);
         }
         let layer = self.layer();
-        let below = self.below(p).is_some();
+        let below = self.looking(ctx, || self.below(p))?.is_some();
+        if below {
+            self.copy_up_parents(ctx, p)?;
+        }
         if let Layered::Entry(_) = layer.at(p) {
             if dir {
                 layer.rmdir(p)?
@@ -245,7 +277,6 @@ impl Files {
             }
         }
         if below {
-            self.copy_up_parents(p);
             layer.whiteout(p);
         }
         Ok(())
@@ -275,7 +306,7 @@ impl Files {
             return Ok(());
         }
         let layer = self.layer();
-        let below = self.below(f).is_some();
+        let below = self.looking(ctx, || self.below(f))?.is_some();
         let node = from.node.ok_or(Errno::ENOENT)?;
         if is_dir(&from.fs.stat(node)) && below {
             return Err(Errno::EXDEV);
@@ -286,7 +317,7 @@ impl Files {
             return Err(Errno::EISDIR);
         }
         self.copy_up(ctx, f, true)?;
-        self.copy_up_parents(t);
+        self.copy_up_parents(ctx, t)?;
         layer.rename(ctx, f, t)?;
         if below {
             layer.whiteout(f);
@@ -369,7 +400,9 @@ impl Files {
         let layer = self.layer();
         let mut any = false;
         let below = keep(&[&b"/"[..], dir].concat(), false);
-        for (name, fs, node) in self.entries(dir, below) {
+        // Once its program ended, so nothing waits.
+        let entries = self.entries(dir, below).map_err(Stopped::unwaited);
+        for (name, fs, node) in entries.unwrap_or_default() {
             let p = join(dir, &name);
             let Ok((_, _, mounted)) = self.mount_at(&p) else {
                 continue;
@@ -432,7 +465,11 @@ impl Files {
     /// it doesn't cover and what's mounted right under `p`. Not a recorded
     /// read: the caller's walk recorded reaching `p`, and listing it below
     /// is recorded when it's opened.
-    fn entries(&self, p: &[u8], below: bool) -> Vec<(Vec<u8>, &'static dyn FileSystem, usize)> {
+    fn entries(
+        &self,
+        p: &[u8],
+        below: bool,
+    ) -> Result<Vec<(Vec<u8>, &'static dyn FileSystem, usize)>, Stopped> {
         let layer = self.layer();
         let mut out: Vec<(Vec<u8>, &'static dyn FileSystem, usize)> = Vec::new();
         let mut through = below;
@@ -440,15 +477,20 @@ impl Files {
             out.extend(
                 layer
                     .children(node)
+                    .unwrap_or_default() // the layer's are always here
                     .into_iter()
                     .map(|(name, c)| (name, layer as &'static dyn FileSystem, c)),
             );
             through &= !layer.is_opaque(node);
         }
         if through
-            && let Some((fs, node, _)) = self.below(p).filter(|(fs, n, _)| is_dir(&fs.stat(*n)))
+            && let Some((fs, node, _)) = self.below(p)?.filter(|(fs, n, _)| is_dir(&fs.stat(*n)))
         {
-            for (name, c) in fs.children(node) {
+            let Some(children) = fs.children(node) else {
+                let at = Path::parse(p)?;
+                return Err(Stopped::Contents { fs, node, at });
+            };
+            for (name, c) in children {
                 if matches!(layer.at(&join(p, &name)), Layered::Absent) {
                     out.push((name, fs, c));
                 }
@@ -457,7 +499,7 @@ impl Files {
         if below {
             self.add_mounts(p, &mut out);
         }
-        out
+        Ok(out)
     }
 
     /// Opens directory `node` at walked path `w` for listing, if it is a
@@ -470,20 +512,20 @@ impl Files {
         &self,
         w: &Walked,
         node: usize,
-    ) -> Result<Option<Rc<dyn OpenFile>>, Errno> {
+    ) -> Result<Option<Rc<dyn OpenFile>>, Stopped> {
         if !self.is_layer(w.fs) {
             return Ok(None);
         }
         let p = w.full.as_bytes();
+        let entries = self.entries(p, true)?; // what's below is here then
         if !self.layer().is_opaque(node)
-            && let Some((fs, under, rel)) = self.below(p)
+            && let Some((fs, under, rel)) = self.below(p)?
             && is_dir(&fs.stat(under))
             && let Some(reads) = self.reads(fs)
         {
             reads.opened(rel.as_bytes(), under, &fs.open(under, Access::READ)?);
         }
-        let entries = self
-            .entries(p, true)
+        let entries = entries
             .into_iter()
             .map(|(name, fs, c)| {
                 let st = fs.stat(c);
@@ -497,9 +539,11 @@ impl Files {
                 (st.ino, dtype, name)
             })
             .collect();
-        let dotdot = self
-            .lookup(&[b"/", parent(p)].concat())
-            .map_or(0, |(fs, n)| fs.stat(n).ino);
+        let dotdot = match self.lookup_now(&[b"/", parent(p)].concat(), true) {
+            Ok((fs, n, _)) => fs.stat(n).ino,
+            Err(Stopped::Errno(_)) => 0,
+            Err(stopped) => return Err(stopped),
+        };
         Ok(Some(Rc::new(Listing {
             stat: w.fs.stat(node),
             dotdot,

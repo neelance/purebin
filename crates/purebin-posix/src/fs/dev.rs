@@ -10,7 +10,7 @@ use alloc::vec::Vec;
 use purebin_machine::Bytes;
 use purebin_machine::syscall::{Ctx, Errno};
 
-use super::{Access, DT_CHR, FileSystem, put_listing};
+use super::{Access, DT_CHR, FileSystem, Miss, put_listing};
 use crate::fd;
 use crate::fd::{OpenFile, S_IFCHR, S_IFDIR, Stat};
 
@@ -54,7 +54,7 @@ fn stat(node: usize) -> Stat {
 }
 
 impl FileSystem for Dev {
-    fn lookup(&self, path: &[u8]) -> Result<usize, Errno> {
+    fn lookup(&self, path: &[u8]) -> Result<usize, Miss> {
         if path.is_empty() {
             return Ok(0);
         }
@@ -62,7 +62,7 @@ impl FileSystem for Dev {
             .iter()
             .find(|e| e.0 == path)
             .map(|e| e.1)
-            .ok_or(Errno::ENOENT)
+            .ok_or(Errno::ENOENT.into())
     }
     fn stat(&self, node: usize) -> Stat {
         stat(node)
@@ -73,11 +73,11 @@ impl FileSystem for Dev {
     fn contents(&self, _node: usize) -> Option<Bytes> {
         None
     }
-    fn children(&self, node: usize) -> Vec<(Vec<u8>, usize)> {
+    fn children(&self, node: usize) -> Option<Vec<(Vec<u8>, usize)>> {
         if node != 0 {
-            return Vec::new();
+            return Some(Vec::new());
         }
-        ENTRIES.iter().map(|e| (e.0.to_vec(), e.1)).collect()
+        Some(ENTRIES.iter().map(|e| (e.0.to_vec(), e.1)).collect())
     }
 }
 

@@ -49,7 +49,7 @@ use core::ops::Bound;
 use purebin_machine::syscall::{Ctx, Errno};
 use purebin_machine::{Bytes, clock, mmu};
 
-use super::{Access, FileSystem, Path, name_of, parent};
+use super::{Access, FileSystem, Miss, Path, name_of, parent};
 use crate::fd::{OpenFile, S_IFDIR, S_IFLNK, S_IFREG, Stat, copy_at};
 
 #[derive(Clone)]
@@ -775,8 +775,8 @@ impl Ram {
 }
 
 impl FileSystem for Ram {
-    fn lookup(&self, path: &[u8]) -> Result<usize, Errno> {
-        self.table.borrow().lookup(path)
+    fn lookup(&self, path: &[u8]) -> Result<usize, Miss> {
+        Ok(self.table.borrow().lookup(path)?)
     }
     fn stat(&self, node: usize) -> Stat {
         let t = self.table.borrow();
@@ -793,17 +793,19 @@ impl FileSystem for Ram {
     fn readlink(&self, node: usize) -> Option<Rc<[u8]>> {
         self.table.borrow().file(node).link.clone()
     }
-    fn children(&self, node: usize) -> Vec<(Vec<u8>, usize)> {
+    fn children(&self, node: usize) -> Option<Vec<(Vec<u8>, usize)>> {
         let t = self.table.borrow();
         let d = t.file(node).path();
-        t.children
+        let children = t
+            .children
             .get(d)
             .into_iter()
             .flatten()
             .copied()
             .filter(|&i| t.file(i).is_child_of(d))
             .map(|i| (t.file(i).name().to_vec(), i))
-            .collect()
+            .collect();
+        Some(children)
     }
 }
 

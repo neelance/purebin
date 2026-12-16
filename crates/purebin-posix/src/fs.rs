@@ -77,7 +77,7 @@ use ram::Ram;
 pub use reads::{ReadSet, Reads};
 pub use source::Source;
 pub use tree::{
-    Fetch, Item, Listed, Listing, Load, Lost, Tree, TreeBuilder, TreeFs,
+    Coming, Fetch, Item, Listed, Listing, Load, Lost, Tree, TreeBuilder, TreeFs,
 };
 pub use var::{
     AsOne, Held, Hold, LastReady, MadeOf, Overlaid, Subtree, Use, Var, at, cache_as_one, last_ready,
@@ -179,8 +179,8 @@ impl Access {
 /// file or directory. Methods that change things default to `EROFS`.
 pub trait FileSystem {
     /// The node at `path`; `ENOENT` if there is none, `ENOTDIR` if a parent
-    /// is a file.
-    fn lookup(&self, path: &[u8]) -> Result<usize, Errno>;
+    /// is a file, [`Miss::Contents`] if it can't say yet.
+    fn lookup(&self, path: &[u8]) -> Result<usize, Miss>;
     fn stat(&self, node: usize) -> Stat;
     /// Opens `node` for the descriptor table.
     fn open(&'static self, node: usize, access: Access) -> Result<Rc<dyn OpenFile>, Errno>;
@@ -192,10 +192,12 @@ pub trait FileSystem {
     fn read_only(&self) -> bool {
         false
     }
-    /// Where file `node`'s bytes come from if it's a fetched file, as in
-    /// a tree read from the action cache ([`Fetch`]): they may not be here
-    /// yet. Opening the file, or running it, waits for them.
-    fn fetch(&self, _node: usize) -> Option<Fetch> {
+    /// What to wait for if `node`'s contents aren't here, a file's bytes or
+    /// a directory's entries, as in a tree read from the action cache
+    /// ([`Fetch`]). Opening or running the file waits for them, and so does
+    /// every path that leads through the directory. `None` once they're
+    /// here.
+    fn fetch(&self, _node: usize) -> Option<Coming> {
         None
     }
     /// The SHA-256 of file `node`'s bytes, if it's known without opening
@@ -208,10 +210,63 @@ pub trait FileSystem {
     fn readlink(&self, _node: usize) -> Option<Rc<[u8]>> {
         None
     }
-    /// The names and nodes in directory `node`, without `.` and `..`. For
-    /// the kernel's own use, such as exporting a tree at exit.
-    fn children(&self, _node: usize) -> Vec<(Vec<u8>, usize)> {
-        Vec::new()
+    /// The names and nodes in directory `node`, without `.` and `..`, or
+    /// `None` if its entries aren't here ([`fetch`](Self::fetch)). For the
+    /// kernel's own use, such as exporting a tree at exit.
+    fn children(&self, _node: usize) -> Option<Vec<(Vec<u8>, usize)>> {
+        Some(Vec::new())
+    }
+}
+
+/// Why a lookup in a [`FileSystem`] gives no node.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Miss {
+    Errno(Errno),
+    /// What is there isn't known: the entries of this directory on the way
+    /// (its node) aren't here yet, or can't be had
+    /// ([`FileSystem::fetch`]).
+    Contents(usize),
+}
+
+impl From<Errno> for Miss {
+    fn from(e: Errno) -> Miss {
+        Miss::Errno(e)
+    }
+}
+
+/// Why looking at a path in [`Files`] gives no answer. Code that looks
+/// doesn't wait: [`Files::looking`] does, for a syscall.
+pub(crate) enum Stopped {
+    Errno(Errno),
+    /// The contents of `node` aren't here ([`Miss::Contents`]); `at` is
+    /// the path looked at.
+    Contents {
+        fs: &'static dyn FileSystem,
+        node: usize,
+        at: Path,
+    },
+}
+
+impl From<Errno> for Stopped {
+    fn from(e: Errno) -> Stopped {
+        Stopped::Errno(e)
+    }
+}
+
+impl Stopped {
+    /// For code outside a syscall, which can't wait: `EIO` for contents
+    /// that aren't here, and the log says so.
+    fn unwaited(self) -> Errno {
+        match self {
+            Stopped::Errno(e) => e,
+            Stopped::Contents { at, .. } => {
+                purebin_machine::klog!(
+                    "/{}: looked at before its directories are here",
+                    String::from_utf8_lossy(at.as_bytes())
+                );
+                Errno::EIO
+            }
+        }
     }
 }
 
@@ -386,13 +441,18 @@ pub fn glibc(p: &Process, fds: &'static Fds, files: &'static Files) {
     });
 }
 
-/// Every entry of `fs`, sorted: its path and its node.
-pub fn walk(fs: &dyn FileSystem) -> Vec<(Vec<u8>, usize)> {
+/// Every entry of `fs`, sorted: its path and its node. `EIO` if a
+/// directory's entries aren't here.
+pub fn walk(fs: &dyn FileSystem) -> Result<Vec<(Vec<u8>, usize)>, Errno> {
     let mut out = Vec::new();
     let mut todo: Vec<Vec<u8>> = alloc::vec![Vec::new()];
     while let Some(rel) = todo.pop() {
-        let Ok(node) = fs.lookup(&rel) else { continue };
-        for (name, child) in fs.children(node) {
+        let node = match fs.lookup(&rel) {
+            Ok(node) => node,
+            Err(Miss::Errno(_)) => continue,
+            Err(Miss::Contents(_)) => return Err(Errno::EIO),
+        };
+        for (name, child) in fs.children(node).ok_or(Errno::EIO)? {
             let path = join(&rel, &name);
             if is_dir(&fs.stat(child)) {
                 todo.push(path.clone());
@@ -401,7 +461,7 @@ pub fn walk(fs: &dyn FileSystem) -> Vec<(Vec<u8>, usize)> {
         }
     }
     out.sort();
-    out
+    Ok(out)
 }
 
 /// Announces `data` as exported file `path`. The host copies it from RAM
@@ -654,10 +714,8 @@ impl Files {
         if flags & AT_EMPTY_PATH != 0 && path.cstr(ctx, PATH_MAX)?.is_empty() {
             return Ok(self.fds(ctx).get(dirfd.raw())?.file.stat());
         }
-        let (fs, node, rel) = self.lookup_rel(
-            &path_arg(self, ctx, dirfd, path)?,
-            flags & AT_SYMLINK_NOFOLLOW == 0,
-        )?;
+        let path = path_arg(self, ctx, dirfd, path)?;
+        let (fs, node, rel) = self.lookup_rel(ctx, &path, flags & AT_SYMLINK_NOFOLLOW == 0)?;
         let st = fs.stat(node);
         if let Some(r) = self.reads(fs) {
             r.stated(rel.as_bytes(), &st);
@@ -855,7 +913,8 @@ impl Files {
     /// Exports the program's view under `dir`, following links to where they
     /// lead, as a tree.
     fn send_tree(&self, dir: &str) {
-        let tree = self.walk(dir.as_bytes(), true).map_or_else(
+        let found = self.walk_now(dir.as_bytes(), true);
+        let tree = found.map_err(Stopped::unwaited).map_or_else(
             |_| Tree::empty(),
             |w| {
                 let at = w.full.as_bytes();
@@ -896,14 +955,15 @@ impl Files {
         })
     }
 
-    /// Tells the input that the file at `p` (resolved, normalized) can't be
-    /// had ([`Var::lost`]). If the input makes it again, as a run's output
-    /// does by deciding again, the caller's run is aborted and retried once
-    /// its input is there again. Else the caller gets `EIO`.
+    /// Tells the input that the contents of what is at `p` (resolved,
+    /// normalized) or of a directory above it can't be had ([`Var::lost`]).
+    /// If the input makes it again, as a run's output does by deciding
+    /// again, the caller's run is aborted and retried once its input is
+    /// there again. Else the caller gets `EIO`.
     #[doc(hidden)]
     pub fn lost(&self, ctx: &mut Ctx<'_>, p: &[u8]) -> Errno {
         purebin_machine::klog!(
-            "{}/{}: its bytes can't be had",
+            "{}/{}: its contents can't be had",
             Label,
             String::from_utf8_lossy(p)
         );
@@ -913,25 +973,52 @@ impl Files {
         Errno::EIO
     }
 
-    /// Waits for the bytes of the file at `path` ([`wait_for`](Self::wait_for));
-    /// `Ok` for a path that isn't a file.
+    /// Waits for the contents of what is at `path`
+    /// ([`wait_for`](Self::wait_for)); `Ok` if nothing is.
     #[doc(hidden)]
     pub fn wait_at(&self, ctx: &mut Ctx<'_>, path: &[u8]) -> Result<(), Errno> {
-        match self.walk(path, true) {
-            Ok(w @ Walked { node: Some(node), .. }) => {
+        let found = self.looking(ctx, || match self.walk_now(path, true) {
+            Err(Stopped::Errno(_)) => Ok(None),
+            w => w.map(Some),
+        })?;
+        match found {
+            Some(w @ Walked { node: Some(node), .. }) => {
                 self.wait_for(ctx, w.fs, node, w.full.as_bytes())
             }
             _ => Ok(()),
         }
     }
 
-    /// Waits for file `node`'s bytes if they aren't here yet, as in a tree
-    /// read from the action cache ([`FileSystem::fetch`]): every path that
-    /// opens, runs or copies up a file goes through here. `Err` stops the
+    /// What `look` finds, for a syscall: if it needs a directory whose
+    /// entries aren't here, waits for them ([`wait_for`](Self::wait_for))
+    /// and looks again. The syscall starts over after the wait, so a
+    /// handler looks before it changes anything, or changes only what may
+    /// be done twice (directories copied up).
+    pub(super) fn looking<T>(
+        &self,
+        ctx: &mut Ctx<'_>,
+        look: impl Fn() -> Result<T, Stopped>,
+    ) -> Result<T, Errno> {
+        loop {
+            match look() {
+                Ok(t) => return Ok(t),
+                Err(Stopped::Errno(e)) => return Err(e),
+                Err(Stopped::Contents { fs, node, at }) => {
+                    self.wait_for(ctx, fs, node, at.as_bytes())?;
+                }
+            }
+        }
+    }
+
+    /// Waits for `node`'s contents if they aren't here yet, a file's bytes
+    /// or a directory's entries, as in a tree read from the action cache
+    /// ([`FileSystem::fetch`]): every path that opens, runs or copies up a
+    /// file, or leads through a directory, goes through here. `Err` stops the
     /// handler: while they're coming, the caller waits for them
     /// ([`Ctx::run_again_after`]) and the syscall starts over when they
     /// came (the error is never seen); if they can't be had,
-    /// [`lost`](Self::lost). Bytes already here cost one poll. `p` is the resolved path.
+    /// [`lost`](Self::lost). Contents already here cost one poll. `p` is
+    /// the resolved path.
     pub(super) fn wait_for(
         &self,
         ctx: &mut Ctx<'_>,
@@ -967,7 +1054,20 @@ impl Files {
     /// a walk is a step per component, each a lookup from the mount's root
     /// and a recorded read, and programs look up paths by the thousands
     /// under the kernel lock.
-    pub fn walk(&self, path: &[u8], follow_last: bool) -> Result<Walked, Errno> {
+    ///
+    /// Waits for directories on the way whose entries aren't here yet
+    /// (`looking`): return its error from the handler.
+    pub fn walk(
+        &self,
+        ctx: &mut Ctx<'_>,
+        path: &[u8],
+        follow_last: bool,
+    ) -> Result<Walked, Errno> {
+        self.looking(ctx, || self.walk_now(path, follow_last))
+    }
+
+    /// [`walk`](Self::walk), stopping where it would wait.
+    fn walk_now(&self, path: &[u8], follow_last: bool) -> Result<Walked, Stopped> {
         if let Some(w) = self.walk_direct(path, follow_last)? {
             return Ok(w);
         }
@@ -984,7 +1084,7 @@ impl Files {
     /// for nothing there), which changes whenever a directory on the way
     /// does. `None` for the rest: `..`, a link at the end, a missing
     /// directory or a file on the way, which the walk sorts out.
-    fn walk_direct(&self, path: &[u8], follow_last: bool) -> Result<Option<Walked>, Errno> {
+    fn walk_direct(&self, path: &[u8], follow_last: bool) -> Result<Option<Walked>, Stopped> {
         let dir_hint = names_directory(path);
         let follow_last = follow_last || dir_hint;
         let mut full: Vec<u8> = Vec::with_capacity(path.len() + 32);
@@ -1024,7 +1124,7 @@ impl Files {
                     return Ok(None);
                 }
                 if dir_hint && !is_dir(&st) {
-                    return Err(Errno::ENOTDIR);
+                    return Err(Errno::ENOTDIR.into());
                 }
                 Ok(Some(Walked {
                     fs: r.fs,
@@ -1054,8 +1154,8 @@ impl Files {
         }
     }
 
-    /// [`walk`](Self::walk), a step per component.
-    fn walk_steps(&self, path: &[u8], follow_last: bool) -> Result<Walked, Errno> {
+    /// [`walk_now`](Self::walk_now), a step per component.
+    fn walk_steps(&self, path: &[u8], follow_last: bool) -> Result<Walked, Stopped> {
         let dir_hint = names_directory(path);
         let follow_last = follow_last || dir_hint;
         let comps = |p: &[u8]| -> Vec<Vec<u8>> {
@@ -1081,7 +1181,7 @@ impl Files {
                 let r = self.resolve(&cur)?;
                 let node = r.node?;
                 if dir_hint && !is_dir(&r.fs.stat(node)) {
-                    return Err(Errno::ENOTDIR);
+                    return Err(Errno::ENOTDIR.into());
                 }
                 return Ok(Walked {
                     fs: r.fs,
@@ -1101,7 +1201,7 @@ impl Files {
             }
             next.extend_from_slice(&c);
             if next.len() > MAX_PATH {
-                return Err(Errno::ENAMETOOLONG);
+                return Err(Errno::ENAMETOOLONG.into());
             }
             let Resolved {
                 fs,
@@ -1125,21 +1225,21 @@ impl Files {
                     if e == Errno::ENOENT {
                         self.note_if_system_path(&next);
                     }
-                    return Err(e);
+                    return Err(e.into());
                 }
             };
             let st = fs.stat(node);
             if is_link(&st) && (!todo.is_empty() || follow_last) {
                 links += 1;
                 if links > MAX_LINKS {
-                    return Err(Errno::ELOOP);
+                    return Err(Errno::ELOOP.into());
                 }
                 let target = fs.readlink(node).unwrap_or_else(|| Rc::from(&b""[..]));
                 if let Some(r) = reads {
                     r.read_link(rel.as_bytes(), &target);
                 }
                 if target.is_empty() {
-                    return Err(Errno::ENOENT);
+                    return Err(Errno::ENOENT.into());
                 }
                 if target.starts_with(b"/") {
                     cur.clear();
@@ -1148,26 +1248,31 @@ impl Files {
                 continue;
             }
             if !todo.is_empty() && !is_dir(&st) {
-                return Err(Errno::ENOTDIR);
+                return Err(Errno::ENOTDIR.into());
             }
             cur = next;
         }
     }
 
     /// The file system and node at `path`, following symbolic links;
-    /// `ENOENT` if it doesn't exist.
-    pub fn lookup(&self, path: &[u8]) -> Result<(&'static dyn FileSystem, usize), Errno> {
-        self.lookup_with(path, true)
+    /// `ENOENT` if it doesn't exist. Waits as [`walk`](Self::walk) does.
+    pub fn lookup(
+        &self,
+        ctx: &mut Ctx<'_>,
+        path: &[u8],
+    ) -> Result<(&'static dyn FileSystem, usize), Errno> {
+        self.lookup_with(ctx, path, true)
     }
 
     /// Like [`lookup`](Self::lookup); `follow_last: false` stops at a link
     /// at the end of the path (`lstat`, `readlink`, `unlink`).
     pub fn lookup_with(
         &self,
+        ctx: &mut Ctx<'_>,
         path: &[u8],
         follow_last: bool,
     ) -> Result<(&'static dyn FileSystem, usize), Errno> {
-        self.lookup_rel(path, follow_last)
+        self.lookup_rel(ctx, path, follow_last)
             .map(|(fs, node, _)| (fs, node))
     }
 
@@ -1175,15 +1280,25 @@ impl Files {
     /// the file system.
     fn lookup_rel(
         &self,
+        ctx: &mut Ctx<'_>,
         path: &[u8],
         follow_last: bool,
     ) -> Result<(&'static dyn FileSystem, usize, Path), Errno> {
-        let w = self.walk(path, follow_last)?;
+        self.looking(ctx, || self.lookup_now(path, follow_last))
+    }
+
+    /// [`lookup_rel`](Self::lookup_rel), stopping where it would wait.
+    fn lookup_now(
+        &self,
+        path: &[u8],
+        follow_last: bool,
+    ) -> Result<(&'static dyn FileSystem, usize, Path), Stopped> {
+        let w = self.walk_now(path, follow_last)?;
         match w.node {
             Some(node) => Ok((w.fs, node, w.rel)),
             None => {
                 self.note_if_system_path(w.full.as_bytes());
-                Err(Errno::ENOENT)
+                Err(Errno::ENOENT.into())
             }
         }
     }
@@ -1279,7 +1394,8 @@ impl Subsystem for Files {
     /// loader, or one it execs. It's read as the program would read it, so
     /// an input records its contents, unless it's recorded as a whole.
     fn file(&self, path: &[u8]) -> Option<Bytes> {
-        let (fs, node, rel) = self.lookup_rel(path, true).ok()?;
+        let found = self.lookup_now(path, true).map_err(Stopped::unwaited);
+        let (fs, node, rel) = found.ok()?;
         if let Some(r) = self.reads(fs) {
             r.opened(rel.as_bytes(), node, &fs.open(node, Access::READ).ok()?);
         }
@@ -1308,9 +1424,10 @@ impl Subsystem for Files {
         for path in self.exports.borrow().iter() {
             export(
                 path,
-                self.lookup(path.as_bytes())
+                self.lookup_now(path.as_bytes(), true)
+                    .map_err(Stopped::unwaited)
                     .ok()
-                    .and_then(|(fs, node)| fs.contents(node)),
+                    .and_then(|(fs, node, _)| fs.contents(node)),
             );
         }
         for dir in self.trees.borrow().iter() {
@@ -1393,8 +1510,9 @@ pub mod handlers {
         /// (FAT) says, after `ENOENT` (no source) and `EEXIST` (the target
         /// exists). Programs such as git fall back to copying or renaming.
         pub fn linkat(this: &Files, ctx, olddirfd: FdNum, oldpath: UserPtr<u8>, newdirfd: FdNum, newpath: UserPtr<u8>) -> SysResult {
-            this.lookup_with(&path_arg(this, ctx, olddirfd, oldpath)?, false)?;
-            if this.walk(&path_arg(this, ctx, newdirfd, newpath)?, false)?.node.is_some() {
+            let (old, new) = (path_arg(this, ctx, olddirfd, oldpath)?, path_arg(this, ctx, newdirfd, newpath)?);
+            this.lookup_with(ctx, &old, false)?;
+            if this.walk(ctx, &new, false)?.node.is_some() {
                 return Err(Errno::EEXIST);
             }
             Err(Errno::EPERM)
@@ -1405,7 +1523,8 @@ pub mod handlers {
         /// `chdir(path)`: the caller's relative paths start at `path` from
         /// now on. Its children and an `execve` start there too.
         pub fn chdir(this: &Files, ctx, path: UserPtr<u8>) -> SysResult {
-            let w = this.walk(&path_arg(this, ctx, FdNum::AT_FDCWD, path)?, true)?;
+            let path = path_arg(this, ctx, FdNum::AT_FDCWD, path)?;
+            let w = this.walk(ctx, &path, true)?;
             let node = w.node.ok_or(Errno::ENOENT)?;
             if w.fs.stat(node).file_type() != S_IFDIR {
                 return Err(Errno::ENOTDIR);
@@ -1445,7 +1564,7 @@ pub mod handlers {
             };
             let excl = flags & (O_CREAT | O_EXCL) == O_CREAT | O_EXCL;
             // Like Linux, O_CREAT|O_EXCL doesn't follow a link at the end.
-            let w = this.walk(p, flags & O_NOFOLLOW == 0 && !excl)?;
+            let w = this.walk(ctx, p, flags & O_NOFOLLOW == 0 && !excl)?;
             let (fs, node) = match w.node {
                 Some(_) if excl => return Err(Errno::EEXIST),
                 Some(node) => (w.fs, node),
@@ -1453,7 +1572,7 @@ pub mod handlers {
                     if names_directory(p) {
                         return Err(Errno::EISDIR);
                     }
-                    let p = this.writable(&w)?;
+                    let p = this.writable(ctx, &w)?;
                     let layer = this.layer();
                     let node = layer.create(p.as_bytes()).map_err(|e| limit_error(ctx, layer, e))?;
                     (layer as &'static dyn FileSystem, node)
@@ -1491,7 +1610,7 @@ pub mod handlers {
             } else {
                 (fs, node)
             };
-            let file = match is_dir.then(|| this.open_dir(&w, node)).transpose()?.flatten() {
+            let file = match is_dir.then(|| this.looking(ctx, || this.open_dir(&w, node))).transpose()?.flatten() {
                 Some(listing) => listing,
                 None => fs.open(node, access)?,
             };
@@ -1554,7 +1673,8 @@ pub mod handlers {
         /// files have no `x` bit. Missing files are `ENOENT`.
         pub fn faccessat(this: &Files, ctx, dirfd: FdNum, path: UserPtr<u8>, mode: u32) -> SysResult {
             const W_OK: u32 = 2;
-            let w = this.walk(&path_arg(this, ctx, dirfd, path)?, true)?;
+            let path = path_arg(this, ctx, dirfd, path)?;
+            let w = this.walk(ctx, &path, true)?;
             w.node.ok_or(Errno::ENOENT)?;
             let fs = w.fs;
             let read_only = w.under.read_only || !w.under.overlaid && fs.read_only();
@@ -1572,7 +1692,8 @@ pub mod handlers {
             if length < 0 {
                 return Err(Errno::EINVAL);
             }
-            let w = this.walk(&path_arg(this, ctx, FdNum::AT_FDCWD, path)?, true)?;
+            let path = path_arg(this, ctx, FdNum::AT_FDCWD, path)?;
+            let w = this.walk(ctx, &path, true)?;
             let node = w.node.ok_or(Errno::ENOENT)?;
             if is_dir(&w.fs.stat(node)) {
                 return Err(Errno::EISDIR);
@@ -1591,7 +1712,7 @@ pub mod handlers {
         /// is `EBUSY`.
         pub fn unlinkat(this: &Files, ctx, dirfd: FdNum, path: UserPtr<u8>, flags: u32) -> SysResult {
             let p = &*path_arg(this, ctx, dirfd, path)?;
-            let w = this.walk(p, false)?;
+            let w = this.walk(ctx, p, false)?;
             let Some(node) = w.node else { return Err(Errno::ENOENT) };
             let dir = is_dir(&w.fs.stat(node));
             if flags & AT_REMOVEDIR != 0 {
@@ -1601,12 +1722,12 @@ pub mod handlers {
                 if w.rel.as_bytes().is_empty() || this.is_mount_point(w.full.as_bytes()) {
                     return Err(Errno::EBUSY);
                 }
-                this.remove(&w, true)?;
+                this.remove(ctx, &w, true)?;
             } else {
                 if dir {
                     return Err(Errno::EISDIR);
                 }
-                this.remove(&w, false)?;
+                this.remove(ctx, &w, false)?;
             }
             Ok(0)
         }
@@ -1617,11 +1738,12 @@ pub mod handlers {
         /// anything, a link too, is at `path`; `ENOENT` if its parent is
         /// missing. `mode` is ignored.
         pub fn mkdirat(this: &Files, ctx, dirfd: FdNum, path: UserPtr<u8>) -> SysResult {
-            let w = this.walk(&path_arg(this, ctx, dirfd, path)?, false)?;
+            let path = path_arg(this, ctx, dirfd, path)?;
+            let w = this.walk(ctx, &path, false)?;
             if w.node.is_some() {
                 return Err(Errno::EEXIST);
             }
-            this.mkdir_at(&w)?;
+            this.mkdir_at(ctx, &w)?;
             Ok(0)
         }
     }
@@ -1641,9 +1763,9 @@ pub mod handlers {
             }
             let from = &*path_arg(this, ctx, olddirfd, oldpath)?;
             let to = &*path_arg(this, ctx, newdirfd, newpath)?;
-            let wf = this.walk(from, false)?;
+            let wf = this.walk(ctx, from, false)?;
             let Some(node) = wf.node else { return Err(Errno::ENOENT) };
-            let wt = this.walk(to, false)?;
+            let wt = this.walk(ctx, to, false)?;
             // A mount's root (also `/`) can't move or be replaced.
             if [&wf, &wt].iter().any(|w| w.full.as_bytes().is_empty() || this.is_mount_point(w.full.as_bytes())) {
                 return Err(Errno::EBUSY);
@@ -1668,11 +1790,12 @@ pub mod handlers {
             if t.is_empty() {
                 return Err(Errno::ENOENT);
             }
-            let w = this.walk(&path_arg(this, ctx, newdirfd, linkpath)?, false)?;
+            let path = path_arg(this, ctx, newdirfd, linkpath)?;
+            let w = this.walk(ctx, &path, false)?;
             if w.node.is_some() {
                 return Err(Errno::EEXIST);
             }
-            let p = this.writable(&w)?;
+            let p = this.writable(ctx, &w)?;
             this.layer().make_link(p.as_bytes(), &t)?;
             Ok(0)
         }
@@ -1686,7 +1809,8 @@ pub mod handlers {
             if (size as isize) <= 0 {
                 return Err(Errno::EINVAL);
             }
-            let (fs, node, rel) = this.lookup_rel(&path_arg(this, ctx, dirfd, path)?, false)?;
+            let path = path_arg(this, ctx, dirfd, path)?;
+            let (fs, node, rel) = this.lookup_rel(ctx, &path, false)?;
             let target = fs.readlink(node).ok_or(Errno::EINVAL)?;
             if let Some(r) = this.reads(fs) {
                 r.read_link(rel.as_bytes(), &target);
@@ -1702,7 +1826,8 @@ pub mod handlers {
         /// checks that the file exists and does nothing. Shortcut: every file
         /// is owned by root with mode 0755.
         pub fn fchownat_fchmodat_ignore(this: &Files, ctx, dirfd: FdNum, path: UserPtr<u8>) -> SysResult {
-            this.lookup(&path_arg(this, ctx, dirfd, path)?)?;
+            let path = path_arg(this, ctx, dirfd, path)?;
+            this.lookup(ctx, &path)?;
             Ok(0)
         }
     }

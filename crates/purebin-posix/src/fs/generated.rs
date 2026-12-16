@@ -20,7 +20,7 @@ use core::cell::RefCell;
 use purebin_machine::Bytes;
 use purebin_machine::syscall::Errno;
 
-use super::{Access, DT_REG, FileSystem, put_listing};
+use super::{Access, DT_REG, FileSystem, Miss, put_listing};
 use crate::fd::{OpenFile, S_IFDIR, S_IFREG, Stat, copy_at};
 
 /// A directory of generated files.
@@ -67,7 +67,7 @@ impl Generated {
 }
 
 impl FileSystem for Generated {
-    fn lookup(&self, path: &[u8]) -> Result<usize, Errno> {
+    fn lookup(&self, path: &[u8]) -> Result<usize, Miss> {
         if path.is_empty() {
             return Ok(0);
         }
@@ -76,7 +76,7 @@ impl FileSystem for Generated {
             .iter()
             .position(|f| f.0.as_bytes() == path)
             .map(|i| i + 1)
-            .ok_or(Errno::ENOENT)
+            .ok_or(Errno::ENOENT.into())
     }
     fn stat(&self, node: usize) -> Stat {
         self.stat_node(node, 0)
@@ -108,16 +108,13 @@ impl FileSystem for Generated {
     fn read_only(&self) -> bool {
         true
     }
-    fn children(&self, node: usize) -> Vec<(Vec<u8>, usize)> {
+    fn children(&self, node: usize) -> Option<Vec<(Vec<u8>, usize)>> {
         if node != 0 {
-            return Vec::new();
+            return Some(Vec::new());
         }
-        self.files
-            .borrow()
-            .iter()
-            .enumerate()
-            .map(|(i, f)| (f.0.as_bytes().to_vec(), i + 1))
-            .collect()
+        let files = self.files.borrow();
+        let names = files.iter().map(|f| f.0.as_bytes().to_vec());
+        Some(names.zip(1..).collect())
     }
 }
 

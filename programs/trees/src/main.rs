@@ -396,7 +396,7 @@ fn texts(paths: Vec<Vec<u8>>) -> Vec<String> {
 /// calls: files (their bytes shared), directories, links.
 fn read_back(fs: &'static dyn FileSystem) -> Tree {
     let mut b = TreeBuilder::new();
-    for (path, node) in purebin_posix::fs::walk(fs) {
+    for (path, node) in purebin_posix::fs::walk(fs).expect("its directories are here") {
         let path = str::from_utf8(&path).expect("the test's names are text");
         match fs.stat(node).file_type() {
             S_IFDIR => b.dir(path),

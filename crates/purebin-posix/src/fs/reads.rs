@@ -59,7 +59,7 @@ use purebin_machine::hash;
 use purebin_machine::hash::{Sha256, sha256};
 use purebin_machine::syscall::Errno;
 
-use super::{Access, FileSystem, Tree, Use, under};
+use super::{Access, FileSystem, Miss, Tree, Use, under};
 use crate::fd::{OpenFile, S_IFDIR, S_IFLNK, Stat};
 
 /// What was seen of one path. `None`: not observed that way.
@@ -272,7 +272,7 @@ impl Reads {
         }
         let dir = file.stat().file_type() == S_IFDIR;
         let hash = if dir {
-            listing_hash(self.fs, node)
+            listing_hash(self.fs, node).expect("a directory opened has its entries")
         } else {
             self.fs
                 .content_hash(node)
@@ -323,7 +323,8 @@ impl Reads {
                     return false;
                 }
                 self.rereads.set(self.rereads.get() + 1);
-                observe(self.latest, Some(self.latest), tree.as_ref(), path, was) != *was
+                let seen = observe(self.latest, Some(self.latest), tree.as_ref(), path, was);
+                seen.as_ref() != Some(was)
             })
             .map(|(path, _)| self.full(&path));
         if changed.is_none() {
@@ -421,7 +422,7 @@ impl Reads {
     /// ([`ReadSet::shape`]) says. It equals a recorded set of that shape
     /// exactly when that one holds ([`ReadSet::holds_in`]), and is then
     /// what the recorded run observed. A named tree is observed by its
-    /// name alone.
+    /// name alone. `None` if a directory on the way isn't here.
     #[doc(hidden)]
     pub fn values_in(var: &dyn super::Var, shape: &[u8]) -> Option<ReadSet> {
         let tree = var.tree();
@@ -442,7 +443,7 @@ impl Reads {
                 whole: on(whole).then_some([0; 32]),
             };
             let path = unfield(path)??;
-            let seen = observe(&view, None, Some(&tree), &path, &way);
+            let seen = observe(&view, None, Some(&tree), &path, &way)?;
             now.push((path, seen)); // sorted, as the shape is
         }
         Some(ReadSet::new(now))
@@ -491,7 +492,7 @@ impl ReadSet {
         self.0
             .seen
             .iter()
-            .all(|(path, was)| observe(&view, None, Some(&tree), path, was) == *was)
+            .all(|(path, was)| observe(&view, None, Some(&tree), path, was).as_ref() == Some(was))
     }
 
     /// The set as text for the cache, one line per path, sorted. Each line
@@ -563,34 +564,40 @@ fn identity_digest(tree: &Tree) -> [u8; 32] {
 /// as a whole.
 /// `lasting` is `fs` itself if it lives for the run: then its files
 /// without [`contents`](FileSystem::contents) can be opened to hash them.
+/// `None` if a directory it needs isn't here: what is there isn't known,
+/// so it doesn't count as what was observed.
 fn observe(
     fs: &dyn FileSystem,
     lasting: Option<&'static dyn FileSystem>,
     tree: Option<&Tree>,
     path: &[u8],
     was: &Seen,
-) -> Seen {
+) -> Option<Seen> {
     let mut now = Seen::default();
     if was.whole.is_some() {
         now.whole = Some(tree.map_or([0; 32], identity_digest));
-        return now;
+        return Some(now);
     }
     if was.id.is_some() {
         now.id = tree.and_then(name_identity);
-        return now;
+        return Some(now);
     }
-    let node = fs.lookup(path);
+    let node = match fs.lookup(path) {
+        Ok(node) => Ok(node),
+        Err(Miss::Errno(e)) => Err(e),
+        Err(Miss::Contents(_)) => return None,
+    };
     if was.kind.is_some() {
         now.kind = kind_of(fs, node);
     }
-    let Ok(node) = node else { return now };
+    let Ok(node) = node else { return Some(now) };
     let st = fs.stat(node);
     if was.meta.is_some() {
         now.meta = Some((st.mode, st.size));
     }
     if was.contents.is_some() {
         now.contents = if st.file_type() == S_IFDIR {
-            Some(listing_hash(fs, node))
+            Some(listing_hash(fs, node)?)
         } else if let Some(hash) = fs.content_hash(node) {
             Some(hash)
         } else {
@@ -605,7 +612,7 @@ fn observe(
     if was.link.is_some() {
         now.link = fs.readlink(node).map(|t| t.to_vec());
     }
-    now
+    Some(now)
 }
 
 /// What a lookup result says about a path's kind; `None` for errors that
@@ -629,10 +636,11 @@ fn contents_hash(file: &dyn OpenFile) -> [u8; 32] {
     h.finish()
 }
 
-/// The hash of a directory's names, sorted (each followed by a NUL).
-fn listing_hash(fs: &dyn FileSystem, node: usize) -> [u8; 32] {
+/// The hash of a directory's names, sorted (each followed by a NUL);
+/// `None` if they aren't here.
+fn listing_hash(fs: &dyn FileSystem, node: usize) -> Option<[u8; 32]> {
     let mut names: Vec<Vec<u8>> = fs
-        .children(node)
+        .children(node)?
         .into_iter()
         .map(|(name, _)| name)
         .collect();
@@ -642,7 +650,7 @@ fn listing_hash(fs: &dyn FileSystem, node: usize) -> [u8; 32] {
         all.extend_from_slice(&n);
         all.push(0);
     }
-    sha256(&all)
+    Some(sha256(&all))
 }
 
 /// The line of a set's text ([`ReadSet::text`]) for `path`, seen as `s`:

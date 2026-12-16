@@ -964,7 +964,7 @@ impl Cache {
         // Small contents are stored now, since a hit reads them whole. A
         // larger output's are stored once an execution uses it
         // ([`keep`](Engine::keep)).
-        let bytes = tree_bytes(output);
+        let bytes = tree_bytes(output)?;
         if read_whole(bytes) {
             self.put_contents(output, output, b"")?;
         }
@@ -1023,15 +1023,15 @@ impl Cache {
     }
 
     /// Stores the tree in `fs`, its files and its manifest as blobs, and
-    /// returns the manifest's reference. Every file's bytes must be here
-    /// (`EIO` for one whose aren't). A file of up to [`PACKED`] bytes
-    /// goes into a pack, so a tree of many small files (`node_modules`)
-    /// isn't as many writes. A larger file is its own blob, stored once
-    /// whichever trees hold it.
+    /// returns the manifest's reference. Every file's bytes and every
+    /// directory's entries must be here (`EIO` if not). A file of up to
+    /// [`PACKED`] bytes goes into a pack, so a tree of many small files
+    /// (`node_modules`) isn't as many writes. A larger file is its own
+    /// blob, stored once whichever trees hold it.
     fn put_tree(&self, fs: &dyn FileSystem) -> Result<Ref, Errno> {
         let mut lines: Vec<Vec<u8>> = Vec::new();
         let mut small = Vec::new();
-        for (path, node) in fs::walk(fs) {
+        for (path, node) in fs::walk(fs)? {
             let st = fs.stat(node);
             lines.push(match st.file_type() {
                 S_IFDIR => [&b"d\t"[..], &path].concat(),
@@ -1603,14 +1603,15 @@ fn contents_key(hash: &[u8; 32]) -> Vec<u8> {
 }
 
 /// How many bytes `tree`'s files hold, counted without fetching them.
-fn tree_bytes(tree: &Tree) -> u64 {
+fn tree_bytes(tree: &Tree) -> Result<u64, Errno> {
     let view = tree.view();
-    fs::walk(&view)
+    let bytes = fs::walk(&view)?
         .iter()
         .map(|&(_, node)| view.stat(node))
         .filter(|st| st.file_type() != S_IFDIR && st.file_type() != S_IFLNK)
         .map(|st| st.size as u64)
-        .sum()
+        .sum();
+    Ok(bytes)
 }
 
 /// A level-1 key's execution in flight and lookup going on.

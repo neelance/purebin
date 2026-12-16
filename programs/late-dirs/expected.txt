@@ -1,0 +1,49 @@
+the same hash: true
+/d/untouched: mode 40755, 4096 bytes
+/d/stat/f: mode 100755, 4 bytes
+/d/missing/none: errno 2
+/d/notdir/f/x: errno 20
+/d/lstat/link: mode 120777, 1 bytes
+/d/link/to-target: mode 100755, 4 bytes
+/d/open/f: "text"
+/d/deep/a/b/f: "text"
+/d/dotdot/sub/../f: "text"
+/d/list lists: .(4) ..(4) f(8) sub(4)
+access /d/access/f: ok
+readlink: somewhere
+openat sub/f: "text"
+chdir /d/chdir/sub: ok
+f: "text"
+chdir /: ok
+mkdir /d/mkdir/new: ok
+mkdir /d/mkdir/sub: errno 17
+/d/mkdir lists: .(4) ..(4) new(4) sub(4)
+/d/create/new: ok
+/d/create lists: .(4) ..(4) new(8) f(8)
+/d/append/f: ok
+/d/append/f: "text+"
+truncate /d/truncate/f: ok
+/d/truncate/f: "t"
+symlink /d/symlink/new: ok
+/d/symlink/new: "text"
+unlink /d/unlink/f: ok
+/d/unlink lists: .(4) ..(4)
+rename /d/from/f: ok
+/d/from lists: .(4) ..(4)
+/d/to/sub/g: "text"
+rmdir /d/rmdir/full: errno 39
+rmdir /d/rmdir/empty: ok
+/d/rmdir lists: .(4) ..(4) full(4)
+/d lists: .(4) ..(4) mkdir(4) create(4) append(4) truncate(4) symlink(4) unlink(4) from(4) to(4) rmdir(4) access(4) chdir(4) deep(4) dotdot(4) exec(4) link(4) list(4) lstat(4) missing(4) notdir(4) open(4) openat(4) readlink(4) stat(4) target(4) untouched(4)
+exec: ok
+-- all there, late: printed the same true
+   wrote the same true
+   read the same true
+   each asked for once: true
+   asked for 32 directories: /access /append /chdir /chdir/sub /create /deep /deep/a /deep/a/b /dotdot /exec /from /link /list /lstat /missing /mkdir /notdir /open /openat /openat/sub /readlink /rmdir /rmdir/empty /rmdir/full /stat /symlink /target /target/sub /to /to/sub /truncate /unlink
+-- entries that can't be had:
+/d/gone: mode 40755, 4096 bytes
+/d/gone/f: errno 5
+/d/gone/f: errno 5
+/d/gone: errno 5
+mkdir /d/gone/new: errno 5

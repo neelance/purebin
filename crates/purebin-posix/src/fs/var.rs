@@ -25,7 +25,7 @@ use purebin_graph::{Node, Step};
 use purebin_machine::{Bytes, KernelLocked};
 use purebin_machine::syscall::Errno;
 
-use super::{Access, Fetch, FileSystem, Lost, Tree};
+use super::{Access, Coming, FileSystem, Lost, Miss, Tree};
 use crate::fd::{OpenFile, Stat};
 use crate::idle;
 
@@ -249,7 +249,7 @@ impl Shows {
 
 /// Reads go to the tree shown; writes fail with `EROFS`.
 impl FileSystem for Shows {
-    fn lookup(&self, path: &[u8]) -> Result<usize, Errno> {
+    fn lookup(&self, path: &[u8]) -> Result<usize, Miss> {
         self.get().lookup(path)
     }
     fn stat(&self, node: usize) -> Stat {
@@ -267,7 +267,7 @@ impl FileSystem for Shows {
     fn read_only(&self) -> bool {
         true
     }
-    fn fetch(&self, node: usize) -> Option<Fetch> {
+    fn fetch(&self, node: usize) -> Option<Coming> {
         self.get().fetch(node)
     }
     fn content_hash(&self, node: usize) -> Option<[u8; 32]> {
@@ -276,7 +276,7 @@ impl FileSystem for Shows {
     fn readlink(&self, node: usize) -> Option<Rc<[u8]>> {
         self.get().readlink(node)
     }
-    fn children(&self, node: usize) -> Vec<(Vec<u8>, usize)> {
+    fn children(&self, node: usize) -> Option<Vec<(Vec<u8>, usize)>> {
         self.get().children(node)
     }
 }
