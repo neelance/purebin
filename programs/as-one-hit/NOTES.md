@@ -43,8 +43,10 @@ versions: `part` executes for each, its consumer only for the first, as
 `/out` stays the same, so the later outputs' `/out` is never read. Back
 at the first version and then the second, this boot's results forgotten
 each time, `part` hits: the hash of each output's `/out` and `/none` was
-kept when the consumer decided by it (`Use::Identity`), not only when it
-read it. Without that, `part` executes again, in every boot. Last, the
+kept once their variable knew it (`Use::Identity`), though the consumer
+neither read it nor, its input being the same, asked for anything.
+Without that, `part` executes again, in every boot. `part`'s input has
+the boot's time in it, so that no earlier boot recorded those hashes. Last, the
 consumer's other input changes (`more`, at `/in/more`), with `part` at its
 third version: the consumer executes, and `part` still hits, as
 `/out`'s contents are stored under their hash and an empty directory's

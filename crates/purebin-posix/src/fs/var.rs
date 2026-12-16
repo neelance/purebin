@@ -33,7 +33,7 @@ use crate::idle;
 /// What a run used of a tree it was given ([`Var::used`]).
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Use {
-    /// Its identity, to decide by ([`cache_as_one`]), read or not.
+    /// The identity of a part of it ([`at`]), read or not.
     Identity,
     /// What it holds: an execution read it.
     Contents,
@@ -78,11 +78,11 @@ pub trait Var: Node {
         some && all
     }
 
-    /// Called when a run uses the tree at `at` (a normalized path, `b""`
-    /// for all of it) of `tree`, a tree it held, which a run was given:
-    /// its identity once it's there to decide by, its contents at an
-    /// execution's first read of it, inside the syscall, so it's quick
-    /// (a run's output only notes it for the engine).
+    /// Called when the tree at `at` (a normalized path, `b""` for all of
+    /// it) of `tree`, a tree it held, is used: its identity once a variable
+    /// of that part knows it, its contents at an execution's first read of
+    /// it, inside the syscall, so it's quick (a run's output only notes it
+    /// for the engine).
     /// What made that part keeps what was used where a later boot can have
     /// it; for a run's output, the engine stores it if it
     /// hasn't. A wrapper says which part of which of its parts' trees
@@ -492,7 +492,17 @@ impl Subtree {
             return Some(part);
         }
         let part = base.known_at(self.path.as_bytes())?;
-        Some(self.last.get(alloc::vec![base], |_| part))
+        Some(self.learned(base, part))
+    }
+
+    /// It is `part` of `base`. What made `base` is told, once per tree,
+    /// so that a later boot knows the part by its identity alone
+    /// ([`Tree::part`]). Here, where a tree's part is first known: a
+    /// consumer whose part stayed the same has nothing to ask for.
+    fn learned(&self, base: Tree, part: Tree) -> Tree {
+        let part = self.last.get(alloc::vec![base], |_| part);
+        self.used(&part, b"", Use::Identity);
+        part
     }
 }
 
@@ -531,7 +541,7 @@ impl Node for Subtree {
                 Tree::empty()
             }
         };
-        self.last.get(alloc::vec![base], |_| part);
+        self.learned(base, part);
         Step::Moved
     }
 }
@@ -566,8 +576,6 @@ impl Var for Subtree {
 
 pub struct AsOne {
     var: &'static dyn Var,
-    /// The last tree whose identity `var` was told is used ([`Var::used`]).
-    told: RefCell<Option<Tree>>,
 }
 
 /// What `var` holds, cached as one: a run that reads anything of it has
@@ -579,10 +587,7 @@ pub struct AsOne {
 /// execution reading it. For a tree that changes rarely and as a whole.
 /// Lives for the rest of the boot.
 pub fn cache_as_one(var: &'static dyn Var) -> &'static AsOne {
-    Box::leak(Box::new(AsOne {
-        var,
-        told: RefCell::new(None),
-    }))
+    Box::leak(Box::new(AsOne { var }))
 }
 
 impl Node for AsOne {
@@ -595,17 +600,8 @@ impl Node for AsOne {
 }
 
 impl Var for AsOne {
-    /// Whoever looks at it compares its identity: what made it is told, once
-    /// per tree. Here, as a run whose input is another tree of the same
-    /// identity keeps its result without asking for one.
     fn tree(&self) -> Tree {
-        let tree = self.var.tree();
-        let told = self.told.borrow().as_ref().is_some_and(|t| t.is(&tree));
-        if !told && self.ready() {
-            *self.told.borrow_mut() = Some(tree.clone());
-            self.var.used(&tree, b"", Use::Identity);
-        }
-        tree
+        self.var.tree()
     }
     fn parts(&self, each: &mut dyn FnMut(&'static dyn Var)) {
         each(self.var);
@@ -672,10 +668,9 @@ impl Var for Overlaid {
 /// [`Var::used`] of `tree`, the overlay of `layers` whose trees were
 /// `trees` (bottom first). For contents, each layer whose tree holds what
 /// the overlay holds at `at` is told, or each if a layer's contents were
-/// still to come. For an identity, each is, of all of it: what is at a path
-/// of an overlay is identified by the overlay, and that by its layers. If
-/// `tree` is just one of them, as the others are empty, that one is told of
-/// the path too.
+/// still to come. For an identity, none is: what is at a path of an overlay
+/// is identified by the overlay, and that by its layers. But if `tree` is
+/// just one of them, as the others are empty, that one is told.
 #[doc(hidden)]
 pub fn used_in_layers(
     layers: &[&'static dyn Var],
@@ -688,11 +683,8 @@ pub fn used_in_layers(
         return;
     }
     if what == Use::Identity {
-        for (l, t) in layers.iter().zip(trees) {
-            l.used(t, b"", what);
-            if !at.is_empty() && t.is(tree) {
-                l.used(t, at, what);
-            }
+        for (l, t) in layers.iter().zip(trees).filter(|(_, t)| t.is(tree)) {
+            l.used(t, at, what);
         }
         return;
     }

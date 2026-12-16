@@ -19,7 +19,9 @@
 #![no_std]
 #![no_main]
 
-use purebin_machine::{Failure, Kernel, Process, println};
+extern crate alloc;
+
+use purebin_machine::{Bytes, Failure, Kernel, Process, println};
 use purebin_net::Net;
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{Files, Source, Tree, Var};
@@ -73,8 +75,16 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
     // consumer is given `/out`, and `/none`, where nothing is: over `/out`
     // and on its own.
     let part_input = Source::new();
-    let part_version = |text| Tree::empty().file("/part.txt", text);
-    part_input.set(part_version(b"0\n"));
+    // Each boot's outputs are its own: a part's hash is recorded under the
+    // output's, whatever kernel made it, and an earlier test's record would
+    // hide one this boot failed to keep.
+    let boot = purebin_machine::clock::unix_ns();
+    let part_version = move |text: &str| {
+        let text = alloc::format!("{text}{boot}\n");
+        let bytes = Bytes::copy_of(text.as_bytes()).expect("RAM");
+        Tree::empty().file_bytes("/part.txt", bytes)
+    };
+    part_input.set(part_version("0\n"));
     let part = Tool::new(k, "/bin/part", c_syscalls)
         .mount("/src", part_input)
         .mount_read_only(
@@ -173,12 +183,12 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
             println!("-- {label}");
             step += 1;
         }
-        let steps: [(&str, &'static [u8], bool); 5] = [
-            ("part: the first version", b"0\n", false),
-            ("part: the second, only /outside.txt differs", b"1\n", false),
-            ("part: the third, so too", b"2\n", false),
-            ("part: the first again, results forgotten: its /out was read", b"0\n", true),
-            ("part: the second again, results forgotten: its /out was compared", b"1\n", true),
+        let steps: [(&str, &str, bool); 5] = [
+            ("part: the first version", "0\n", false),
+            ("part: the second, only /outside.txt differs", "1\n", false),
+            ("part: the third, so too", "2\n", false),
+            ("part: the first again, results forgotten: its /out was read", "0\n", true),
+            ("part: the second again, results forgotten: its /out was compared", "1\n", true),
         ];
         for (label, text, forget) in steps {
             println!("-- {label}");
@@ -198,7 +208,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
         println!("-- part: its consumer's other input, results forgotten");
         cache.evict(b"none");
         more.set(Tree::empty().file("/more.txt", b"more\n"));
-        part_input.set(part_version(b"2\n"));
+        part_input.set(part_version("2\n"));
         purebin_run::wait(compares).await?;
         println!(
             "part: ran {}x, {} hits; its consumer: ran {}x, {} hits",
@@ -208,9 +218,9 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
             compares.hits()
         );
         for (label, text) in [
-            ("a folder of an overlay: the first version", &b"0\n"[..]),
-            ("a folder of an overlay: the second", b"1\n"),
-            ("a folder of an overlay: the first again, results forgotten", b"0\n"),
+            ("a folder of an overlay: the first version", "0\n"),
+            ("a folder of an overlay: the second", "1\n"),
+            ("a folder of an overlay: the first again, results forgotten", "0\n"),
         ] {
             println!("-- {label}");
             cache.evict(b"none");
