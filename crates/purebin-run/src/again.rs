@@ -44,7 +44,7 @@ impl Run {
     /// that tree is nothing it would make.
     #[doc(hidden)]
     pub fn make_again(&'static self, of: &[u8; 32]) -> Option<Fetch<Tree>> {
-        let now = self.again_for.borrow().as_ref().map(|a| (a.of, a.coming.clone()));
+        let now = self.making_again.borrow().as_ref().map(|a| (a.of, a.coming.clone()));
         if let Some((_, coming)) = now.as_ref().filter(|(making, _)| making == of) {
             return Some(coming.clone());
         }
@@ -68,14 +68,14 @@ impl Run {
         );
         let (made, coming) = oneshot::channel();
         let coming = coming.map_err(|_| Lost).boxed_local().shared();
-        *self.again_for.borrow_mut() = Some(Again {
+        *self.making_again.borrow_mut() = Some(Again {
             of: *of,
             worker: None,
             made,
             coming: coming.clone(),
         });
         self.binary_found.set(false);
-        graph::want_again(self);
+        graph::want_made_again(self);
         self.state_changed();
         Some(coming)
     }
@@ -83,7 +83,7 @@ impl Run {
     /// True while its output is made again by an execution. Another of it
     /// waits for that.
     pub(super) fn executes_again(&self) -> bool {
-        matches!(&*self.again_for.borrow(), Some(a) if a.worker.is_some())
+        matches!(&*self.making_again.borrow(), Some(a) if a.worker.is_some())
     }
 
     /// True if its result's output is the tree with hash `of`.
@@ -91,8 +91,8 @@ impl Run {
         matches!(&*self.state.borrow(), State::Ended(_, out) if out.hash() == *of)
     }
 
-    pub(super) fn again_node(&'static self) -> &'static AgainNode {
-        self.again_node
+    pub(super) fn making_again_node(&'static self) -> &'static AgainNode {
+        self.making_again_node
             .get_or_init(|| Box::leak(Box::new(AgainNode(self))))
     }
 
@@ -105,10 +105,10 @@ impl Run {
         reads: &[Option<ReadSet>],
     ) -> bool {
         let mine = |a: &mut Again| a.worker.is_some_and(|w| ptr::eq(w, worker));
-        let Some(again) = self.again_for.borrow_mut().take_if(mine) else {
+        let Some(again) = self.making_again.borrow_mut().take_if(mine) else {
             return false;
         };
-        graph::no_longer_wanted(self);
+        graph::no_longer_want_made_again(self);
         let stood = match &*self.state.borrow() {
             State::Ended(s, out) if out.hash() == again.of => Some(*s),
             _ => None, // its inputs changed: it decides for them
@@ -128,8 +128,8 @@ impl Run {
 
     /// Its execution to make the output again had to stop, as an input of
     /// its own can't be had as it was: it starts over.
-    pub(super) fn start_again_over(&self, worker: &Worker) {
-        if let Some(a) = &mut *self.again_for.borrow_mut()
+    pub(super) fn make_again_anew(&self, worker: &Worker) {
+        if let Some(a) = &mut *self.making_again.borrow_mut()
             && a.worker.is_some_and(|w| ptr::eq(w, worker))
         {
             a.worker = None;
@@ -138,18 +138,18 @@ impl Run {
 
     /// True if nothing will make its output again: the execution hasn't
     /// started, and is behind a failure or for inputs that changed since.
-    pub(super) fn cannot_again(&'static self) -> bool {
-        let waiting = match &*self.again_for.borrow() {
+    pub(super) fn cannot_make_again(&'static self) -> bool {
+        let waiting = match &*self.making_again.borrow() {
             Some(a) if a.worker.is_none() => a.of,
             _ => return false,
         };
-        !self.stands(&waiting) || self.again_node().failed()
+        !self.stands(&waiting) || self.making_again_node().failed()
     }
 
     /// Who waits for its output made again is told that there is none.
-    pub(super) fn give_up_again(&'static self) {
-        graph::no_longer_wanted(self);
-        drop(self.again_for.take());
+    pub(super) fn give_up_making_again(&'static self) {
+        graph::no_longer_want_made_again(self);
+        drop(self.making_again.take());
         self.state_changed();
     }
 
@@ -168,12 +168,12 @@ pub(super) struct AgainNode(pub(super) &'static Run);
 
 impl Node for AgainNode {
     fn ready(&self) -> bool {
-        self.0.again_for.borrow().is_none()
+        self.0.making_again.borrow().is_none()
     }
 
     /// What an execution needs, as for a run that must execute.
     fn inputs(&self, each: &mut dyn FnMut(&'static dyn Node)) {
-        if matches!(&*self.0.again_for.borrow(), Some(a) if a.worker.is_none()) {
+        if matches!(&*self.0.making_again.borrow(), Some(a) if a.worker.is_none()) {
             self.0.given_nodes(true, each);
             self.0.execution_nodes(each);
         }
@@ -209,7 +209,7 @@ impl Node for AgainNode {
             Answer::Execute => {}
             _ => return Step::Waits, // another run with its key executes
         }
-        if let Some(a) = &mut *run.again_for.borrow_mut() {
+        if let Some(a) = &mut *run.making_again.borrow_mut() {
             a.worker = started;
         }
         run.state_changed();

@@ -960,11 +960,11 @@ impl Tool {
             next_cause: RefCell::default(),
             aborts: Cell::new(0),
             hits: Cell::new(0),
-            again: Cell::new(false),
+            deciding_again: Cell::new(false),
             goods: Cell::new(0),
             good: RefCell::new(Tree::empty()),
-            again_for: RefCell::default(),
-            again_node: OnceCell::new(),
+            making_again: RefCell::default(),
+            making_again_node: OnceCell::new(),
             last: RefCell::new(Execution::new(ExecutionState::Waiting, None)),
             read: RefCell::new(alloc::vec![None; n]),
             started_with: RefCell::default(),
@@ -1486,7 +1486,7 @@ impl Worker {
         if let Ended::Aborted(a) = ended
             && a.why == fs::INPUT_LOST
         {
-            run.again(self); // no result: it decides again
+            run.decide_again(self); // it has no result
             return;
         }
         let reads: Vec<_> = reads.into_iter().map(Some).collect();

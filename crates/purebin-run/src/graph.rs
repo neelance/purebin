@@ -41,7 +41,7 @@ struct Graph {
     /// the timer of their backoff ([`retry_at`]).
     retries: RefCell<Vec<(u64, &'static Run)>>,
     /// Runs whose outputs are made again ([`Run::make_again`]), each a goal.
-    again: RefCell<Vec<&'static Run>>,
+    making_again: RefCell<Vec<&'static Run>>,
     /// The runs those need, by address: as of the last step.
     needed_again: RefCell<BTreeSet<usize>>,
 }
@@ -91,7 +91,7 @@ impl Subsystem for Graph {
             due.iter().for_each(|run| run.retry());
             subsystem::changed();
         }
-        self.look_at_again();
+        self.look_at_making_again();
         let moved = step();
         if !moved {
             self.still.set(self.still.get() + 1);
@@ -143,7 +143,7 @@ pub(crate) fn graph() -> &'static Evaluator {
         evaluator: Evaluator::new(),
         still: Cell::new(0),
         retries: RefCell::default(),
-        again: RefCell::default(),
+        making_again: RefCell::default(),
         needed_again: RefCell::default(),
     }));
     purebin_machine::register_subsystem(g);
@@ -167,19 +167,19 @@ pub(crate) fn retry_at(due_ms: u64, run: &'static Run) {
 impl Graph {
     /// Notes what the outputs made again need, and gives up those behind a
     /// failure. There are hardly ever any.
-    fn look_at_again(&self) {
-        if self.again.borrow().is_empty() {
+    fn look_at_making_again(&self) {
+        if self.making_again.borrow().is_empty() {
             return;
         }
-        let runs = self.again.borrow().clone();
+        let runs = self.making_again.borrow().clone();
         for run in &runs {
-            if run.cannot_again() {
-                run.give_up_again();
+            if run.cannot_make_again() {
+                run.give_up_making_again();
             }
         }
-        let runs = self.again.borrow().clone();
+        let runs = self.making_again.borrow().clone();
         let goals: Vec<&'static dyn Node> =
-            runs.iter().map(|r| r.again_node() as &'static dyn Node).collect();
+            runs.iter().map(|r| r.making_again_node() as &'static dyn Node).collect();
         let mut list = List::new();
         walk(&goals, &mut list);
         *self.needed_again.borrow_mut() = list
@@ -191,17 +191,17 @@ impl Graph {
 }
 
 /// `run`'s output is to be made again: a goal until
-/// [`no_longer_wanted`].
-pub(crate) fn want_again(run: &'static Run) {
-    graph().goal(run.again_node());
+/// [`no_longer_want_made_again`].
+pub(crate) fn want_made_again(run: &'static Run) {
+    graph().goal(run.making_again_node());
     let g = GRAPH.get().expect("the graph is made");
-    g.again.borrow_mut().push(run);
+    g.making_again.borrow_mut().push(run);
 }
 
-pub(crate) fn no_longer_wanted(run: &'static Run) {
-    graph().drop_goal(run.again_node());
+pub(crate) fn no_longer_want_made_again(run: &'static Run) {
+    graph().drop_goal(run.making_again_node());
     let g = GRAPH.get().expect("the graph is made");
-    g.again.borrow_mut().retain(|r| !core::ptr::eq(*r, run));
+    g.making_again.borrow_mut().retain(|r| !core::ptr::eq(*r, run));
     g.needed_again.borrow_mut().clear(); // noted anew at the next step
 }
 

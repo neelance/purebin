@@ -291,14 +291,14 @@ pub struct Run {
     /// answered from the cache shows. (A result that still holds, nothing
     /// it read changed, isn't: a map's thousands of runs would each say
     /// so.)
-    again: Cell<bool>,
+    deciding_again: Cell<bool>,
     goods: Cell<u32>,
     /// The last output with exit status 0: what its [`RunOutput`] holds.
     good: RefCell<Tree>,
     /// Its result's output is being made again, and it keeps the result
     /// meanwhile.
-    again_for: RefCell<Option<again::Again>>,
-    again_node: OnceCell<&'static again::AgainNode>,
+    making_again: RefCell<Option<again::Again>>,
+    making_again_node: OnceCell<&'static again::AgainNode>,
     last: RefCell<Execution>,
     /// What its result read of each input. Changes
     /// elsewhere in an input leave the result standing.
@@ -361,8 +361,8 @@ impl Run {
 
     /// `worker`'s execution ended without a result, because a file of an
     /// input can't be had and the input is another by now: decide again.
-    fn again(&self, worker: &'static Worker) {
-        self.start_again_over(worker);
+    fn decide_again(&self, worker: &'static Worker) {
+        self.make_again_anew(worker);
         if matches!(*self.state.borrow(), State::Running(w) if ptr::eq(w, worker)) {
             *self.state.borrow_mut() = State::Asking;
             *self.seen.borrow_mut() = None;
@@ -790,7 +790,7 @@ impl Run {
         );
         let state = match answer {
             Answer::Hit(status, tree, terminal, reads) => {
-                if self.again.replace(false) {
+                if self.deciding_again.replace(false) {
                     purebin_machine::klog!("{}: `{label}` answered from the cache", self.name());
                 }
                 let covered = iter::repeat_n(None, self.stage.covered);
@@ -809,7 +809,7 @@ impl Run {
             }
             Answer::Asking(lookup) => State::Waiting(lookup),
             Answer::Execute => {
-                self.again.set(false);
+                self.deciding_again.set(false);
                 State::Running(started.expect("tool: the execution started"))
             }
             Answer::Miss => {
@@ -909,7 +909,7 @@ impl Node for Run {
             *self.seen.borrow_mut() = now;
             self.binary_found.set(false);
             self.state_changed();
-            self.again.set(true);
+            self.deciding_again.set(true);
             self.ask();
             return Step::Moved;
         }
@@ -927,7 +927,7 @@ impl Node for Run {
                 return Step::MovedOn;
             }
             self.aborts.set(0); // new inputs: their own retries
-            self.again.set(again);
+            self.deciding_again.set(again);
             self.ask();
             return self.moved();
         }
@@ -969,7 +969,7 @@ impl Run {
             each(self.tool); // room for another execution
         }
         if self.executes_again() {
-            each(self.me().again_node());
+            each(self.me().making_again_node());
         }
         if let Some(s) = self.continues {
             each(s); // what its execution is a clone of
@@ -1035,7 +1035,7 @@ struct Contents(&'static Run);
 impl Node for Contents {
     fn ready(&self) -> bool {
         let execute = matches!(*self.0.state.borrow(), State::Fetching)
-            || self.0.again_for.borrow().is_some();
+            || self.0.making_again.borrow().is_some();
         self.0.contents_here(execute).is_ready()
     }
     /// The action cache reads them.
