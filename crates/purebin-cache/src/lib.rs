@@ -511,8 +511,8 @@ impl Cache {
             .iter()
             .flat_map(|(at, ro)| [at.as_bytes(), if *ro { b"ro" } else { b"rw" }])
             .collect();
-        let counts = [argv.len(), env.len(), keyed.len(), points.len()]
-            .map(|n| (n as u64).to_le_bytes());
+        let counts =
+            [argv.len(), env.len(), keyed.len(), points.len()].map(|n| (n as u64).to_le_bytes());
         for (count, list) in counts.iter().zip([argv, env, keyed, points]) {
             parts.push(count);
             parts.extend(list);
@@ -757,7 +757,11 @@ impl Cache {
     #[doc(hidden)]
     pub fn put_named_tree(&self, key: &[u8], tree: &Tree) -> Result<(), Errno> {
         let (manifest, _) = self.put_manifest(tree, tree, b"")?;
-        self.put(b"ac", key, [&b"tree "[..], &manifest.text(), b"\n"].concat());
+        self.put(
+            b"ac",
+            key,
+            [&b"tree "[..], &manifest.text(), b"\n"].concat(),
+        );
         Ok(())
     }
 
@@ -899,12 +903,7 @@ impl Engine for Cache {
             Poll::Ready(found) => {
                 *session.lookup.borrow_mut() = None;
                 if let Some((result, tree, reads)) = found {
-                    return Answer::Hit(
-                        result.status,
-                        tree,
-                        result.terminal,
-                        reads,
-                    );
+                    return Answer::Hit(result.status, tree, result.terminal, reads);
                 }
             }
         }
@@ -1059,7 +1058,10 @@ fn unhex(hex: &[u8]) -> Option<[u8; 32]> {
 /// ([`ReadSet::digest`]).
 fn level2(l1: &[u8], shape: &[u8], reads: &[ReadSet]) -> Vec<u8> {
     let reads: Vec<[u8; 32]> = reads.iter().map(ReadSet::digest).collect();
-    ac_key("result", [l1, shape].into_iter().chain(reads.iter().map(|r| &r[..])))
+    ac_key(
+        "result",
+        [l1, shape].into_iter().chain(reads.iter().map(|r| &r[..])),
+    )
 }
 
 /// The version of how [`ac_key`] encodes a key's parts, and of what a

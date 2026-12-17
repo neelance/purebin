@@ -59,10 +59,9 @@ impl Cache {
         };
         match &got {
             Some((_, from)) => drop(self.kept.borrow_mut().insert(*hash, from.blobs.clone())),
-            None => purebin_machine::klog!(
-                "cache: the contents of output {} can't be had",
-                hex(hash)
-            ),
+            None => {
+                purebin_machine::klog!("cache: the contents of output {} can't be had", hex(hash))
+            }
         }
         Poll::Ready(got)
     }
@@ -403,7 +402,9 @@ impl Cache {
         if from.is_some_and(|f| self.lost_any(&f.blobs)) {
             return;
         }
-        let made = made.filter(|t| t.from.get().is_none()).and_then(|t| t.here());
+        let made = made
+            .filter(|t| t.from.get().is_none())
+            .and_then(|t| t.here());
         let output = made.as_ref().unwrap_or(output);
         let part = output.at(path);
         if what == Use::Contents
@@ -443,7 +444,10 @@ impl Cache {
     /// Puts a tree that is here in its place.
     pub(super) fn put_stored(&self, tree: StoredTree) {
         let _ = tree.contents.clone().now_or_never(); // here from now on
-        let last = self.trees.borrow_mut().insert(tree.again.hash(), Rc::new(tree));
+        let last = self
+            .trees
+            .borrow_mut()
+            .insert(tree.again.hash(), Rc::new(tree));
         if last.is_some_and(|t| t.given_up()) {
             fs::replaced_lost();
         }
@@ -767,9 +771,16 @@ impl Blob {
             at.end <= d.len()
                 && (*at == (0..d.len()) && own == Some(*sha) || sha256(&d[at.clone()]) == *sha)
         };
-        let got = data.filter(|d| parts.iter().all(|p| ok(d, p))).and_then(|d| {
-            Bytes::pack(&parts.iter().map(|(at, _)| &d[at.clone()]).collect::<Vec<_>>())
-        });
+        let got = data
+            .filter(|d| parts.iter().all(|p| ok(d, p)))
+            .and_then(|d| {
+                Bytes::pack(
+                    &parts
+                        .iter()
+                        .map(|(at, _)| &d[at.clone()])
+                        .collect::<Vec<_>>(),
+                )
+            });
         if got.is_none() {
             purebin_machine::klog!(
                 "cache: blob {} missing or damaged: its files can't be read",
@@ -837,5 +848,9 @@ fn manifest_lines(
             },
         }
     }
-    if pending { Poll::Pending } else { Poll::Ready(Some(())) }
+    if pending {
+        Poll::Pending
+    } else {
+        Poll::Ready(Some(()))
+    }
 }

@@ -110,15 +110,12 @@ const TEST_TIMEOUT_ONLINE: Duration = Duration::from_secs(600);
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     // An unknown flag (a typo like `--acel`) would otherwise be ignored.
-    if let Some(bad) = args
-        .iter()
-        .find(|a| {
-            a.starts_with("--")
-                && !FLAGS.contains(&a.as_str())
-                && !a.starts_with("--only=")
-                && !a.starts_with("--arch=")
-        })
-    {
+    if let Some(bad) = args.iter().find(|a| {
+        a.starts_with("--")
+            && !FLAGS.contains(&a.as_str())
+            && !a.starts_with("--only=")
+            && !a.starts_with("--arch=")
+    }) {
         eprintln!(
             "unknown option `{bad}` (known: {}, --arch=..., --only=... for trace)",
             FLAGS.join(", ")
@@ -128,7 +125,10 @@ fn main() -> ExitCode {
     if let Some(name) = args.iter().find_map(|a| a.strip_prefix("--arch=")) {
         let Some(a) = Arch::parse(name) else {
             let known: Vec<&str> = Arch::ALL.iter().map(|a| a.name()).collect();
-            eprintln!("--arch={name}: no such architecture (known: {})", known.join(", "));
+            eprintln!(
+                "--arch={name}: no such architecture (known: {})",
+                known.join(", ")
+            );
             return ExitCode::from(2);
         };
         arch::choose(a);
@@ -289,7 +289,13 @@ fn build(program: &Program, trace: bool, opts: &Options) -> Result<PathBuf, Stri
     // The package by its manifest, not by name (`--package`): a program
     // may be named as a dependency is (`programs/spin`, the `spin` crate).
     cmd.current_dir(root())
-        .args(["build", "--quiet", "--target", arch().kernel_target(), "--manifest-path"])
+        .args([
+            "build",
+            "--quiet",
+            "--target",
+            arch().kernel_target(),
+            "--manifest-path",
+        ])
         .arg(program.dir.join("Cargo.toml"));
     if program.manifest.is_some() {
         cmd.arg("--target-dir").arg(root().join("target"));
@@ -410,10 +416,20 @@ fn x86_64_machine(opts: &Options) -> Command {
     } else {
         cmd.args(["-machine", machine]);
     }
-    cmd.args(["-m", "28G", "-smp", &host_cores().to_string(), "-serial", "stdio"])
-        .args(["-chardev", "file,id=kernel-log,path=/dev/stderr"])
-        .args(["-device", "isa-serial,chardev=kernel-log,iobase=0x2f8,irq=3"])
-        .args(["-device", "isa-debug-exit,iobase=0xf4,iosize=0x04"]);
+    cmd.args([
+        "-m",
+        "28G",
+        "-smp",
+        &host_cores().to_string(),
+        "-serial",
+        "stdio",
+    ])
+    .args(["-chardev", "file,id=kernel-log,path=/dev/stderr"])
+    .args([
+        "-device",
+        "isa-serial,chardev=kernel-log,iobase=0x2f8,irq=3",
+    ])
+    .args(["-device", "isa-debug-exit,iobase=0xf4,iosize=0x04"]);
     cmd
 }
 
@@ -1433,7 +1449,10 @@ fn test(names: &[&str], opts: &Options) -> ExitCode {
 
     // The programs' binaries (not in the repository) from their source.
     if names_given {
-        let dirs: Vec<PathBuf> = names.iter().map(|n| root().join("programs").join(n)).collect();
+        let dirs: Vec<PathBuf> = names
+            .iter()
+            .map(|n| root().join("programs").join(n))
+            .collect();
         user_bins::build_for(&dirs);
     } else {
         user_bins::build_all();
@@ -1837,7 +1856,9 @@ fn new(name: &str, source: &Path) -> ExitCode {
         return fail(&e.to_string());
     }
     user_bins::build_for(std::slice::from_ref(&dir));
-    let binary = dir.join("bin").join(format!("{bin_name}.{}", arch().name()));
+    let binary = dir
+        .join("bin")
+        .join(format!("{bin_name}.{}", arch().name()));
     if !binary.exists() {
         return fail(&format!("{}: not built", binary.display()));
     }

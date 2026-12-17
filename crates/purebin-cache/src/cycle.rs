@@ -23,8 +23,8 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::mem;
 
-use purebin_machine::hash::{hex, sha256};
 use purebin_machine::clock;
+use purebin_machine::hash::{hex, sha256};
 
 use super::{Cache, Lookup, Write};
 use crate::remote::{self, Call, NOT_FOUND, Remote, Reply, UNAVAILABLE, msg};
@@ -217,8 +217,15 @@ impl Stats {
             r.batches.get(),
             time(self.cycling_ns),
         ));
-        let Reads { found, absent, bytes } = self.results_read;
-        let Writes { count: written, bytes: written_bytes } = self.results_written;
+        let Reads {
+            found,
+            absent,
+            bytes,
+        } = self.results_read;
+        let Writes {
+            count: written,
+            bytes: written_bytes,
+        } = self.results_written;
         line(format!(
             "  action results: {} read, {found} found ({}), {absent} not found; {written} written ({})",
             found + absent,
@@ -228,7 +235,10 @@ impl Stats {
         let (b, f) = (self.blobs_read, self.files_read);
         let (found, absent, bytes) = (b.found - f.found, b.absent - f.absent, b.bytes - f.bytes);
         let (checked, lacked) = (self.blobs_checked, self.blobs_lacked);
-        let Writes { count: written, bytes: written_bytes } = self.blobs_written;
+        let Writes {
+            count: written,
+            bytes: written_bytes,
+        } = self.blobs_written;
         line(format!(
             "  contents: {} read, {found} found ({}), {absent} not found; {checked} to write, {lacked} not there yet, {written} written ({})",
             found + absent,
@@ -603,7 +613,10 @@ impl Cache {
             st.results_written.count += 1;
             st.results_written.bytes += data.len() as u64;
             drop(st);
-            debug_assert!(data.len() <= RESULT_MAX, "cache: an action result over RESULT_MAX");
+            debug_assert!(
+                data.len() <= RESULT_MAX,
+                "cache: an action result over RESULT_MAX"
+            );
             let key = path.strip_prefix(b"ac/").unwrap_or(path);
             let req = msg::UpdateActionResultRequest {
                 action_digest: Some(remote::record_digest(key)),
@@ -637,7 +650,11 @@ impl Cache {
                 // Its oldest lines go, to the end of a line: their runs'
                 // results are no longer found, the newest are.
                 let over = list.len() - RESULT_MAX;
-                let cut = over + list[over - 1..].iter().position(|&b| b == b'\n').unwrap_or(0);
+                let cut = over
+                    + list[over - 1..]
+                        .iter()
+                        .position(|&b| b == b'\n')
+                        .unwrap_or(0);
                 let dropped = list[..cut].iter().filter(|&&b| b == b'\n').count();
                 list.drain(..cut);
                 purebin_machine::klog!(
@@ -708,11 +725,13 @@ impl Cache {
             Then::WroteBlobs(paths) => {
                 // The call's status, and each blob's.
                 let ok = reply.status == 0
-                    && reply.decode::<msg::BatchUpdateBlobsResponse>().is_none_or(|r| {
-                        r.responses
-                            .iter()
-                            .all(|r| r.status.as_ref().is_none_or(|s| s.code == 0))
-                    });
+                    && reply
+                        .decode::<msg::BatchUpdateBlobsResponse>()
+                        .is_none_or(|r| {
+                            r.responses
+                                .iter()
+                                .all(|r| r.status.as_ref().is_none_or(|s| s.code == 0))
+                        });
                 if !ok {
                     purebin_machine::klog!(
                         "cache: writing {} failed (gRPC status {})",

@@ -52,7 +52,12 @@ fn failed_stamp() -> String {
 
 /// Builds every out-of-date `bin/` of purebin's programs and crates.
 pub(crate) fn build_all() {
-    build(["programs", "crates"].iter().flat_map(|parent| dirs_in(&root().join(parent))).collect());
+    build(
+        ["programs", "crates"]
+            .iter()
+            .flat_map(|parent| dirs_in(&root().join(parent)))
+            .collect(),
+    );
 }
 
 /// Builds the out-of-date `bin/`s the kernels whose crates are at `kernels`
@@ -63,7 +68,9 @@ pub(crate) fn build_for(kernels: &[PathBuf]) {
     for kernel in kernels {
         dirs.push(kernel.clone());
         // `<dir>/bin/<name>`: `<dir>/user/` builds it.
-        let owners = embedded(&kernel.join("src")).into_iter().map(|(_, _, file)| file);
+        let owners = embedded(&kernel.join("src"))
+            .into_iter()
+            .map(|(_, _, file)| file);
         dirs.extend(owners.filter_map(|file| Some(file.parent()?.parent()?.to_path_buf())));
     }
     let mut unique: Vec<PathBuf> = Vec::new();
@@ -134,10 +141,8 @@ fn build(dirs: Vec<PathBuf>) {
                     let _ = fs::remove_file(bin.join(stamp()));
                     remove_binaries(&bin);
                     if let Err(e) = build_one(&dir, &hash) {
-                        let _ = fs::write(
-                            bin.join(failed_stamp()),
-                            format!("{hash} {toolchain}\n{e}"),
-                        );
+                        let _ =
+                            fs::write(bin.join(failed_stamp()), format!("{hash} {toolchain}\n{e}"));
                         failed.lock().unwrap().push(relative(&dir));
                     }
                 }
@@ -163,7 +168,10 @@ fn remove_binaries(bin: &Path) {
     let suffix = format!(".{}", arch().name());
     for entry in fs::read_dir(bin).into_iter().flatten().flatten() {
         let path = entry.path();
-        let ours = path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.ends_with(&suffix));
+        let ours = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.ends_with(&suffix));
         if ours && path.is_file() {
             let _ = fs::remove_file(&path);
         }
@@ -248,7 +256,7 @@ fn build_one(dir: &Path, hash: &str) -> Result<(), String> {
                 .env("PUREBIN_TARGET", arch().musl_target()),
         )
         .output()
-            .map_err(|e| format!("could not run user/build.sh: {e}"))?;
+        .map_err(|e| format!("could not run user/build.sh: {e}"))?;
         if !out.status.success() {
             return Err(format!(
                 "user/build.sh failed ({}):\n  {}",
