@@ -411,6 +411,15 @@ impl Bucket {
     }
 }
 
+/// Fetches an access token now, in a thread, for the boot to find kept
+/// ([`access_token`]): gcloud takes seconds, which the kernel's build
+/// hides.
+pub(crate) fn token_ahead() {
+    thread::spawn(|| {
+        let _ = access_token();
+    });
+}
+
 /// Answers each connection with an access token, or nothing if gcloud
 /// gave none (logged).
 fn serve_tokens(l: TcpListener) {

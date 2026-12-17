@@ -446,7 +446,13 @@ fn qemu(
     fresh: bool,
     tmp: &Path,
     opts: &Options,
+    steps: &mut Option<Steps>,
 ) -> Result<(Command, (Option<Gvproxy>, Option<host_tree::Watched>)), String> {
+    let mut done = |name| {
+        if let Some(s) = steps.as_mut() {
+            s.done(name);
+        }
+    };
     let kernel = &records.path;
     let mut cmd = match arch() {
         Arch::Aarch64 => aarch64_machine(opts),
@@ -513,6 +519,7 @@ fn qemu(
     } else {
         None
     };
+    done("cache");
     let gvproxy = if outbound.is_empty() && route.is_none() && ports.is_empty() {
         None
     } else {
@@ -554,6 +561,7 @@ fn qemu(
         cmd.args(["-device", "virtio-net-device,netdev=net0"]);
         Some(g)
     };
+    done("gvproxy");
     // Their trees, listings and files, served on a console port
     // (`host_tree`).
     let watched = if shares.is_empty() {
@@ -570,6 +578,7 @@ fn qemu(
         ]);
         Some(watched)
     };
+    done("host directories");
     Ok((cmd, (gvproxy, watched)))
 }
 
@@ -707,9 +716,10 @@ struct Records {
     path: PathBuf,
     /// Where the kernel's `file!()` paths are relative to.
     source_root: PathBuf,
-    /// The image, read once for every check of it. Its hash is the
-    /// kernel's identity.
+    /// The image, read once for every check of it.
     elf: Vec<u8>,
+    /// The image's SHA-256: the kernel's identity.
+    hash: [u8; 32],
     sections: BTreeMap<String, Vec<u8>>,
 }
 
@@ -728,9 +738,11 @@ impl Records {
                 sections.insert(name.to_string(), data.to_vec());
             }
         }
+        use sha2::{Digest, Sha256};
         Ok(Records {
             path: kernel.to_path_buf(),
             source_root,
+            hash: Sha256::digest(&elf).into(),
             elf,
             sections,
         })
@@ -800,7 +812,7 @@ fn uses_cache(
         return Ok(false);
     }
     let mut hash = Sha256::new();
-    hash.update(&records.elf);
+    hash.update(records.hash);
     if fresh {
         let now = SystemTime::now()
             .duration_since(time::UNIX_EPOCH)
@@ -945,6 +957,10 @@ fn run(arg: &str, trace: bool, opts: &Options) -> ExitCode {
         Err(e) => return fail(&e),
     };
     let name = program.name.as_str();
+    let mut steps = Steps::new();
+    if opts.bucket_only {
+        remote_cache::token_ahead();
+    }
     // The host directories the last build declared: hashed while the
     // kernel is built (`host_tree::start` takes them if it still does).
     if let Ok(last) = Records::read(&kernel_path(&program, opts), program.source_root())
@@ -959,15 +975,18 @@ fn run(arg: &str, trace: bool, opts: &Options) -> ExitCode {
             Ok(k) => k,
             Err(e) => return fail(&e),
         };
+    steps.done("build");
     // The same check as `test`, for kernels that aren't tests.
     match check_no_fp(&kernel) {
         Ok(Some(problem)) => eprintln!("[xtask] warning: {problem}"),
         Ok(None) => {}
         Err(e) => eprintln!("[xtask] {e}"),
     }
+    steps.done("FP check");
     let symbols = symbols::Symbols::new(&kernel.elf, &program.dir);
+    steps.done("symbols");
     // Forward the kernel log, adding function names to addresses.
-    let boot = boot(&kernel, None, opts, |text| {
+    let boot = boot(&kernel, None, Some(steps), opts, |text| {
         // `trace --only=...`: drop trace lines of other syscalls.
         if let (Some(only), Some(call)) = (&opts.only, traced_syscall(&text))
             && !only.iter().any(|o| o == call)
@@ -992,6 +1011,45 @@ fn run(arg: &str, trace: bool, opts: &Options) -> ExitCode {
             "QEMU ended without an exit code from the kernel ({:?})",
             boot.status
         )),
+    }
+}
+
+/// How long the steps before boot took, for a line before it.
+struct Steps {
+    start: Instant,
+    last: Instant,
+    done: Vec<(&'static str, Duration)>,
+}
+
+impl Steps {
+    fn new() -> Steps {
+        let now = Instant::now();
+        Steps {
+            start: now,
+            last: now,
+            done: Vec::new(),
+        }
+    }
+
+    /// Step `name` ended now.
+    fn done(&mut self, name: &'static str) {
+        let now = Instant::now();
+        self.done.push((name, now - self.last));
+        self.last = now;
+    }
+
+    /// `booting after 0.31 s: build 0.12 s, ...`.
+    fn line(&self) -> String {
+        let each: Vec<String> = self
+            .done
+            .iter()
+            .map(|(n, d)| format!("{n} {:.2} s", d.as_secs_f64()))
+            .collect();
+        format!(
+            "booting after {:.2} s: {}",
+            self.start.elapsed().as_secs_f64(),
+            each.join(", ")
+        )
     }
 }
 
@@ -1051,6 +1109,7 @@ impl Drop for TempDir {
 fn boot(
     records: &Records,
     test: Option<Duration>,
+    steps: Option<Steps>,
     opts: &Options,
     mut on_line: impl FnMut(String),
 ) -> Result<Boot, String> {
@@ -1059,12 +1118,23 @@ fn boot(
     // The project's action cache, also for a test, which has an identity
     // of its own (`uses_cache`).
     let cache_dir = root().join("target").join("purebin-cache");
-    let (mut cmd, _networks) = qemu(records, &cache_dir, test.is_some(), &tmp.0, opts)?;
+    let mut steps = steps;
+    let (mut cmd, _networks) = qemu(
+        records,
+        &cache_dir,
+        test.is_some(),
+        &tmp.0,
+        opts,
+        &mut steps,
+    )?;
     cmd.arg("-qmp")
         .arg(format!("unix:{},server=on,wait=off", socket.display()));
     cmd.stderr(Stdio::piped());
     if test.is_some() {
         cmd.stdin(Stdio::null()).stdout(Stdio::piped());
+    }
+    if let Some(steps) = steps {
+        eprintln!("[xtask] {}", steps.line());
     }
     let mut child = cmd
         .spawn()
@@ -1442,7 +1512,7 @@ fn test_one(name: &str, kernel: &Path, opts: &Options) -> Result<(), String> {
     } else {
         TEST_TIMEOUT_ONLINE
     };
-    let boot = boot(&kernel, Some(timeout), opts, |text| {
+    let boot = boot(&kernel, Some(timeout), None, opts, |text| {
         stderr += &symbols.annotate(&text);
         stderr += "\n";
     })?;
@@ -1504,11 +1574,19 @@ const FP_ALLOWED: &[&str] = &[
 /// instructions, but a dependency could still contain them, in assembly or
 /// a backend enabled by runtime CPU detection.
 fn check_no_fp(kernel: &Records) -> Result<Option<String>, String> {
+    // A clean result is kept per image (`<kernel>.fp-ok`, its hash):
+    // disassembling a kernel takes a second.
+    let ok = kernel.path.with_extension("fp-ok");
+    let hash = hex(&kernel.hash);
+    if fs::read_to_string(&ok).is_ok_and(|h| h.trim() == hash) {
+        return Ok(None);
+    }
     let found = match arch() {
         Arch::Aarch64 => fp_uses_aarch64(kernel)?,
         Arch::X86_64 => fp_uses_x86_64(kernel)?,
     };
     if found.is_empty() {
+        let _ = fs::write(&ok, format!("{hash}\n"));
         return Ok(None);
     }
     let shown: Vec<String> = found
