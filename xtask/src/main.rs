@@ -5,6 +5,7 @@
 //!   cargo xtask run <program> [--release]     build and boot interactively
 //!       (or a path to a kernel's crate outside programs/, see below)
 //!       [--no-build]                          ... the kernel the last build made, as it is
+//!   cargo xtask build <program> [--release]   only build it (and check it for FP code)
 //!   cargo xtask trace <program> [--release]   same, logging every syscall
 //!       [--only=futex,clone]                  ... or only these syscalls
 //!   cargo xtask test [program...]             build, boot, compare with expectations
@@ -181,6 +182,7 @@ fn main() -> ExitCode {
     };
     let code = match rest.as_slice() {
         ["new", name, source] => new(name, Path::new(source)),
+        ["build", name] => build_only(name, &opts),
         ["run", name] => run(name, false, &opts),
         ["trace", name] => run(name, true, &opts),
         ["test", names @ ..] => test(names, &opts),
@@ -188,6 +190,7 @@ fn main() -> ExitCode {
             let flags = "[--arch=aarch64|x86_64] [--release] [--accel|--emulate] [--bucket-only]";
             eprintln!(
                 "usage: cargo xtask new <program> <source.rs>\n       \
+                 cargo xtask build <program|path> {flags}\n       \
                  cargo xtask run <program|path> [name=value...] {flags} [--no-build]\n       \
                  cargo xtask trace <program|path> [name=value...] {flags} [--only=futex,clone,...]\n       \
                  cargo xtask test [program...] {flags}"
@@ -964,6 +967,27 @@ fn traced_syscall(line: &str) -> Option<&str> {
         .iter()
         .any(|w| after.starts_with(w));
     (!name.is_empty() && (is_call || is_resume)).then_some(name)
+}
+
+/// `build`: what `run` builds, and the FP check, without booting it: for
+/// a CI job that keeps the image and boots it with `run --no-build`.
+fn build_only(arg: &str, opts: &Options) -> ExitCode {
+    let program = match Program::find(arg) {
+        Ok(p) => p,
+        Err(e) => return fail(&e),
+    };
+    user_bins::build_for(std::slice::from_ref(&program.dir));
+    let kernel =
+        match build(&program, false, opts).and_then(|k| Records::read(&k, program.source_root())) {
+            Ok(k) => k,
+            Err(e) => return fail(&e),
+        };
+    match check_no_fp(&kernel) {
+        Ok(Some(problem)) => eprintln!("[xtask] warning: {problem}"),
+        Ok(None) => {}
+        Err(e) => eprintln!("[xtask] {e}"),
+    }
+    ExitCode::SUCCESS
 }
 
 fn run(arg: &str, trace: bool, opts: &Options) -> ExitCode {

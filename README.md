@@ -182,6 +182,8 @@ bin/<file>.<arch>` (in `$(rustc --print sysroot)/lib/rustlib/<host>/bin/`).
   kernel argument, only for names the kernel declares (`kernel_arg!`);
   they aren't part of the kernel's identity. `--no-build` boots the kernel
   the last build made, as it is (a CI job that caches the image).
+- `cargo xtask build <program>`: only builds it, as `run` would (and
+  checks it for FP code).
 - `cargo xtask trace <program> [--only=futex,clone]`: the same, logging
   every syscall with its result (or just those syscalls' lines).
 - `cargo xtask test [program...]`: builds, boots and compares with the
