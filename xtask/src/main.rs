@@ -4,6 +4,7 @@
 //!   cargo xtask new <program> <source.rs>    scaffold programs/<program>/
 //!   cargo xtask run <program> [--release]     build and boot interactively
 //!       (or a path to a kernel's crate outside programs/, see below)
+//!       [--no-build]                          ... the kernel the last build made, as it is
 //!   cargo xtask trace <program> [--release]   same, logging every syscall
 //!       [--only=futex,clone]                  ... or only these syscalls
 //!   cargo xtask test [program...]             build, boot, compare with expectations
@@ -149,6 +150,10 @@ fn main() -> ExitCode {
         eprintln!("--only=... is for trace");
         return ExitCode::from(2);
     }
+    if has("--no-build") && rest.first() != Some(&"run") {
+        eprintln!("--no-build is for run");
+        return ExitCode::from(2);
+    }
     if !kargs.is_empty() && !matches!(rest.first(), Some(&"run" | &"trace")) {
         eprintln!("kernel arguments (name=value) are for run and trace");
         return ExitCode::from(2);
@@ -172,6 +177,7 @@ fn main() -> ExitCode {
             .map(|l| l.split(',').map(str::to_string).collect()),
         kernel_args: kargs.iter().map(|a| a.to_string()).collect(),
         bucket_only: has("--bucket-only"),
+        no_build: has("--no-build"),
     };
     let code = match rest.as_slice() {
         ["new", name, source] => new(name, Path::new(source)),
@@ -182,7 +188,7 @@ fn main() -> ExitCode {
             let flags = "[--arch=aarch64|x86_64] [--release] [--accel|--emulate] [--bucket-only]";
             eprintln!(
                 "usage: cargo xtask new <program> <source.rs>\n       \
-                 cargo xtask run <program|path> [name=value...] {flags}\n       \
+                 cargo xtask run <program|path> [name=value...] {flags} [--no-build]\n       \
                  cargo xtask trace <program|path> [name=value...] {flags} [--only=futex,clone,...]\n       \
                  cargo xtask test [program...] {flags}"
             );
@@ -196,7 +202,13 @@ fn main() -> ExitCode {
 /// The flags that choose how to build and run a kernel, never what it does
 /// (the `purebin-machine` crate docs, "Code, not configuration"). All take
 /// `--arch=` too (`arch.rs`); `trace` also takes `--only=`.
-const FLAGS: [&str; 4] = ["--release", "--accel", "--emulate", "--bucket-only"];
+const FLAGS: [&str; 5] = [
+    "--release",
+    "--accel",
+    "--emulate",
+    "--bucket-only",
+    "--no-build",
+];
 
 /// The command line's choices: [`FLAGS`] and kernel arguments.
 struct Options {
@@ -213,6 +225,9 @@ struct Options {
     /// `--bucket-only`: the action cache is its bucket alone, with no
     /// bazel-remote on the host (`remote_cache::Route`).
     bucket_only: bool,
+    /// `run --no-build`: boot the kernel the last build made, as it is,
+    /// building nothing (a CI job that keeps the image, not the build).
+    no_build: bool,
 }
 
 fn root() -> PathBuf {
@@ -969,12 +984,16 @@ fn run(arg: &str, trace: bool, opts: &Options) -> ExitCode {
     {
         host_tree::begin(shares, &root().join("target").join("purebin-cache"));
     }
-    user_bins::build_for(std::slice::from_ref(&program.dir));
-    let kernel =
-        match build(&program, trace, opts).and_then(|k| Records::read(&k, program.source_root())) {
-            Ok(k) => k,
-            Err(e) => return fail(&e),
-        };
+    let built = if opts.no_build {
+        Ok(kernel_path(&program, opts))
+    } else {
+        user_bins::build_for(std::slice::from_ref(&program.dir));
+        build(&program, trace, opts)
+    };
+    let kernel = match built.and_then(|k| Records::read(&k, program.source_root())) {
+        Ok(k) => k,
+        Err(e) => return fail(&e),
+    };
     steps.done("build");
     // The same check as `test`, for kernels that aren't tests.
     match check_no_fp(&kernel) {

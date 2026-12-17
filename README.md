@@ -180,7 +180,8 @@ bin/<file>.<arch>` (in `$(rustc --print sysroot)/lib/rustlib/<host>/bin/`).
   crate elsewhere, a workspace of its own using purebin's crates by path
   (`cargo xtask run ../project/harness`). `name=value` after it gives a
   kernel argument, only for names the kernel declares (`kernel_arg!`);
-  they aren't part of the kernel's identity.
+  they aren't part of the kernel's identity. `--no-build` boots the kernel
+  the last build made, as it is (a CI job that caches the image).
 - `cargo xtask trace <program> [--only=futex,clone]`: the same, logging
   every syscall with its result (or just those syscalls' lines).
 - `cargo xtask test [program...]`: builds, boots and compares with the
