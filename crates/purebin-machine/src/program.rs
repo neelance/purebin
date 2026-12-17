@@ -240,7 +240,8 @@ impl Program {
     /// instances it makes meanwhile (its `Fds`, its `Files`) are the
     /// image's. `start` runs either way, before the process starts (e.g.
     /// its descriptors become a copy of its parent's). Read how it ended
-    /// ([`ended`](Process::ended)), then [`release`](Process::release) it.
+    /// ([`ended`](Process::ended)) and report it, as the kernel doesn't log
+    /// its exit, then [`release`](Process::release) it.
     pub fn spawn(
         &'static self,
         argv: &[&str],
@@ -248,6 +249,7 @@ impl Program {
         start: impl FnOnce(&'static Process),
     ) -> &'static Process {
         let p = self.new_process(strings(argv), domain::fork(Domain::ROOT), None).0;
+        p.state().end_reported = true; // its caller reads how it ended
         p.take_image(self, set_up_image);
         // Where its setup put it, also with an image set up before.
         // SAFETY: its image, which only it has.

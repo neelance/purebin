@@ -237,6 +237,10 @@ pub(crate) struct ProcessState {
     pub(crate) image: *mut Image,
     /// Made at run time.
     pub(crate) spawned: bool,
+    /// Made by kernel code ([`Program::spawn`], [`Stopped::clone_running`]),
+    /// which reads how it ended and reports that itself (a run's "ended"
+    /// line), so its exit isn't logged here too.
+    pub(crate) end_reported: bool,
     /// Not a process any more until reused.
     pub(crate) released: bool,
     /// Its environment if not its program's (given to `execve`).
@@ -284,6 +288,7 @@ impl ProcessState {
             argv: Strings::default(),
             image: ptr::null_mut(),
             spawned: false,
+            end_reported: false,
             released: false,
             envp: None,
             shares_space: false,
@@ -825,7 +830,9 @@ impl fmt::Display for Label {
 #[doc(hidden)]
 pub fn end_current_process(status: u32) {
     let p = current_process();
-    crate::klog!("{}program exited with code {status}", Label);
+    if !p.state().end_reported {
+        crate::klog!("{}program exited with code {status}", Label);
+    }
     p.state().life = Life::Ended(Ended::Exited(status));
     end_process(p);
 }
@@ -1108,6 +1115,7 @@ impl Stopped {
             s.envp = envp;
             s.cwd = cwd;
             s.modules = modules;
+            s.end_reported = true;
         }
         p.take_image(program, set_up_image);
         start(p);
