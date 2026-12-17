@@ -199,7 +199,8 @@ bin/<file>.<arch>` (in `$(rustc --print sysroot)/lib/rustlib/<host>/bin/`).
 - `--bucket-only`: the action cache is its Google Cloud Storage bucket
   alone (`host_cache!(gcs: ..)`), read and written by the kernel itself,
   with no bazel-remote: for a machine whose disk is gone after the run,
-  such as CI's (`purebin_cache`'s docs).
+  such as CI's (`purebin_cache`'s docs). Its access token is
+  `GOOGLE_OAUTH_ACCESS_TOKEN` if set, else gcloud's.
 
 ## The setup function
 

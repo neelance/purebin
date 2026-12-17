@@ -33,9 +33,9 @@
 //! after the run, such as CI's): nothing on the host but access tokens.
 //! The kernel's proxy reads and writes the bucket itself, in
 //! bazel-remote's layout there, and a write is done once the bucket has
-//! it. xtask hands out tokens from gcloud ([`access_token`]), one per
-//! connection to a port on 127.0.0.1, which the kernel reaches as above
-//! (`opt/purebin/gcs-tokens`).
+//! it. xtask hands out access tokens (`GOOGLE_OAUTH_ACCESS_TOKEN`, else
+//! from gcloud: [`access_token`]), one per connection to a port on
+//! 127.0.0.1, which the kernel reaches as above (`opt/purebin/gcs-tokens`).
 
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -434,10 +434,17 @@ fn serve_tokens(l: TcpListener) {
     }
 }
 
-/// An access token for Google Cloud Storage from gcloud: the Application
-/// Default Credentials (what bazel-remote uses), else gcloud's own
-/// account (CI's auth action sets up both), kept for [`TOKEN_KEPT`].
+/// An access token for Google Cloud Storage: `GOOGLE_OAUTH_ACCESS_TOKEN`
+/// if set (as Terraform's Google provider reads it; CI's auth action
+/// mints one, valid for the job), handed out as it is. Else from gcloud:
+/// the Application Default Credentials (what bazel-remote uses), else
+/// gcloud's own account, kept for [`TOKEN_KEPT`].
 fn access_token() -> Result<String, String> {
+    if let Ok(t) = std::env::var("GOOGLE_OAUTH_ACCESS_TOKEN")
+        && !t.trim().is_empty()
+    {
+        return Ok(t.trim().to_string());
+    }
     static KEPT: Mutex<Option<(Instant, String)>> = Mutex::new(None);
     let mut kept = KEPT.lock().unwrap();
     if let Some((at, t)) = kept.as_ref()
