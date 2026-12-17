@@ -313,8 +313,11 @@ the library (`purebin_machine::ready`'s docs say how).
 
 Handler sets register the entries that reach nothing beyond the process
 (`purebin_posix`'s crate docs): `process::startup`, `mem::heap` or
-`fd::heap`, `fd::io`, and `fs::glibc` for a dynamically linked glibc
-program. The harness's own table lists only what its sets don't have.
+`fd::heap`, `fd::io`, `fs::go` for a static Go program, and `fs::glibc`
+for a dynamically linked glibc program (`process::glibc_threads` with
+threads). `fs::writes` (working in its files) and `process::root` (its
+ids) are common too; `purebin_node::Node::syscalls` and `forked`,
+`purebin_net::Sockets::register` and `register_tcp` are their crates'. The harness's own table lists only what its sets don't have.
 For a kind of program, the closest harness in `programs/` shows the rest.
 
 ## Choosing a shortcut

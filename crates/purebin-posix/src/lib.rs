@@ -21,9 +21,13 @@
 //! process, so a harness's own table lists only what says something about
 //! the program: its files, writes, pipes, processes, the network, time.
 //! The sets are [`process::startup`] for a static musl program,
-//! [`process::rust_std`] for Rust std on musl and [`fs::glibc`] for a
-//! dynamically linked glibc program. They are made of [`mem::heap`] (or
-//! [`fd::heap`], which maps files too) and [`fd::io`].
+//! [`process::rust_std`] for Rust std on musl, [`fs::go`] for a static Go
+//! program and [`fs::glibc`] for a dynamically linked glibc program, with
+//! [`process::glibc_threads`] if it has threads. They are made of
+//! [`mem::heap`] (or [`fd::heap`], which maps files too) and [`fd::io`].
+//! Two more add what a program does in its files and who it is:
+//! [`fs::writes`] (directories, writing at an offset, renaming; what it
+//! writes stays in its layer) and [`process::root`].
 //!
 //! A program's files are a [`fs::Files`], shared by the processes it
 //! starts. Its inputs are immutable trees ([`fs::Tree`]) or variables

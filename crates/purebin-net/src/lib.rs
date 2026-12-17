@@ -95,6 +95,7 @@ pub const CAPACITY: usize = 256 << 10;
 const AF_UNIX: u32 = 1;
 const AF_INET: u16 = 2;
 const SOCK_STREAM: u32 = 1;
+const SOCK_DGRAM: u32 = 2;
 const SOCK_NONBLOCK: u32 = O_NONBLOCK;
 const SOCK_CLOEXEC: u32 = O_CLOEXEC;
 const EPOLLRDHUP: u32 = 0x2000;
@@ -666,8 +667,32 @@ impl Sockets {
     /// separately.
     #[track_caller]
     pub fn register(&'static self, p: &Process) {
+        purebin_machine::syscalls!(p, { SOCKET => self.socket() });
+        self.register_but_socket(p);
+    }
+
+    /// As [`register`](Self::register), but a datagram socket (UDP) is
+    /// refused with `EACCES`, as by a firewall, rather than UNSUPPORTED:
+    /// for a program that only tries one, as glibc's DNS lookup does,
+    /// which then fails at once and the program goes on without it.
+    #[track_caller]
+    pub fn register_tcp(&'static self, p: &Process) {
+        let socket = self.socket();
         purebin_machine::syscalls!(p, {
-            SOCKET      => self.socket(),
+            SOCKET => move |ctx, args| {
+                if args[1] as u32 & !(SOCK_NONBLOCK | SOCK_CLOEXEC) == SOCK_DGRAM {
+                    Err(Errno::EACCES)
+                } else {
+                    socket(ctx, args)
+                }
+            },
+        });
+        self.register_but_socket(p);
+    }
+
+    #[track_caller]
+    fn register_but_socket(&'static self, p: &Process) {
+        purebin_machine::syscalls!(p, {
             BIND        => self.bind(),
             LISTEN      => self.listen(),
             ACCEPT4     => self.accept4(),

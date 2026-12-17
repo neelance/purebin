@@ -69,6 +69,48 @@ pub fn rust_tokio(p: &Process, fds: &'static Fds) -> &'static Poll {
     poll
 }
 
+/// Registers on `p` what a dynamically linked glibc program with threads
+/// needs besides [`fs::glibc`](crate::fs::glibc), whatever else it does:
+/// starting threads (`clone3`, as glibc's `pthread_create` does), their
+/// basics (`futex`, `exit`, `gettid`, `getpid`), their scheduling
+/// (`sched_getparam`, `sched_getscheduler`, `sched_yield`), a thread
+/// sleeping a moment (`clock_nanosleep`), randomness (`getrandom`), and
+/// malloc's `madvise` and `mremap`. None reaches beyond the process.
+///
+/// Shortcuts: `mremap` copies to a new region; `prctl` (thread names)
+/// does nothing; signal masks are accepted (`rt_sigprocmask`), as signals
+/// are never delivered. Handlers (`rt_sigaction`) are the harness's: kept
+/// for a program that learns of a child's end from `SIGCHLD`.
+pub fn glibc_threads(p: &Process) {
+    purebin_machine::syscalls!(p, {
+        CLONE3             => crate::thread::clone3,
+        FUTEX              => crate::thread::futex,
+        EXIT               => crate::thread::exit_thread,
+        GETTID             => crate::thread::gettid,
+        GETPID             => getpid,
+        SCHED_GETPARAM     => sched_getparam_other,
+        SCHED_GETSCHEDULER => sched_getscheduler_other,
+        SCHED_YIELD        => crate::thread::sched_yield,
+        CLOCK_NANOSLEEP    => crate::thread::clock_nanosleep,
+        GETRANDOM          => random::getrandom,
+        MADVISE            => mem::madvise,
+        MREMAP             => mem::mremap_copy,
+        PRCTL              => crate::ignore,
+        RT_SIGPROCMASK     => signal::rt_sigprocmask_ignore,
+    });
+}
+
+/// Registers on `p` who the program is: `getuid`, `geteuid`, `getgid`
+/// and `getegid` all 0 ([`getuid_root`]). Shortcut: it runs as root.
+pub fn root(p: &Process) {
+    purebin_machine::syscalls!(p, {
+        GETUID  => getuid_root,
+        GETEUID => getuid_root,
+        GETGID  => getuid_root,
+        GETEGID => getuid_root,
+    });
+}
+
 /// [`rust_std`] without `ppoll`.
 fn rust_start(p: &Process, fds: &'static Fds) {
     startup(p);

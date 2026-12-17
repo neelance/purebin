@@ -444,6 +444,80 @@ pub fn glibc(p: &Process, fds: &'static Fds, files: &'static Files) {
     });
 }
 
+/// Registers on `p` what a static Go program needs whatever else it does:
+/// Go's runtime and reading its files in `files`. The runtime's start
+/// (`sched_getaffinity`: every core; `prlimit64`), memory ([`fd::heap`]:
+/// the linker maps its output shared), [`fd::io`], its threads' basics
+/// (`gettid`, `futex`, `exit`, `nanosleep`, `sched_yield`), its timer
+/// (`clock_gettime`), its network poller (epoll and an eventfd, on `fds`),
+/// and `openat`, `fstat`, `newfstatat`, `fcntl`, `getcwd`. Starting
+/// threads (`clone`) is the harness's: threads only, or a child process.
+///
+/// Shortcuts: signals are never delivered (handlers, masks and the
+/// alternate stack accepted; `tgkill`'s preemption signal `SIGURG`
+/// dropped); `madvise` frees pages (Go's scavenger); `prctl` (naming
+/// mappings) does nothing.
+pub fn go(p: &'static Process, fds: &'static Fds, files: &'static Files) {
+    let poll = crate::poll::Poll::new(fds);
+    poll.register_epoll(p); // epoll_create1, epoll_ctl, epoll_pwait
+    fd::heap(p, fds);
+    fd::io(p, fds);
+    purebin_machine::syscalls!(p, {
+        SCHED_GETAFFINITY => process::sched_getaffinity_all_cpus,
+        PRLIMIT64         => process::prlimit64,
+        MADVISE           => crate::mem::madvise,
+        PRCTL             => crate::ignore,
+        RT_SIGACTION      => crate::signal::rt_sigaction_ignore,
+        RT_SIGPROCMASK    => crate::signal::rt_sigprocmask_ignore,
+        SIGALTSTACK       => crate::signal::sigaltstack_ignore,
+        GETTID            => thread::gettid,
+        FUTEX             => thread::futex,
+        NANOSLEEP         => thread::nanosleep,
+        CLOCK_GETTIME     => crate::time::clock_gettime,
+        EVENTFD2          => poll.eventfd2(),
+        SCHED_YIELD       => thread::sched_yield,
+        TGKILL            => thread::tgkill_drop_sigurg,
+        GETPID            => process::getpid,
+        EXIT              => thread::exit_thread,
+        OPENAT            => files.openat(),
+        FCNTL             => fds.fcntl(),
+        FSTAT             => fds.fstat(),
+        NEWFSTATAT        => files.newfstatat(),
+        GETCWD            => files.getcwd(),
+        EXIT_GROUP        => process::exit,
+    });
+}
+
+/// Registers on `p` what a program that works in its files needs beyond
+/// opening them, with `files` and `fds`: changing directory (`chdir`),
+/// listing one (`getdents64`), `faccessat2`, reading and writing at an
+/// offset (`pread64`, `preadv`, `pwrite64`, `pwritev`), making, removing
+/// and renaming (`mkdirat`, `unlinkat`, `renameat`), `ftruncate`, `fsync`
+/// and `fdatasync`. What it writes goes into its layer, never into its
+/// inputs.
+///
+/// Shortcuts: modes and owners aren't kept (`fchmodat` does nothing), nor
+/// are file times (`utimensat` does nothing).
+pub fn writes(p: &Process, fds: &'static Fds, files: &'static Files) {
+    purebin_machine::syscalls!(p, {
+        CHDIR      => files.chdir(),
+        GETDENTS64 => fds.getdents64(),
+        FACCESSAT2 => files.faccessat(),
+        PREAD64    => fds.pread64(),
+        PREADV     => fds.preadv(),
+        PWRITE64   => fds.pwrite64(),
+        PWRITEV    => fds.pwritev(),
+        MKDIRAT    => files.mkdirat(),
+        UNLINKAT   => files.unlinkat(),
+        RENAMEAT   => files.renameat(),
+        FTRUNCATE  => fds.ftruncate(),
+        FSYNC      => fds.fsync(),
+        FDATASYNC  => fds.fsync(),
+        FCHMODAT   => files.fchownat_fchmodat_ignore(),
+        UTIMENSAT  => crate::ignore,
+    });
+}
+
 /// Every entry of `fs`, sorted: its path and its node. `EIO` if it's a
 /// tree that isn't here.
 pub fn walk(fs: &dyn FileSystem) -> Result<Vec<(Vec<u8>, usize)>, Errno> {

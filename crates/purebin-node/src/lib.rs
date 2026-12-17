@@ -42,7 +42,8 @@ use purebin_net::{Net, Sockets};
 use purebin_posix::fd::Fds;
 use purebin_posix::fs::{Files, Tree, Var};
 use purebin_posix::poll::Poll;
-use purebin_posix::{fs, mem, process, random, signal, thread, time};
+use purebin_posix::spawn::Processes;
+use purebin_posix::{fd, fs, process, signal, time};
 use purebin_run::{In, Run, Tool};
 
 /// A Node version: its store paths in nixpkgs.
@@ -195,37 +196,16 @@ impl Node {
         // randomness: there are no sockets, and the files are what
         // `files` has mounted.
         let poll = Poll::new(fds);
-        // The dynamic loader: open, read and map each library.
+        // The dynamic loader: open, read and map each library. glibc's
+        // startup and threads (V8's platform workers, libuv's pool).
         fs::glibc(p, fds, files);
+        process::glibc_threads(p);
+        process::root(p);
         purebin_machine::syscalls!(p, {
-            // MADV_DONTNEED frees pages (zero again); shortcut: guard pages
-            // (MADV_GUARD_INSTALL) and other hints do nothing.
-            MADVISE         => mem::madvise,
-            // glibc's realloc of a large block (npm on a big project):
-            // a new region, the contents copied.
-            MREMAP          => mem::mremap_copy,
-
-            // glibc's startup and threads (V8's platform workers, libuv's pool).
-            GETRANDOM       => random::getrandom,
-            CLONE3          => thread::clone3,
-            FUTEX           => thread::futex,
-            EXIT            => thread::exit_thread,
-            GETTID          => thread::gettid,
-            GETPID          => process::getpid,
-            // How its threads are scheduled (glibc's pthread_getschedparam).
-            SCHED_GETPARAM  => process::sched_getparam_other,
-            SCHED_GETSCHEDULER => process::sched_getscheduler_other,
-            SCHED_YIELD     => thread::sched_yield, // V8's threads, waiting
-            // A thread sleeping a moment (glibc's nanosleep), which npm's
-            // node does only now and then, when its threads meet just so.
-            CLOCK_NANOSLEEP => thread::clock_nanosleep,
-            // Shortcut: thread names (pthread_setname_np) aren't kept.
-            PRCTL           => purebin_posix::ignore,
             // Its handlers kept: libuv learns that a child ended from
             // SIGCHLD, the one signal the kernel raises.
             RT_SIGACTION    => signal::rt_sigaction,
             RT_SIGRETURN    => signal::rt_sigreturn,
-            RT_SIGPROCMASK  => signal::rt_sigprocmask_ignore,
 
             // Clocks (libuv's hrtime, Date).
             CLOCK_GETTIME   => time::clock_gettime,
@@ -236,10 +216,6 @@ impl Node {
             // privileges (no capabilities, real = effective ids). For its
             // own path it falls back to argv[0] without /proc/self/exe.
             CAPGET          => process::capget_none,
-            GETUID          => process::getuid_root,
-            GETEUID         => process::getuid_root,
-            GETGID          => process::getuid_root,
-            GETEGID         => process::getuid_root,
             READLINKAT      => files.readlinkat(),
             // Its script and the modules it requires (statx on each candidate path).
             STATX           => files.statx(),
@@ -257,6 +233,30 @@ impl Node {
             FCNTL           => fds.fcntl(),
         });
         poll.register_epoll(p);
+    }
+
+    /// Registers on `p` what Node's child process does between its fork
+    /// and its exec, while libuv sets up its descriptors: `execve` through
+    /// `procs` (the harness decides each), `dup3`, `fcntl`, signal
+    /// handlers and masks reset (accepted: none is delivered), `chdir`,
+    /// and its exit if the exec failed. For `Processes::adopt` on a Node
+    /// tool's program.
+    pub fn forked(
+        p: &'static Process,
+        fds: &'static Fds,
+        files: &'static Files,
+        procs: &'static Processes,
+    ) {
+        fd::io(p, fds);
+        purebin_machine::syscalls!(p, {
+            EXECVE         => procs.execve(),
+            DUP3           => fds.dup3(),
+            FCNTL          => fds.fcntl(),
+            RT_SIGACTION   => signal::rt_sigaction_ignore,
+            RT_SIGPROCMASK => signal::rt_sigprocmask_ignore,
+            CHDIR          => files.chdir(),
+            EXIT_GROUP     => process::exit,
+        });
     }
 
     /// npm as a [`tool`](Self::tool), with npm's files at

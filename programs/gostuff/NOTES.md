@@ -82,7 +82,7 @@ it with Go from the Nix store, once (see "How it's built").
   tool's program, adopted with `Processes::adopt`; each go process says
   it `started`); the tools share the go process's files
   (`Files::share`). The go command and the tools have tables of their
-  own (`go_syscalls`, `tool_syscalls`, both on `go_runtime`).
+  own (`go_syscalls`, `tool_syscalls`, both on `purebin_posix::fs::go`).
 - **gostuff** then runs from the run's output (`/build/gostuff`).
 
 ### Measured (2026-11-30, Apple Silicon)
