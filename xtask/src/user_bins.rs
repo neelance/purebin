@@ -295,7 +295,12 @@ fn tail(output: &[u8]) -> String {
 /// into `dir/bin/` (`<name>.<arch>`), stripped with Rust's `llvm-objcopy`. A program's loses
 /// its debug info, keeping symbols for reports. A crate's loses
 /// everything, since it's embedded in every kernel using the crate.
+///
+/// C in its dependencies (ring's, for TLS) is compiled by the host's
+/// clang for the architecture's Linux, freestanding: Rust's bundled musl
+/// has no headers, and ring needs none (`RING_CORE_NOSTDLIBINC`).
 fn build_rust(dir: &Path) -> Result<(), String> {
+    let target = arch().musl_target().replace('-', "_");
     let out = own_cargo(
         Command::new("cargo")
             .args([
@@ -307,12 +312,18 @@ fn build_rust(dir: &Path) -> Result<(), String> {
                 arch().musl_target(),
             ])
             .env(
-                format!(
-                    "CARGO_TARGET_{}_LINKER",
-                    arch().musl_target().to_uppercase().replace('-', "_")
-                ),
+                format!("CARGO_TARGET_{}_LINKER", target.to_uppercase()),
                 "rust-lld",
             )
+            .env(format!("CC_{target}"), "clang")
+            .env(
+                format!("CFLAGS_{target}"),
+                format!(
+                    "--target={}-unknown-linux-gnu -ffreestanding -DRING_CORE_NOSTDLIBINC=1",
+                    arch().name()
+                ),
+            )
+            .env(format!("AR_{target}"), rust_tool("llvm-ar")?)
             .current_dir(dir.join("user")),
     )
     .output()

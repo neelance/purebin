@@ -18,9 +18,9 @@
 
 FROM registry.fedoraproject.org/fedora:45
 
-# QEMU, gvproxy (gvisor-tap-vsock), git, and a C linker for Rust's host
-# builds (xtask).
-RUN dnf install -y -q qemu-system-aarch64-core gvisor-tap-vsock git gcc \
+# QEMU, gvproxy (gvisor-tap-vsock), git, a C linker for Rust's host
+# builds (xtask), and clang for C in the binaries' dependencies.
+RUN dnf install -y -q qemu-system-aarch64-core gvisor-tap-vsock git gcc clang \
     && dnf clean all \
     && git config --system --add safe.directory '*'
 

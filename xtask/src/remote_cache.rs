@@ -1,6 +1,8 @@
-//! The action cache of kernels that use one (`purebin_cache::host_cache!`):
-//! bazel-remote (Homebrew; on Linux, its release binary on the `PATH`),
-//! started once per xtask invocation on free
+//! The action cache of kernels that use one (`purebin_cache::host_cache!`),
+//! and how the kernel reaches it ([`Route`]).
+//!
+//! On the host: bazel-remote (Homebrew; on Linux, its release binary on
+//! the `PATH`), started once per xtask invocation on free
 //! ports on 127.0.0.1, its directory `target/purebin-cache/bazel-remote`.
 //! A kernel whose cache has a Google Cloud Storage bucket behind it
 //! (`host_cache!(gcs: "bucket")`) gets a bazel-remote of its own for that
@@ -27,10 +29,19 @@
 //! (`opt/purebin/remote-cache`). Stopped when xtask ends (one with a
 //! bucket behind it once its uploads are done, above).
 //!
+//! In the bucket alone (`--bucket-only`, for a machine whose disk is gone
+//! after the run, such as CI's): nothing on the host but access tokens.
+//! The kernel's proxy reads and writes the bucket itself (`cache-gcs`), in
+//! bazel-remote's layout there, and a write is done once the bucket has
+//! it. xtask hands out tokens from gcloud ([`access_token`]), one per
+//! connection to a port on 127.0.0.1, which the kernel reaches as above
+//! (`opt/purebin/gcs-tokens`).
+//!
 //! What xtask puts in the cache before boot (the fetcher's store paths,
-//! [`crate::nix_prefetch`]) goes there too, over its HTTP API: blobs as
-//! they are, records as action results whose `stdout_raw` holds them, as
-//! the kernel's proxy stores them.
+//! [`crate::nix_prefetch`]) goes there too: over bazel-remote's HTTP API,
+//! or straight into the bucket. Blobs as they are, records as action
+//! results whose `stdout_raw` holds them, as the kernel's proxy stores
+//! them.
 
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -45,9 +56,63 @@ use std::{fs, io, thread};
 
 use crate::stop;
 
+#[path = "../../crates/purebin-cache/user/src/casblob.rs"]
+mod casblob;
+
+/// Where a kernel's action cache is.
+#[derive(Clone, Copy)]
+pub(crate) enum Route {
+    /// bazel-remote on the host, maybe with a bucket behind it.
+    Host(&'static Remote),
+    /// The bucket alone (`--bucket-only`).
+    Bucket(&'static Bucket),
+}
+
+/// The route to the cache with `bucket` behind it (none: the host's
+/// alone): the bucket alone with `bucket_only`.
+pub(crate) fn route(
+    cache_dir: &Path,
+    bucket: Option<&str>,
+    bucket_only: bool,
+) -> Result<Route, String> {
+    match (bucket, bucket_only) {
+        (Some(b), true) => Ok(Route::Bucket(Bucket::get(b)?)),
+        (None, true) => {
+            Err("--bucket-only: the kernel's cache has no bucket (`host_cache!(gcs: ..)`)".into())
+        }
+        (b, false) => Ok(Route::Host(get(cache_dir, b)?)),
+    }
+}
+
+impl Route {
+    /// The fw_cfg file that tells the kernel the route, and the port in it.
+    pub(crate) fn fw_cfg(self) -> (&'static str, u16) {
+        match self {
+            Route::Host(r) => ("opt/purebin/remote-cache", r.grpc),
+            Route::Bucket(b) => ("opt/purebin/gcs-tokens", b.tokens),
+        }
+    }
+
+    /// True if entry `path` (`cas/<hash>`, `ac/<key>`) is there.
+    pub(crate) fn has(self, path: &str) -> Result<bool, String> {
+        match self {
+            Route::Host(r) => r.has(path),
+            Route::Bucket(b) => b.has(path),
+        }
+    }
+
+    /// Puts entry `path` with `data`, unless it's there.
+    pub(crate) fn put(self, path: &str, data: &[u8]) -> Result<(), String> {
+        match self {
+            Route::Host(r) => r.put(path, data),
+            Route::Bucket(b) => b.put(path, data),
+        }
+    }
+}
+
 /// The running bazel-remote: its gRPC and HTTP ports.
 pub(crate) struct Remote {
-    pub grpc: u16,
+    grpc: u16,
     http: u16,
 }
 
@@ -364,4 +429,164 @@ fn action_result(data: &[u8]) -> Vec<u8> {
     }
     out.extend_from_slice(data);
     out
+}
+
+/// A bucket the kernel's proxy reads and writes itself, and the port of
+/// xtask's access tokens for it.
+pub(crate) struct Bucket {
+    name: String,
+    tokens: u16,
+}
+
+/// How long xtask hands out a token from gcloud before asking again: a
+/// new one lasts an hour, one gcloud kept still minutes.
+const TOKEN_KEPT: Duration = Duration::from_secs(120);
+
+impl Bucket {
+    /// Bucket `name`, xtask's tokens served from the first use.
+    fn get(name: &str) -> Result<&'static Bucket, String> {
+        static TOKENS: Mutex<Option<u16>> = Mutex::new(None);
+        let mut tokens = TOKENS.lock().unwrap();
+        let port = match *tokens {
+            Some(p) => p,
+            None => {
+                // A token now, so that missing credentials stop the run
+                // before boot.
+                access_token()?;
+                let l =
+                    TcpListener::bind("127.0.0.1:0").map_err(|e| format!("a free port: {e}"))?;
+                let p = l.local_addr().map_err(|e| e.to_string())?.port();
+                thread::spawn(move || serve_tokens(l));
+                *tokens = Some(p);
+                p
+            }
+        };
+        Ok(Box::leak(Box::new(Bucket {
+            name: name.to_string(),
+            tokens: port,
+        })))
+    }
+
+    /// Entry `path`'s object (bazel-remote's names: `cas/` is `cas.v2/`).
+    fn url(&self, path: &str) -> String {
+        let object = match path.strip_prefix("cas/") {
+            Some(hash) => format!("cas.v2/{hash}"),
+            None => path.to_string(),
+        };
+        format!("https://storage.googleapis.com/{}/{object}", self.name)
+    }
+
+    /// The status of a request to `url` with curl's `args`, a token in its
+    /// header (on curl's stdin, not its command line).
+    fn request(&self, args: &[&str], url: &str) -> Result<u16, String> {
+        let token = access_token()?;
+        let mut curl = Command::new("curl")
+            .args(["-sS", "-o", "/dev/null", "-w", "%{http_code}", "-K", "-"])
+            .args(args)
+            .arg(url)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("curl: {e}"))?;
+        let config = format!("header = \"Authorization: Bearer {token}\"\n");
+        let _ = curl.stdin.take().unwrap().write_all(config.as_bytes());
+        let out = curl.wait_with_output().map_err(|e| format!("curl: {e}"))?;
+        String::from_utf8_lossy(&out.stdout)
+            .trim()
+            .parse()
+            .ok()
+            .filter(|&c| c != 0)
+            .ok_or_else(|| {
+                format!(
+                    "curl {url}: {}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                )
+            })
+    }
+
+    fn has(&self, path: &str) -> Result<bool, String> {
+        match self.request(&["--head"], &self.url(path))? {
+            200 => Ok(true),
+            404 => Ok(false),
+            code => Err(format!("{}: status {code}", self.url(path))),
+        }
+    }
+
+    fn put(&self, path: &str, data: &[u8]) -> Result<(), String> {
+        if self.has(path)? {
+            return Ok(());
+        }
+        let body = if path.starts_with("ac/") {
+            action_result(data)
+        } else {
+            casblob::encode(data)
+        };
+        let file = std::env::temp_dir().join(crate::temp_name());
+        fs::write(&file, body).map_err(|e| format!("{}: {e}", file.display()))?;
+        let data = format!("@{}", file.display());
+        let status = self.request(
+            &[
+                "-X",
+                "PUT",
+                "-H",
+                "Content-Type: application/octet-stream",
+                "--data-binary",
+                &data,
+            ],
+            &self.url(path),
+        );
+        let _ = fs::remove_file(&file);
+        match status? {
+            200..=299 => Ok(()),
+            code => Err(format!("PUT {}: status {code}", self.url(path))),
+        }
+    }
+}
+
+/// Answers each connection with an access token, or nothing if gcloud
+/// gave none (logged).
+fn serve_tokens(l: TcpListener) {
+    for conn in l.incoming() {
+        let Ok(mut conn) = conn else { continue };
+        match access_token() {
+            Ok(t) => {
+                let _ = conn.write_all(t.as_bytes());
+            }
+            Err(e) => eprintln!("[xtask] no access token for the kernel's cache: {e}"),
+        }
+    }
+}
+
+/// An access token for Google Cloud Storage from gcloud: the Application
+/// Default Credentials (what bazel-remote uses), else gcloud's own
+/// account (CI's auth action sets up both), kept for [`TOKEN_KEPT`].
+fn access_token() -> Result<String, String> {
+    static KEPT: Mutex<Option<(Instant, String)>> = Mutex::new(None);
+    let mut kept = KEPT.lock().unwrap();
+    if let Some((at, t)) = kept.as_ref()
+        && at.elapsed() < TOKEN_KEPT
+    {
+        return Ok(t.clone());
+    }
+    let mut errors = Vec::new();
+    for args in [
+        &["auth", "application-default", "print-access-token"][..],
+        &["auth", "print-access-token"],
+    ] {
+        match Command::new("gcloud").args(args).output() {
+            Ok(out) if out.status.success() && !out.stdout.trim_ascii().is_empty() => {
+                let t = String::from_utf8_lossy(out.stdout.trim_ascii()).into_owned();
+                *kept = Some((Instant::now(), t.clone()));
+                return Ok(t);
+            }
+            Ok(out) => errors.push(format!(
+                "gcloud {}: {}",
+                args.join(" "),
+                String::from_utf8_lossy(&out.stderr).trim()
+            )),
+            Err(e) => errors.push(format!("gcloud: {e}")),
+        }
+    }
+    Err(errors.join("; "))
 }

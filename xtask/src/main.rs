@@ -71,7 +71,9 @@
 //! - `host_cache!`: bazel-remote, reached through gvproxy, and the
 //!   kernel's identity ([`uses_cache`], `remote_cache.rs`); with a Google
 //!   Cloud Storage bucket behind it if the record names one
-//!   ([`cache_bucket`]).
+//!   ([`cache_bucket`]). With `--bucket-only`, the bucket alone, which
+//!   the kernel reads and writes itself, for a machine whose disk is gone
+//!   after the run (CI's).
 //! - `.purebin_nix_prefetch`: the fetcher's store paths, put in the cache
 //!   before boot ([`nix_prefetch`]).
 //! - `kernel_arg!`: the names `name=value` arguments may use, given in
@@ -171,6 +173,7 @@ fn main() -> ExitCode {
             .find_map(|a| a.strip_prefix("--only="))
             .map(|l| l.split(',').map(str::to_string).collect()),
         kernel_args: kargs.iter().map(|a| a.to_string()).collect(),
+        bucket_only: has("--bucket-only"),
     };
     let code = match rest.as_slice() {
         ["new", name, source] => new(name, Path::new(source)),
@@ -178,7 +181,7 @@ fn main() -> ExitCode {
         ["trace", name] => run(name, true, &opts),
         ["test", names @ ..] => test(names, &opts),
         _ => {
-            let flags = "[--arch=aarch64|x86_64] [--release] [--accel|--emulate]";
+            let flags = "[--arch=aarch64|x86_64] [--release] [--accel|--emulate] [--bucket-only]";
             eprintln!(
                 "usage: cargo xtask new <program> <source.rs>\n       \
                  cargo xtask run <program|path> [name=value...] {flags}\n       \
@@ -195,7 +198,7 @@ fn main() -> ExitCode {
 /// The flags that choose how to build and run a kernel, never what it does
 /// (the `purebin-machine` crate docs, "Code, not configuration"). All take
 /// `--arch=` too (`arch.rs`); `trace` also takes `--only=`.
-const FLAGS: [&str; 3] = ["--release", "--accel", "--emulate"];
+const FLAGS: [&str; 4] = ["--release", "--accel", "--emulate", "--bucket-only"];
 
 /// The command line's choices: [`FLAGS`] and kernel arguments.
 struct Options {
@@ -209,6 +212,9 @@ struct Options {
     /// `name=value` arguments for the kernel (`purebin_machine::kernel_arg!`),
     /// from `run` and `trace`.
     kernel_args: Vec<String>,
+    /// `--bucket-only`: the action cache is its bucket alone, with no
+    /// bazel-remote on the host (`remote_cache::Route`).
+    bucket_only: bool,
 }
 
 fn root() -> PathBuf {
@@ -500,15 +506,16 @@ fn qemu(
         // virtio devices use the modern interface (`purebin_machine::virtio`).
         cmd.args(["-global", "virtio-mmio.force-legacy=false"]);
     }
-    let remote = if records.has(".purebin_host_cache") {
-        Some(remote_cache::get(
+    let route = if records.has(".purebin_host_cache") {
+        Some(remote_cache::route(
             cache_dir,
             cache_bucket(records)?.as_deref(),
+            opts.bucket_only,
         )?)
     } else {
         None
     };
-    let gvproxy = if outbound.is_empty() && remote.is_none() && ports.is_empty() {
+    let gvproxy = if outbound.is_empty() && route.is_none() && ports.is_empty() {
         None
     } else {
         // gvproxy's network, for the outbound destinations a kernel declares
@@ -517,7 +524,9 @@ fn qemu(
         // (`purebin_net::host_port!`), from the host's 127.0.0.1. The action cache
         // (`purebin_cache::host_cache!`) is on the Mac, at gvproxy's
         // 10.0.2.100 (the Mac's 127.0.0.1) and bazel-remote's port, which
-        // the kernel reads from fw_cfg (`opt/purebin/remote-cache`).
+        // the kernel reads from fw_cfg (`opt/purebin/remote-cache`); or in
+        // its bucket, with xtask's access tokens at that address
+        // (`opt/purebin/gcs-tokens`).
         if !outbound.is_empty() {
             eprintln!("[xtask] the kernel may connect to: {}", outbound.join(", "));
         }
@@ -537,13 +546,12 @@ fn qemu(
             "stream,id=net0,server=off,addr.type=unix,addr.path={}",
             qemu_path(&g.socket)
         ));
-        if let Some(r) = remote {
-            let file = tmp.join("remote-cache");
-            fs::write(&file, r.grpc.to_string()).map_err(|e| format!("{}: {e}", file.display()))?;
-            cmd.arg("-fw_cfg").arg(format!(
-                "name=opt/purebin/remote-cache,file={}",
-                qemu_path(&file)
-            ));
+        if let Some(r) = route {
+            let (name, port) = r.fw_cfg();
+            let file = tmp.join("cache-route");
+            fs::write(&file, port.to_string()).map_err(|e| format!("{}: {e}", file.display()))?;
+            cmd.arg("-fw_cfg")
+                .arg(format!("name={name},file={}", qemu_path(&file)));
         }
         cmd.args(["-device", "virtio-net-device,netdev=net0"]);
         Some(g)
@@ -1007,7 +1015,7 @@ struct TempDir(PathBuf);
 
 /// A name for a temporary file next to its final one (`.xtask-<pid>-<n>`):
 /// unique also between tests running at once in this process.
-fn temp_name() -> String {
+pub(crate) fn temp_name() -> String {
     static COUNT: AtomicU32 = AtomicU32::new(0);
     format!(
         ".xtask-{}-{}",
@@ -1053,7 +1061,7 @@ fn boot(
     // The project's action cache, also for a test, which has an identity
     // of its own (`uses_cache`).
     let cache_dir = root().join("target").join("purebin-cache");
-    nix_prefetch(records, &cache_dir)?;
+    nix_prefetch(records, &cache_dir, opts)?;
     let (mut cmd, _networks) = qemu(records, &cache_dir, test.is_some(), &tmp.0, opts)?;
     cmd.arg("-qmp")
         .arg(format!("unix:{},server=on,wait=off", socket.display()));
@@ -1142,12 +1150,12 @@ fn boot(
 /// unpacked into the remote cache. They're fetched with the host's curl
 /// and not checked here; the kernel checks every signature and hash as
 /// for what it fetches itself.
-fn nix_prefetch(records: &Records, cache: &Path) -> Result<(), String> {
+fn nix_prefetch(records: &Records, cache: &Path, opts: &Options) -> Result<(), String> {
     use sha2::{Digest, Sha256};
     if !records.has(".purebin_nix_prefetch") {
         return Ok(());
     }
-    let remote = remote_cache::get(cache, cache_bucket(records)?.as_deref())?;
+    let remote = remote_cache::route(cache, cache_bucket(records)?.as_deref(), opts.bucket_only)?;
     let store = cache.join("prefetch");
     let (cas, ac) = (store.join("cas"), store.join("ac"));
     for d in [&cas, &ac] {

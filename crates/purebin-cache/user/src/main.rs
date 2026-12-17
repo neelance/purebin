@@ -5,19 +5,10 @@
 //!
 //! `cache-proxy <kernel address> <remote address> <batch descriptor> <answer descriptor>`.
 //!
-//! The kernel says a batch is ready on the connection (`u64` length);
-//! the batch is the file open at the descriptor, mapped (not copied):
-//! `u32` count, then per call `u16` path length and path, `u64` the size
-//! of the blob if it's a zstd-compressed ByteStream read (else 0: its
-//! answer is decompressed here, to one `ReadResponse`), `u64` body
-//! length and body (gRPC-framed request messages). The calls of a batch
-//! are made in order, up to [`AT_ONCE`] at once; each answer, as it comes, is written to the file open
-//! at the answer descriptor, with one `write`: `u32` the call's index,
-//! `u32` gRPC status (14 if the remote cache couldn't be reached in a few
-//! tries, `RETRY_MS`; its connection is made again when it breaks), `u32`
-//! count of response messages, each `u64` length and the message
-//! (unframed); then the connection says so (`u64` its length). The
-//! format's other side: `purebin-cache`'s `remote.rs`.
+//! The batches and answers: `kernel.rs`, shared with the proxy that
+//! answers calls from a bucket itself (`bin/cache-gcs.rs`).
+
+mod kernel;
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -26,29 +17,15 @@ use std::time::Duration;
 
 use bytes::{Buf, BufMut, Bytes, BytesMut};
 use h2::client::SendRequest;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
-/// A line per batch on stderr, with times (the kernel's clock).
-const TIMELINE: bool = false;
+use kernel::{INTERNAL, UNAVAILABLE};
 
 /// How many calls are made at once. bazel-remote takes memory for each it
 /// answers (a record written: about 0.8 MB) and keeps it for minutes: the
 /// 3,289 records of a map's runs, written in one batch, took 2.5 GB of the
 /// host's.
 const AT_ONCE: usize = 128;
-
-/// Milliseconds on the monotonic clock (the kernel's uptime).
-fn now_ms() -> f64 {
-    let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-    // SAFETY: a plain clock read into a local.
-    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut t) };
-    t.tv_sec as f64 * 1e3 + t.tv_nsec as f64 / 1e6
-}
-
-/// gRPC statuses the proxy gives itself.
-const INTERNAL: u32 = 13;
-const UNAVAILABLE: u32 = 14;
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -65,117 +42,26 @@ fn main() {
     }
 }
 
-async fn run(kernel: SocketAddr, remote: SocketAddr, fd: i32, mut answers: std::fs::File) -> Result<(), String> {
-    let mut k = TcpStream::connect(kernel).await.map_err(|e| format!("connecting to the kernel at {kernel}: {e}"))?;
-    k.set_nodelay(true).ok();
+async fn run(kernel: SocketAddr, remote: SocketAddr, fd: i32, answers: std::fs::File) -> Result<(), String> {
+    let k = kernel::connect(kernel).await?;
     let grpc = Grpc::new(remote);
-    loop {
-        let len = match k.read_u64().await {
-            Ok(n) => n as usize,
-            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(()),
-            Err(e) => return Err(format!("reading from the kernel: {e}")),
-        };
-        let t0 = now_ms();
-        let calls = parse(map(fd, len)?).ok_or("a malformed batch from the kernel")?;
-        let n = calls.len();
-        let call = |(i, (path, size, body)): (usize, (String, u64, Bytes))| {
-            let g = grpc.clone();
-            async move {
-                let t = now_ms();
-                let mut reply = g.call(&path, body).await;
-                let received = now_ms() - t;
-                let compressed: usize = reply.1.iter().map(|m| m.len()).sum();
-                let u = now_ms();
-                if size > 0 && reply.0 == 0 {
-                    reply = match unzstd(&reply.1, size) {
-                        Ok(m) => (0, vec![m]),
-                        Err(e) => {
-                            eprintln!("cache-proxy: {path}: {e}");
-                            (INTERNAL, Vec::new())
-                        }
-                    };
+    kernel::serve(k, fd, answers, AT_ONCE, move |c| {
+        let g = grpc.clone();
+        async move {
+            let reply = g.call(&c.path, c.body).await;
+            if c.unzstd == 0 || reply.0 != 0 {
+                return reply;
+            }
+            match unzstd(&reply.1, c.unzstd) {
+                Ok(m) => (0, vec![m]),
+                Err(e) => {
+                    eprintln!("cache-proxy: {}: {e}", c.path);
+                    (INTERNAL, Vec::new())
                 }
-                (i, reply, path, received, compressed, now_ms() - u)
-            }
-        };
-        let mut waiting = calls.into_iter().enumerate().map(call);
-        let mut tasks: tokio::task::JoinSet<_> = waiting.by_ref().take(AT_ONCE).collect();
-        let (mut answered, mut first, mut slowest) = (0, None, (String::new(), 0.0));
-        let (mut compressed, mut unzstd_ms, mut write_ms) = (0, 0.0, 0.0);
-        while let Some(done) = tasks.join_next().await {
-            let (i, (status, messages), path, took, c, u) = done.map_err(|e| format!("a call: {e}"))?;
-            if let Some(next) = waiting.next() {
-                tasks.spawn(next);
-            }
-            compressed += c;
-            unzstd_ms += u;
-            let w = now_ms();
-            let mut out = BytesMut::new();
-            out.put_u32(i as u32);
-            out.put_u32(status);
-            out.put_u32(messages.len() as u32);
-            for m in messages {
-                out.put_u64(m.len() as u64);
-                out.put_slice(&m);
-            }
-            // A file in the kernel: the write is a copy, it never waits.
-            std::io::Write::write_all(&mut answers, &out).map_err(|e| format!("answering the kernel: {e}"))?;
-            k.write_u64(out.len() as u64).await.map_err(|e| format!("answering the kernel: {e}"))?;
-            answered += out.len();
-            write_ms += now_ms() - w;
-            first.get_or_insert(now_ms());
-            if took > slowest.1 {
-                slowest = (path, took);
             }
         }
-        if TIMELINE {
-            let first = first.unwrap_or(t0);
-            eprintln!("cache-proxy: batch at {t0:.1} ms: {n} calls, {} KiB; first answered at {first:.1} ms, last at {:.1} ms (slowest {} {:.1} ms); {} KiB received, {unzstd_ms:.1} ms decompressing, {write_ms:.1} ms answering, {} KiB", len >> 10, now_ms(), slowest.0, slowest.1, compressed >> 10, answered >> 10);
-        }
-    }
-}
-
-/// The batch file's first `len` bytes, mapped read-only; unmapped when
-/// the last `Bytes` of it goes.
-fn map(fd: i32, len: usize) -> Result<Bytes, String> {
-    struct Map(*const u8, usize);
-    // SAFETY: the mapping is read-only and never changes while mapped.
-    unsafe impl Send for Map {}
-    unsafe impl Sync for Map {}
-    impl AsRef<[u8]> for Map {
-        fn as_ref(&self) -> &[u8] {
-            // SAFETY: `self.1` bytes mapped at `self.0` until dropped.
-            unsafe { std::slice::from_raw_parts(self.0, self.1) }
-        }
-    }
-    impl Drop for Map {
-        fn drop(&mut self) {
-            // SAFETY: our own mapping.
-            unsafe { libc::munmap(self.0 as *mut _, self.1) };
-        }
-    }
-    // SAFETY: a fresh read-only private mapping of the kernel's file.
-    let p = unsafe { libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ, libc::MAP_PRIVATE, fd, 0) };
-    if p == libc::MAP_FAILED {
-        return Err(format!("mapping the batch: {}", std::io::Error::last_os_error()));
-    }
-    Ok(Bytes::from_owner(Map(p as *const u8, len)))
-}
-
-/// A batch's calls: path, the size of a compressed read's blob (else
-/// 0), body (slices of the mapping).
-fn parse(mut b: Bytes) -> Option<Vec<(String, u64, Bytes)>> {
-    let take = |b: &mut Bytes, n: usize| if b.remaining() >= n { Some(b.split_to(n)) } else { None };
-    let n = take(&mut b, 4)?.get_u32();
-    let mut calls = Vec::with_capacity(n as usize);
-    for _ in 0..n {
-        let plen = take(&mut b, 2)?.get_u16() as usize;
-        let path = String::from_utf8(take(&mut b, plen)?.to_vec()).ok()?;
-        let size = take(&mut b, 8)?.get_u64();
-        let blen = take(&mut b, 8)?.get_u64() as usize;
-        calls.push((path, size, take(&mut b, blen)?));
-    }
-    Some(calls)
+    })
+    .await
 }
 
 /// A compressed ByteStream read's answer (`ReadResponse`s, their `data`

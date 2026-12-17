@@ -27,7 +27,8 @@ use purebin_machine::clock;
 use purebin_machine::hash::{hex, sha256};
 
 use super::{Cache, Lookup, Write};
-use crate::remote::{self, Call, NOT_FOUND, Remote, Reply, UNAVAILABLE, msg};
+use crate::msg;
+use crate::remote::{self, Call, NOT_FOUND, Remote, Reply, UNAVAILABLE};
 
 /// A blob larger than this goes with ByteStream, in chunks of this size.
 /// Smaller ones go in batch calls of up to `BATCH` bytes, since the server

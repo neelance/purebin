@@ -22,6 +22,14 @@
 //! gRPC calls; the proxy runs in the harness's `Net` and connects out
 //! through gvproxy.
 //!
+//! On a machine whose disk is gone after the run (CI), a copy on it is
+//! no use: `xtask run --bucket-only` has the kernel's proxy answer the
+//! calls from the bucket itself (`bin/cache-gcs`), in bazel-remote's
+//! layout there, so both routes share its entries. A write is answered
+//! once the bucket has it, so what the kernel stored is there when it
+//! exits; with bazel-remote, xtask waits for its uploads. Its access
+//! tokens come from gcloud on the host, through xtask.
+//!
 //! xtask also gives the kernel its identity (fw_cfg,
 //! `opt/purebin/identity`): a hash of the kernel image, which contains
 //! everything not tracked as a read, such as the syscall tables and
@@ -162,7 +170,8 @@
 //!   harness change misses for every action.
 //! - Nothing is removed from the cache's memory. The remote cache evicts
 //!   what was used least recently (xtask starts bazel-remote with a size
-//!   limit): what an evicted blob held is made again if something reads it.
+//!   limit; a bucket's lifecycle rules decide for it): what an evicted
+//!   blob held is made again if something reads it.
 //! - A hit's manifest is read whole; its directories could be read as
 //!   they're opened.
 //! - A blob is read when first opened, one wait each; nothing reads ahead.
@@ -193,6 +202,7 @@ use purebin_machine::{Bytes, Ended, Errno, Kernel, Subsystem, clock, kernel_args
 use purebin_net::Net;
 
 mod cycle;
+mod msg;
 mod trees;
 use purebin_machine::hash::{hex, sha256};
 use purebin_posix::fs::{ReadSet, Reads, Tree, Use};
@@ -211,6 +221,11 @@ pub struct HostCache {
 impl HostCache {
     pub const fn new() -> HostCache {
         HostCache { bucket: [0; 64] }
+    }
+
+    /// The bucket, if there is one.
+    fn bucket(&'static self) -> Option<&'static str> {
+        Some(purebin_machine::record::unpadded(&self.bucket)).filter(|b| !b.is_empty())
     }
 
     pub const fn gcs(bucket: &str) -> HostCache {
@@ -414,8 +429,8 @@ impl Lookup {
 /// `_rec`'s record, through a proxy program (`bin/cache-proxy`) in `net`.
 /// `net` is the harness's, since one `Net` reaches the host. Panics if the
 /// kernel wasn't started by xtask.
-pub fn open(k: &mut Kernel, net: &'static Net, _rec: &'static HostCache) -> &'static Cache {
-    let remote = remote::Remote::start(k, net);
+pub fn open(k: &mut Kernel, net: &'static Net, rec: &'static HostCache) -> &'static Cache {
+    let remote = remote::Remote::start(k, net, rec.bucket());
     let mut identity = kernel_args::from_host(b"opt/purebin/identity")
         .expect("cache: no kernel identity from xtask");
     identity.retain(|b| b.is_ascii_hexdigit());

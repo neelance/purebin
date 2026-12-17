@@ -3,8 +3,9 @@ name = "cache-proxy"
 version = "0.1.0"
 edition = "2024"
 
-# Not part of the purebin workspace: a Linux user program, the action
-# cache's proxy to a remote cache (`purebin_cache::open`).
+# Not part of the purebin workspace: Linux user programs, the action
+# cache's proxies (`purebin_cache::open`): `cache-proxy` to bazel-remote,
+# `cache-gcs` to a Google Cloud Storage bucket.
 [workspace]
 
 [dependencies]
@@ -13,7 +14,18 @@ h2 = "0.4"
 http = "1"
 libc = "0.2"
 ruzstd = "0.9"
-tokio = { version = "1", features = ["rt", "net", "io-util", "sync", "time"] }
+tokio = { version = "1", features = ["rt", "net", "io-util", "sync", "time", "macros"] }
+# cache-gcs: object_store's client for the bucket, over reqwest with
+# rustls and ring (ring's C is built by clang: xtask's `user_bins`), the
+# REAPI messages decoded with prost.
+async-trait = "0.1"
+futures-util = "0.3"
+object_store = { version = "0.13", default-features = false, features = ["gcp"] }
+prost = "0.14"
+reqwest = { version = "0.12", default-features = false, features = ["http2"] }
+ring = "0.17"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "1"
 
 [profile.release]
 opt-level = 3

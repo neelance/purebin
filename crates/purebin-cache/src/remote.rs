@@ -1,7 +1,16 @@
 //! The action cache's remote cache ([`open`](crate::open)): the REAPI
-//! messages the cache sends, encoded here with prost, and the kernel's end
-//! of the proxy program (`bin/cache-proxy`, built from `user/`). The proxy
-//! only carries gRPC calls to the remote cache and their answers back.
+//! messages the cache sends, encoded here with prost (`msg.rs`), and the
+//! kernel's end of its proxy, a program built from `user/`. Which proxy
+//! runs is how xtask runs the kernel, which says so in fw_cfg:
+//! - `bin/cache-proxy` (`opt/purebin/remote-cache`, bazel-remote's port on
+//!   the host) only carries gRPC calls to bazel-remote on the host and
+//!   their answers back.
+//! - `bin/cache-gcs` (`opt/purebin/gcs-tokens`, the port of xtask's access
+//!   tokens) answers them itself from the bucket the harness names
+//!   (`host_cache!(gcs: ..)`), with nothing on the host but the tokens.
+//!   Before its first batch the kernel tells it where
+//!   storage.googleapis.com is, once the name resolved: `u64` length, the
+//!   addresses separated by spaces.
 //!
 //! A batch of calls is a file the kernel makes in page frames
 //! (`BatchFile`). The proxy has it open (its descriptor is an argument)
@@ -10,8 +19,8 @@
 //! - `u16` path length and path
 //!   (`/build.bazel.remote.execution.v2.ActionCache/GetActionResult`);
 //! - `u64` size of the blob a compressed ByteStream read returns, 0 for
-//!   every other call (the proxy decompresses it, answering one
-//!   `ReadResponse` with the blob);
+//!   every other call (the proxy answers one `ReadResponse` with the blob
+//!   decompressed);
 //! - `u64` body length and body: the request messages, gRPC-framed (`u8`
 //!   0, `u32` length, message).
 //!
@@ -22,7 +31,7 @@
 //! in as many `write`s as it takes:
 //! - `u32` the call's index;
 //! - `u32` gRPC status (0 OK; 14 the remote cache wasn't reached in the
-//!   proxy's few tries, its connection made again if it broke);
+//!   proxy's tries);
 //! - `u32` count of response messages, each `u64` length and message.
 //!
 //! Then it says so on the connection (`u64` the answer's length), and the
@@ -39,17 +48,21 @@ use core::str;
 
 use prost::Message;
 use prost::encoding::{WireType, encode_key, encode_varint, encoded_len_varint, key_len};
-use purebin_machine::{Bytes, Ctx, Errno, Kernel, Process, clock, kernel_args};
+use purebin_machine::{Bytes, Ctx, Errno, Kernel, Process, clock, kernel_args, leak_str};
 use purebin_net::{HostOutbound, KernelConn, KernelListener, Net, Sockets};
 use purebin_posix::fd::{Fds, O_RDONLY, Open, OpenFile, S_IFREG, Stat};
 use purebin_posix::poll::Poll;
 use purebin_posix::{fd, mem, process, random, signal, thread, time};
 
-/// Where the remote cache is, from inside the VM: the Mac, at gvproxy's
-/// address for it, and the port xtask started it on
-/// (`opt/purebin/remote-cache`). Not an `outbound!` record: xtask starts it
-/// for `host_cache!`'s.
+use crate::msg;
+
+/// The host from inside the VM, at gvproxy's address for its 127.0.0.1:
+/// bazel-remote, or xtask's access tokens, at the port xtask gives
+/// (`opt/purebin/remote-cache`, `opt/purebin/gcs-tokens`). Not
+/// `outbound!` records: xtask sets them up for `host_cache!`'s.
 const HOST: &str = "10.0.2.100";
+/// Where `cache-gcs` reaches a bucket.
+const GCS: &str = "storage.googleapis.com";
 
 /// The port the kernel listens on for the proxy, in the harness's `Net`.
 const PORT: u16 = 9092;
@@ -58,131 +71,6 @@ const PORT: u16 = 9092;
 pub(crate) const NOT_FOUND: u32 = 5;
 /// gRPC status: the remote cache wasn't reached, or the proxy is gone.
 pub(crate) const UNAVAILABLE: u32 = 14;
-
-/// The REAPI and ByteStream messages the cache uses, with field numbers as
-/// in `build/bazel/remote/execution/v2/remote_execution.proto` and
-/// `google/bytestream/bytestream.proto`. The requests carrying a blob's
-/// bytes are encoded by hand (`update_blobs`, `write_request`), so the
-/// bytes go straight into the batch.
-pub(crate) mod msg {
-    use alloc::string::String;
-    use alloc::vec::Vec;
-
-    #[derive(Clone, PartialEq, prost::Message)]
-    pub(crate) struct Digest {
-        #[prost(string, tag = "1")]
-        pub hash: String,
-        #[prost(int64, tag = "2")]
-        pub size_bytes: i64,
-    }
-
-    #[derive(Clone, PartialEq, prost::Message)]
-    pub(crate) struct Status {
-        #[prost(int32, tag = "1")]
-        pub code: i32,
-    }
-
-    #[derive(Clone, PartialEq, prost::Message)]
-    pub(crate) struct FindMissingBlobsRequest {
-        #[prost(message, repeated, tag = "2")]
-        pub blob_digests: Vec<Digest>,
-    }
-
-    #[derive(Clone, PartialEq, prost::Message)]
-    pub(crate) struct FindMissingBlobsResponse {
-        #[prost(message, repeated, tag = "2")]
-        pub missing_blob_digests: Vec<Digest>,
-    }
-
-    #[derive(Clone, PartialEq, prost::Message)]
-    pub(crate) struct BatchUpdateBlobsResponse {
-        #[prost(message, repeated, tag = "1")]
-        pub responses: Vec<UpdateResponse>,
-    }
-
-    #[derive(Clone, PartialEq, prost::Message)]
-    pub(crate) struct UpdateResponse {
-        #[prost(message, optional, tag = "1")]
-        pub digest: Option<Digest>,
-        #[prost(message, optional, tag = "2")]
-        pub status: Option<Status>,
-    }
-
-    #[derive(Clone, PartialEq, prost::Message)]
-    pub(crate) struct BatchReadBlobsRequest {
-        #[prost(message, repeated, tag = "2")]
-        pub digests: Vec<Digest>,
-    }
-
-    #[derive(Clone, PartialEq, prost::Message)]
-    pub(crate) struct BatchReadBlobsResponse {
-        #[prost(message, repeated, tag = "1")]
-        pub responses: Vec<ReadBlobResponse>,
-    }
-
-    #[derive(Clone, PartialEq, prost::Message)]
-    pub(crate) struct ReadBlobResponse {
-        #[prost(message, optional, tag = "1")]
-        pub digest: Option<Digest>,
-        #[prost(bytes = "vec", tag = "2")]
-        pub data: Vec<u8>,
-        #[prost(message, optional, tag = "3")]
-        pub status: Option<Status>,
-    }
-
-    #[derive(Clone, PartialEq, prost::Message)]
-    pub(crate) struct ActionResult {
-        #[prost(bytes = "vec", tag = "5")]
-        pub stdout_raw: Vec<u8>,
-        #[prost(message, optional, tag = "6")]
-        pub stdout_digest: Option<Digest>,
-    }
-
-    #[derive(Clone, PartialEq, prost::Message)]
-    pub(crate) struct GetActionResultRequest {
-        #[prost(message, optional, tag = "2")]
-        pub action_digest: Option<Digest>,
-        #[prost(bool, tag = "3")]
-        pub inline_stdout: bool,
-    }
-
-    #[derive(Clone, PartialEq, prost::Message)]
-    pub(crate) struct UpdateActionResultRequest {
-        #[prost(message, optional, tag = "2")]
-        pub action_digest: Option<Digest>,
-        #[prost(message, optional, tag = "3")]
-        pub action_result: Option<ActionResult>,
-    }
-
-    #[derive(Clone, PartialEq, prost::Message)]
-    pub(crate) struct ReadRequest {
-        #[prost(string, tag = "1")]
-        pub resource_name: String,
-    }
-
-    #[derive(Clone, PartialEq, prost::Message)]
-    pub(crate) struct ReadResponse {
-        #[prost(bytes = "vec", tag = "10")]
-        pub data: Vec<u8>,
-    }
-
-    /// A `WriteRequest` but its data (field 10, added by hand).
-    #[derive(Clone, PartialEq, prost::Message)]
-    pub(crate) struct WriteHead {
-        #[prost(string, tag = "1")]
-        pub resource_name: String,
-        #[prost(int64, tag = "2")]
-        pub write_offset: i64,
-        #[prost(bool, tag = "3")]
-        pub finish_write: bool,
-    }
-
-    #[derive(Clone, PartialEq, prost::Message)]
-    pub(crate) struct WriteResponse {
-        #[prost(int64, tag = "1")]
-        pub committed_size: i64,
-    }
-}
 
 /// The methods called, as gRPC paths.
 pub(crate) const FIND_MISSING: &str =
@@ -404,31 +292,56 @@ pub(crate) struct Remote {
     /// it closed its connection. Every call fails, `UNAVAILABLE`; set only
     /// in `pump`.
     gone: Cell<bool>,
+    /// For `cache-gcs`, until it's told where [`GCS`] is: the `Net` that
+    /// resolves it. Nothing else is sent before.
+    tell: Cell<Option<&'static Net>>,
 }
 
 impl Remote {
     /// Starts the proxy in `net`, connecting to the kernel and to the
-    /// remote cache.
-    pub(crate) fn start(k: &mut Kernel, net: &'static Net) -> Remote {
+    /// remote cache: bazel-remote on the host, or `bucket` itself, as xtask
+    /// says.
+    pub(crate) fn start(k: &mut Kernel, net: &'static Net, bucket: Option<&'static str>) -> Remote {
         let listener = net
             .listen_in_kernel(PORT)
             .expect("cache: the proxy's port is taken");
         let file = Rc::new(BatchFile(RefCell::new(Bytes::EMPTY)));
-        // Its descriptor for the batch file is 3, after stdin, stdout and
-        // stderr; checked below.
-        let port = kernel_args::from_host(b"opt/purebin/remote-cache")
-            .and_then(|t| str::from_utf8(&t).ok()?.trim().parse::<u16>().ok())
-            .expect("cache: no remote cache port from xtask");
-        let address: &'static HostOutbound = Box::leak(Box::new(HostOutbound::new(HOST, port)));
-        let to: &'static str = Box::leak(alloc::format!("{HOST}:{port}").into_boxed_str());
-        let kernel: &'static str = Box::leak(alloc::format!("127.0.0.1:{PORT}").into_boxed_str());
-        let argv: &'static [&'static str] =
-            Box::leak(Box::new(["cache-proxy", kernel, to, "3", "4"]));
-        let p = k.process(
-            purebin_machine::include_aligned!("../bin/cache-proxy"),
-            argv,
-        );
-        p.named("cache-proxy").helper(); // it waits for the host while the kernel runs
+        let port = |name: &[u8]| {
+            kernel_args::from_host(name)
+                .and_then(|t| str::from_utf8(&t).ok()?.trim().parse::<u16>().ok())
+        };
+        let host = |port: u16| -> (&'static HostOutbound, &'static str) {
+            (
+                Box::leak(Box::new(HostOutbound::new(HOST, port))),
+                leak_str(alloc::format!("{HOST}:{port}").as_bytes()),
+            )
+        };
+        let kernel = leak_str(alloc::format!("127.0.0.1:{PORT}").as_bytes());
+        // Its descriptors for the batch and answer files are 3 and 4,
+        // after stdin, stdout and stderr; checked below.
+        let (p, allowed, tell): (_, Vec<&'static HostOutbound>, _) = if let Some(remote) =
+            port(b"opt/purebin/remote-cache")
+        {
+            let (address, to) = host(remote);
+            let argv: &'static [&'static str] =
+                Box::leak(Box::new(["cache-proxy", kernel, to, "3", "4"]));
+            let p = k.process(
+                purebin_machine::include_aligned!("../bin/cache-proxy"),
+                argv,
+            );
+            (p.named("cache-proxy"), alloc::vec![address], None)
+        } else if let Some(tokens) = port(b"opt/purebin/gcs-tokens") {
+            let bucket = bucket.expect("cache: xtask gave a bucket's route, the cache has none");
+            let (address, to) = host(tokens);
+            let argv: &'static [&'static str] =
+                Box::leak(Box::new(["cache-gcs", kernel, bucket, to, "3", "4"]));
+            let p = k.process(purebin_machine::include_aligned!("../bin/cache-gcs"), argv);
+            let gcs: &'static HostOutbound = Box::leak(Box::new(HostOutbound::new(GCS, 443)));
+            (p.named("cache-gcs"), alloc::vec![address, gcs], Some(net))
+        } else {
+            panic!("cache: no remote cache from xtask");
+        };
+        p.helper(); // it waits for the host while the kernel runs
         k.serve(p); // runs for as long as the kernel does
         let fds = Fds::new(p);
         let fd = fds
@@ -441,7 +354,9 @@ impl Remote {
             .expect("cache: the proxy's answer file");
         assert_eq!(fd, 4, "cache: the proxy's answer file isn't descriptor 4");
         let sockets = Sockets::new(net, fds);
-        sockets.allow_outbound(address);
+        for a in allowed {
+            sockets.allow_outbound(a);
+        }
         sockets.register(p);
         let poll = Poll::new(fds);
         process::startup(p);
@@ -449,7 +364,8 @@ impl Remote {
         fd::io(p, fds);
         purebin_machine::syscalls!(p, {
             // Rust's runtime and musl: memory, signals; random keys for
-            // its hash maps (nothing secret); its clock.
+            // its hash maps and TLS (nothing secret from the kernel); its
+            // clock.
             MREMAP         => mem::mremap_copy,
             MPROTECT       => purebin_posix::ignore,
             RT_SIGACTION   => signal::rt_sigaction_ignore,
@@ -480,6 +396,7 @@ impl Remote {
             flight: RefCell::new(None),
             proxy: p,
             gone: Cell::new(false),
+            tell: Cell::new(tell),
         }
     }
 
@@ -536,7 +453,21 @@ impl Remote {
         }
         if let Some(c) = conn.as_ref() {
             let mut out = self.out.borrow_mut();
-            if !out.is_empty() {
+            if let Some(net) = self.tell.get()
+                && net.outbound_resolved()
+            {
+                let ips: Vec<String> = net
+                    .ips_of(GCS)
+                    .iter()
+                    .map(|ip| alloc::format!("{}", core::net::Ipv4Addr::from(*ip)))
+                    .collect();
+                let text = ips.join(" ");
+                let mut hello = (text.len() as u64).to_be_bytes().to_vec();
+                hello.extend_from_slice(text.as_bytes());
+                out.splice(0..0, hello);
+                self.tell.set(None);
+            }
+            if !out.is_empty() && self.tell.get().is_none() {
                 let n = c.write(&out);
                 out.drain(..n);
                 moved |= n > 0;

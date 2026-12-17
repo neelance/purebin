@@ -37,15 +37,16 @@ seed it takes). There is no time zone file: local time is UTC unless
 
 Needs, on a Mac (Homebrew): rustup, qemu, podman (for its gvproxy:
 kernels that connect out, use the action cache or have ports reachable
-from the host), bazel-remote (the action cache). rustup is keg-only:
+from the host), bazel-remote (the action cache), and Xcode's command
+line tools (clang, for C in the binaries' dependencies). rustup is keg-only:
 put `/opt/homebrew/opt/rustup/bin` on the `PATH` if `cargo` is missing.
 On Linux (KVM where `/dev/kvm` opens, for kernels of the host's
 architecture; GCE gives it on Intel machines with nested
 virtualization): rustup, QEMU (`qemu-system-aarch64`, and
 `qemu-system-x86_64` for x86_64 kernels), gvproxy (Fedora:
 `gvisor-tap-vsock`; Debian 13's 0.8.1 lacks `-subnet`: use upstream's
-release binary, 0.9.1 works), and bazel-remote's release binary on the
-`PATH`. The
+release binary, 0.9.1 works), clang, and bazel-remote's release binary
+on the `PATH`. The
 `Containerfile` is all of it, on Fedora (its comments say how to run
 the suite in it, also on a Mac in a Podman machine). `cargo doc` in `crates/purebin-all` builds the docs of every
 crate: what a harness uses is explained there, and this guide points to
@@ -195,6 +196,10 @@ bin/<file>.<arch>` (in `$(rustc --print sysroot)/lib/rustlib/<host>/bin/`).
   for that architecture; the default is the host's, and `test` without
   it covers only that one. x86_64 kernels run on QEMU's `microvm`,
   emulated on a Mac.
+- `--bucket-only`: the action cache is its Google Cloud Storage bucket
+  alone (`host_cache!(gcs: ..)`), read and written by the kernel itself,
+  with no bazel-remote: for a machine whose disk is gone after the run,
+  such as CI's (`purebin_cache`'s docs).
 
 ## The setup function
 
@@ -292,7 +297,8 @@ up only what a kernel links (xtask's module docs: what each gets):
 - `host_dir!`: a directory on the Mac as an input, kept up to date
   (`purebin_host`).
 - `outbound!`: destinations programs may connect to; `host_cache!`: the
-  action cache, bazel-remote on the Mac; `host_port!`: a port reachable
+  action cache, bazel-remote on the Mac (or its bucket alone:
+  `--bucket-only`); `host_port!`: a port reachable
   from the Mac, at the same number on its 127.0.0.1 (xtask prints the
   URL). All three go through gvproxy, whose connections are the Mac's
   own.
