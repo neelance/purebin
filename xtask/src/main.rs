@@ -931,7 +931,7 @@ fn run(arg: &str, trace: bool, opts: &Options) -> ExitCode {
     {
         host_tree::begin(shares, &root().join("target").join("purebin-cache"));
     }
-    user_bins::build_all(Some(&program.dir));
+    user_bins::build_for(std::slice::from_ref(&program.dir));
     let kernel =
         match build(&program, trace, opts).and_then(|k| Records::read(&k, program.source_root())) {
             Ok(k) => k,
@@ -1417,6 +1417,7 @@ fn describe_difference(guest: &str, expected: &[u8], actual: &[u8], saved_in: &P
 }
 
 fn test(names: &[&str], opts: &Options) -> ExitCode {
+    let names_given = !names.is_empty();
     let names: Vec<String> = if names.is_empty() {
         let mut all: Vec<String> = fs::read_dir(root().join("programs"))
             .unwrap()
@@ -1431,7 +1432,12 @@ fn test(names: &[&str], opts: &Options) -> ExitCode {
     };
 
     // The programs' binaries (not in the repository) from their source.
-    user_bins::build_all(None);
+    if names_given {
+        let dirs: Vec<PathBuf> = names.iter().map(|n| root().join("programs").join(n)).collect();
+        user_bins::build_for(&dirs);
+    } else {
+        user_bins::build_all();
+    }
 
     // The ready-made handler list (`purebin_machine::ready`) names real handlers.
     let checked = Command::new(env::var("CARGO").unwrap_or("cargo".into()))
@@ -1830,7 +1836,7 @@ fn new(name: &str, source: &Path) -> ExitCode {
     if let Err(e) = made {
         return fail(&e.to_string());
     }
-    user_bins::build_all(None);
+    user_bins::build_for(std::slice::from_ref(&dir));
     let binary = dir.join("bin").join(format!("{bin_name}.{}", arch().name()));
     if !binary.exists() {
         return fail(&format!("{}: not built", binary.display()));

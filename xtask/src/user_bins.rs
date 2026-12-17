@@ -26,9 +26,11 @@
 //! binaries (`bin/*.<arch>`), so a failed one leaves none: a binary
 //! there was built from the sources as they are.
 //!
-//! A harness may embed another program's binary by its path
-//! (`include_aligned!("../../codegen/bin/gen")`): every out-of-date
-//! `user/` is built before any kernel, so it is there.
+//! Before a kernel is built, its own `user/` is built if out of date, and
+//! with it purebin's crates' (whose code embeds their binaries) and the
+//! `user/` of each binary its harness embeds by path
+//! (`include_aligned!("../../codegen/bin/gen")`), so those are there; no
+//! other program's. `test` of every program builds them all.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -48,24 +50,43 @@ fn failed_stamp() -> String {
     format!(".failed.{}", arch().name())
 }
 
-/// Builds every `bin/` whose sources changed since it was built, for the
-/// chosen architecture: purebin's programs' and crates', and `also`'s, a
-/// kernel's crate elsewhere that `run` boots. A failure is recorded, not
-/// returned: it matters only to a kernel embedding one of its binaries
-/// ([`check_embedded`]).
-pub(crate) fn build_all(also: Option<&Path>) {
-    let root = root();
-    let toolchain = toolchain();
-    let mut dirs: Vec<PathBuf> = ["programs", "crates"]
-        .iter()
-        .filter_map(|parent| fs::read_dir(root.join(parent)).ok())
-        .flat_map(|entries| entries.flatten().map(|e| e.path()))
-        .collect();
-    if let Some(dir) = also
-        && !dirs.iter().any(|d| same_dir(d, dir))
-    {
-        dirs.push(dir.to_path_buf());
+/// Builds every out-of-date `bin/` of purebin's programs and crates.
+pub(crate) fn build_all() {
+    build(["programs", "crates"].iter().flat_map(|parent| dirs_in(&root().join(parent))).collect());
+}
+
+/// Builds the out-of-date `bin/`s the kernels whose crates are at `kernels`
+/// may embed: their own, purebin's crates', and those of the binaries
+/// their harnesses embed by path ([`embedded`]).
+pub(crate) fn build_for(kernels: &[PathBuf]) {
+    let mut dirs = dirs_in(&root().join("crates"));
+    for kernel in kernels {
+        dirs.push(kernel.clone());
+        // `<dir>/bin/<name>`: `<dir>/user/` builds it.
+        let owners = embedded(&kernel.join("src")).into_iter().map(|(_, _, file)| file);
+        dirs.extend(owners.filter_map(|file| Some(file.parent()?.parent()?.to_path_buf())));
     }
+    let mut unique: Vec<PathBuf> = Vec::new();
+    for dir in dirs {
+        if !unique.iter().any(|d| same_dir(d, &dir)) {
+            unique.push(dir);
+        }
+    }
+    build(unique);
+}
+
+/// The directories in `parent`.
+fn dirs_in(parent: &Path) -> Vec<PathBuf> {
+    let entries = fs::read_dir(parent).into_iter().flatten().flatten();
+    entries.map(|e| e.path()).filter(|p| p.is_dir()).collect()
+}
+
+/// Builds each of `dirs`' `bin/` whose sources changed since it was built,
+/// for the chosen architecture. A failure is recorded, not returned: it
+/// matters only to a kernel embedding one of its binaries
+/// ([`check_embedded`]).
+fn build(dirs: Vec<PathBuf>) {
+    let toolchain = toolchain();
     let mut stale = Vec::new();
     for dir in dirs {
         let user = dir.join("user");
@@ -154,7 +175,36 @@ fn remove_binaries(bin: &Path) {
 /// architecture, `path.<arch>`. If not: an error naming it, with its
 /// `user/`'s build error if it failed.
 pub(crate) fn check_embedded(src: &Path) -> Result<(), String> {
+    for (rs, path, file) in embedded(src) {
+        // `<dir>/bin/<name>`: `<dir>/user/` builds it. Its last build
+        // failed: a binary still there is older than the sources.
+        let dir = file.parent().and_then(Path::parent);
+        let failure = dir
+            .and_then(|d| fs::read_to_string(d.join("bin").join(failed_stamp())).ok())
+            .map(|f| f.split_once('\n').map_or(f.clone(), |(_, e)| e.to_string()));
+        if file.is_file() && failure.is_none() {
+            continue;
+        }
+        let why = match failure {
+            Some(e) => format!(": building its user/ for {} failed:\n  {e}", arch().name()),
+            None => String::new(),
+        };
+        return Err(format!(
+            "{}: no binary `{path}` for {} (no current file {}){why}",
+            relative(&rs),
+            arch().name(),
+            relative(&file),
+        ));
+    }
+    Ok(())
+}
+
+/// The binaries the harness at `src` (its `src/` directory) embeds
+/// (`include_aligned!("path")`, a literal): the file naming it, the path
+/// as written, and the binary for the chosen architecture, `path.<arch>`.
+fn embedded(src: &Path) -> Vec<(PathBuf, String, PathBuf)> {
     const MACRO: &str = "include_aligned!(\"";
+    let mut found = Vec::new();
     for rs in sources(src, "rs") {
         let text = fs::read_to_string(&rs).unwrap_or_default();
         for part in text.split(MACRO).skip(1) {
@@ -162,28 +212,10 @@ pub(crate) fn check_embedded(src: &Path) -> Result<(), String> {
                 continue;
             };
             let file = normalize(&src.join(format!("{path}.{}", arch().name())));
-            // `<dir>/bin/<name>`: `<dir>/user/` builds it. Its last build
-            // failed: a binary still there is older than the sources.
-            let dir = file.parent().and_then(Path::parent);
-            let failure = dir
-                .and_then(|d| fs::read_to_string(d.join("bin").join(failed_stamp())).ok())
-                .map(|f| f.split_once('\n').map_or(f.clone(), |(_, e)| e.to_string()));
-            if file.is_file() && failure.is_none() {
-                continue;
-            }
-            let why = match failure {
-                Some(e) => format!(": building its user/ for {} failed:\n  {e}", arch().name()),
-                None => String::new(),
-            };
-            return Err(format!(
-                "{}: no binary `{path}` for {} (no current file {}){why}",
-                relative(&rs),
-                arch().name(),
-                relative(&file),
-            ));
+            found.push((rs.clone(), path.to_string(), file));
         }
     }
-    Ok(())
+    found
 }
 
 /// `path` without `.` and `..` components (a path from a harness's
