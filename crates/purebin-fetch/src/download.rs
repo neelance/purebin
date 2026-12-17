@@ -61,7 +61,7 @@ use purebin_graph::{Node, Step};
 use purebin_machine::hash::{hex, sha256};
 use purebin_machine::{Bytes, Failure, Kernel, arch, leak_str};
 use purebin_net::{HostOutbound, Net, Sockets};
-use purebin_posix::fs::{Source, Tree};
+use purebin_posix::fs::{Source, Tree, Var};
 use purebin_posix::{fs, process, signal, thread};
 use purebin_run::{Run, Tool, graph};
 
@@ -336,6 +336,13 @@ impl Downloads {
     pub fn nix(&'static self) -> &'static Nix {
         self.allow(purebin_net::outbound!("cache.nixos.org", 443));
         self.nix.get().expect("download: its store")
+    }
+
+    /// The trust store's `etc/ssl/certs` ([`CACERT`]), to mount read-only
+    /// at `/etc/ssl/certs`, where a program built elsewhere looks for it.
+    /// From [`nix`](Self::nix).
+    pub fn certs(&'static self) -> &'static dyn Var {
+        self.nix().closure(CACERT).tree("etc/ssl/certs")
     }
 
     /// The file at `url` that hashes to `hash`, from the cache only (the

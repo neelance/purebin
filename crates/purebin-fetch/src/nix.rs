@@ -212,6 +212,14 @@ impl Nix {
         })
     }
 
+    /// glibc's `lib/` ([`GLIBC`]): the loader and libraries of a binary
+    /// built elsewhere, which names `/lib/ld-linux-aarch64.so.1` (on
+    /// x86_64 `/lib64/ld-linux-x86-64.so.2`), to mount read-only at
+    /// `purebin_posix::fs::LOADER_DIR`.
+    pub fn glibc(&'static self) -> &'static dyn Var {
+        self.closure(GLIBC).tree("lib")
+    }
+
     /// The closure of `path` (`/nix/store/<hash>-<name>`), fetched when
     /// [`fetch`](Closure::fetch)ed or needed (a node the scheduler
     /// advances: a program that will run waits for it or mounts its tree),
@@ -507,6 +515,14 @@ impl Closure {
         })
     }
 }
+
+/// nixpkgs' glibc (2.44), from Hydra evaluation 1832688 of
+/// `nixpkgs:unstable`: the one `purebin_node`'s Node versions link
+/// against, so a program next to Node needs no other ([`Nix::glibc`]).
+pub const GLIBC: &str = crate::pin!(
+    aarch64: "/nix/store/kv7zvami754wva4ddszyy5p5dnzxa9jd-glibc-2.44-57",
+    x86_64: "/nix/store/754mnxiiif3q5jm5qvczm0a0d50bp9zf-glibc-2.44-57",
+);
 
 /// Ready once every store path it reaches is here. A program mounting its
 /// [`store`](Closure::store) or a [`tree`](Closure::tree) of it needs it.

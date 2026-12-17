@@ -411,6 +411,12 @@ pub fn names_directory(path: &[u8]) -> bool {
     path.len() > 1 && (path.ends_with(b"/") || path.ends_with(b"/."))
 }
 
+/// The directory where a glibc binary built elsewhere than Nix looks for
+/// its loader: `/lib` (`ld-linux-aarch64.so.1`), on x86_64 `/lib64`
+/// (`ld-linux-x86-64.so.2`). glibc's `lib/` goes here
+/// (`purebin_fetch::nix::Nix::glibc`).
+pub const LOADER_DIR: &str = if cfg!(target_arch = "x86_64") { "/lib64" } else { "/lib" };
+
 /// Registers on `p` what a dynamically linked glibc program needs whatever
 /// else it does: [`process::startup`] (with `ioctl` on its descriptors:
 /// `fds.ioctl()`), [`fd::heap`] (the loader maps its libraries) and
@@ -424,7 +430,8 @@ pub fn names_directory(path: &[u8]) -> bool {
 /// The loader and the libraries are files. A binary from the Nix store
 /// names them by store path, so its closure at `/nix/store` is all it
 /// needs (`programs/nix-hello`); one built elsewhere names
-/// `/lib/ld-linux-aarch64.so.1`, so glibc's `lib/` goes at `/lib` too.
+/// `/lib/ld-linux-aarch64.so.1`, so glibc's `lib/` goes at [`LOADER_DIR`]
+/// too.
 /// Either is an input of a tool's run, which executes once it's there (a
 /// process started at boot can't wait for it).
 pub fn glibc(p: &Process, fds: &'static Fds, files: &'static Files) {
