@@ -61,7 +61,6 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{OnceCell, RefCell};
 use core::task::{Poll, ready};
-use core::str;
 
 use futures_util::future::{self, FutureExt, LocalBoxFuture, Shared, TryFutureExt};
 
@@ -157,13 +156,13 @@ enum Id {
 }
 
 struct Named {
-    name: Rc<str>,
+    name: Rc<[u8]>,
     /// The named tree's [`hash`](Tree::hash), once computed.
     hash: OnceCell<[u8; 32]>,
 }
 
 impl Named {
-    fn id(name: Rc<str>) -> Id {
+    fn id(name: Rc<[u8]>) -> Id {
         Id::Named(Rc::new(Named {
             name,
             hash: OnceCell::new(),
@@ -174,7 +173,7 @@ impl Named {
         *self.hash.get_or_init(|| {
             let mut h = Sha256::new();
             h.update(b"named\0");
-            h.update(self.name.as_bytes());
+            h.update(&self.name);
             h.finish()
         })
     }
@@ -454,7 +453,7 @@ fn merge(mut entries: Vec<Entry>) -> Entry {
 /// What is at `path` (normalized) of what `root` holds; where nothing is,
 /// an empty directory, and the log says so. `name`: the tree's, if it has
 /// one.
-fn cut(root: Entry, path: &[u8], name: Option<&str>) -> Entry {
+fn cut(root: Entry, path: &[u8], name: Option<&[u8]>) -> Entry {
     let mut cur = Some(root.clone());
     for name in components(path) {
         cur = match cur {
@@ -475,7 +474,7 @@ fn cut(root: Entry, path: &[u8], name: Option<&str>) -> Entry {
         purebin_machine::klog!(
             "tree: nothing at /{} of {}: an empty directory instead",
             String::from_utf8_lossy(path),
-            name.unwrap_or("a tree")
+            String::from_utf8_lossy(name.unwrap_or(b"a tree"))
         );
     }
     Entry::Dir(Rc::new(Dir::default()))
@@ -562,12 +561,12 @@ impl Tree {
     /// by `contents` when something looks. E.g. a store path, once it's
     /// fetched.
     pub fn to_come(
-        name: impl Into<Rc<str>>,
+        name: impl AsRef<[u8]>,
         contents: impl Future<Output = Result<Tree, Lost>> + 'static,
     ) -> Tree {
         Tree {
             root: Root::Fetched(contents.boxed_local().shared()),
-            id: Named::id(name.into()),
+            id: Named::id(Rc::from(name.as_ref())),
         }
     }
 
@@ -649,15 +648,15 @@ impl Tree {
     /// which needn't be here yet. For contents a name already says: a
     /// store path's (`/nix/store/<hash>-<name>`). An update makes an
     /// unnamed tree.
-    pub fn named(self, name: impl Into<Rc<str>>) -> Tree {
+    pub fn named(self, name: impl AsRef<[u8]>) -> Tree {
         Tree {
             root: self.root,
-            id: Named::id(name.into()),
+            id: Named::id(Rc::from(name.as_ref())),
         }
     }
 
     /// Its name, if it's [`named`](Self::named).
-    pub fn name(&self) -> Option<&Rc<str>> {
+    pub fn name(&self) -> Option<&Rc<[u8]>> {
         match &self.id {
             Id::Named(n) => Some(&n.name),
             _ => None,
@@ -696,10 +695,7 @@ impl Tree {
             Id::Folder(f) => return f.overlay.known_at(&join(&f.path, p)),
             Id::Merkle | Id::Stored(_) if came.is_none() => return None,
             Id::Merkle | Id::Stored(_) => Id::Merkle,
-            Id::Named(n) => {
-                let path = String::from_utf8_lossy(p);
-                Named::id(Rc::from(alloc::format!("{}/{path}", n.name)))
-            }
+            Id::Named(n) => Named::id(Rc::from([&n.name[..], b"/", p].concat())),
             Id::Overlay(_) => Id::Folder(Rc::new(Folder {
                 overlay: self.clone(),
                 path: Rc::from(p),
@@ -736,8 +732,9 @@ impl Tree {
         }
     }
 
-    fn with(&self, path: &str, entry: Option<Entry>) -> Tree {
-        let parts = components(path.as_bytes());
+    fn with(&self, path: &[u8], entry: Option<Entry>) -> Tree {
+        let parts = components(path);
+        let path = String::from_utf8_lossy(path);
         assert!(!parts.is_empty(), "tree: {path} is the root");
         Tree::of(Rc::new(put(
             &self.root_dir(format_args!("an update of {path}")),
@@ -750,30 +747,30 @@ impl Tree {
     /// way are made. An update of a file or a link starts from an
     /// empty directory. Every update (`file`, `dir`, `symlink`, `remove`)
     /// panics on a tree whose contents aren't here yet ([`here`](Self::here)).
-    pub fn file(&self, path: &str, bytes: &'static [u8]) -> Tree {
+    pub fn file(&self, path: impl AsRef<[u8]>, bytes: &'static [u8]) -> Tree {
         self.file_bytes(path, Bytes::from_static(bytes))
     }
 
     /// This tree with a file at `path` holding `bytes` (shared).
-    pub fn file_bytes(&self, path: &str, bytes: Bytes) -> Tree {
-        self.with(path, Some(Entry::File(Rc::new(File::of(bytes)))))
+    pub fn file_bytes(&self, path: impl AsRef<[u8]>, bytes: Bytes) -> Tree {
+        self.with(path.as_ref(), Some(Entry::File(Rc::new(File::of(bytes)))))
     }
 
     /// This tree with an empty directory at `path`, replacing what was
     /// there.
-    pub fn dir(&self, path: &str) -> Tree {
-        self.with(path, Some(Entry::Dir(Rc::new(Dir::default()))))
+    pub fn dir(&self, path: impl AsRef<[u8]>) -> Tree {
+        self.with(path.as_ref(), Some(Entry::Dir(Rc::new(Dir::default()))))
     }
 
     /// This tree with a symbolic link at `path` to `target`.
-    pub fn symlink(&self, path: &str, target: impl AsRef<[u8]>) -> Tree {
-        self.with(path, Some(Entry::Link(Rc::from(target.as_ref()))))
+    pub fn symlink(&self, path: impl AsRef<[u8]>, target: impl AsRef<[u8]>) -> Tree {
+        self.with(path.as_ref(), Some(Entry::Link(Rc::from(target.as_ref()))))
     }
 
     /// This tree without what is at `path`; a directory goes with
     /// everything in it.
-    pub fn remove(&self, path: &str) -> Tree {
-        self.with(path, None)
+    pub fn remove(&self, path: impl AsRef<[u8]>) -> Tree {
+        self.with(path.as_ref(), None)
     }
 
     fn entry(&self, path: &[u8]) -> Option<Entry> {
@@ -786,17 +783,18 @@ impl Tree {
     }
 
     /// What is at `path`; links aren't followed.
-    pub fn get(&self, path: &str) -> Option<Item> {
-        self.entry(path.as_bytes()).map(|e| e.item())
+    pub fn get(&self, path: impl AsRef<[u8]>) -> Option<Item> {
+        self.entry(path.as_ref()).map(|e| e.item())
     }
 
     /// The contents of the file at `path`, if there is one. Links aren't
     /// followed. Panics if they aren't here yet ([`whole`](Self::whole)):
     /// the file would silently be missing. If they can't be had it is, and
     /// the log says so.
-    pub fn read(&self, path: &str) -> Option<Bytes> {
+    pub fn read(&self, path: impl AsRef<[u8]>) -> Option<Bytes> {
+        let path = path.as_ref();
         let bytes = match self.root() {
-            Poll::Ready(Ok(_)) => match self.entry(path.as_bytes())? {
+            Poll::Ready(Ok(_)) => match self.entry(path)? {
                 Entry::File(f) => f.contents.here().map_ok(Bytes::clone),
                 _ => return None,
             },
@@ -805,10 +803,14 @@ impl Tree {
         match bytes {
             Poll::Ready(Ok(b)) => Some(b),
             Poll::Ready(Err(Lost)) => {
+                let path = String::from_utf8_lossy(path);
                 purebin_machine::klog!("tree: {path} can't be had: read as missing");
                 None
             }
-            Poll::Pending => panic!("tree: a read of {path}, whose bytes aren't here yet"),
+            Poll::Pending => {
+                let path = String::from_utf8_lossy(path);
+                panic!("tree: a read of {path}, whose bytes aren't here yet")
+            }
         }
     }
 
@@ -830,8 +832,8 @@ impl Tree {
     /// True if both trees hold the same node at `path`: shared, not a copy
     /// (an update shares what it didn't touch). False if one's contents
     /// aren't here.
-    pub fn same_node(&self, other: &Tree, path: &str) -> bool {
-        match (self.entry(path.as_bytes()), other.entry(path.as_bytes())) {
+    pub fn same_node(&self, other: &Tree, path: impl AsRef<[u8]>) -> bool {
+        match (self.entry(path.as_ref()), other.entry(path.as_ref())) {
             (Some(a), Some(b)) => a.same(&b),
             _ => false,
         }

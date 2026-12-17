@@ -93,7 +93,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
     println!(
         "identity: its hash {}; a named tree's at a path is named {}",
         t2.identity() == t2.hash(),
-        t2.clone().named("store/abc-x").at("/bin/x").name().unwrap()
+        String::from_utf8_lossy(&t2.clone().named("store/abc-x").at("/bin/x").name().unwrap()[..])
     );
 
     // An overlay's identity is made of its two trees'. The tree at a path

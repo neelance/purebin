@@ -584,7 +584,7 @@ impl StoreTree {
         });
         Box::leak(Box::new(StoreTree {
             closures,
-            tree: Tree::to_come(name, contents),
+            tree: Tree::to_come(name.as_bytes(), contents),
         }))
     }
 }

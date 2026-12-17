@@ -74,7 +74,7 @@ struct Seen {
     link: Option<Vec<u8>>,
     /// A named tree's identity, its name (of the root only). Then nothing
     /// else is recorded.
-    id: Option<String>,
+    id: Option<Vec<u8>>,
     /// The tree's identity, for a variable read as one.
     whole: Option<[u8; 32]>,
 }
@@ -439,7 +439,7 @@ impl Reads {
                 meta: on(meta).then_some((0, 0)),
                 contents: on(contents).then_some([0; 32]),
                 link: on(link).then(Vec::new),
-                id: on(id).then(String::new),
+                id: on(id).then(Vec::new),
                 whole: on(whole).then_some([0; 32]),
             };
             let path = unfield(path)??;
@@ -549,8 +549,8 @@ impl ReadSet {
 }
 
 /// What identifies `tree` if it's named: `name:<name>`.
-fn name_identity(tree: &Tree) -> Option<String> {
-    tree.name().map(|name| alloc::format!("name:{name}"))
+fn name_identity(tree: &Tree) -> Option<Vec<u8>> {
+    tree.name().map(|name| [&b"name:"[..], name].concat())
 }
 
 /// `path` as `fs`, a view of `tree` if there is one, has it now, in the
@@ -660,7 +660,7 @@ fn text_line(out: &mut Vec<u8>, path: &[u8], s: &Seen) {
         meta.as_deref().map(str::as_bytes),
         contents.as_deref().map(str::as_bytes),
         s.link.as_deref(),
-        s.id.as_deref().map(str::as_bytes),
+        s.id.as_deref(),
         whole.as_deref().map(str::as_bytes),
     ] {
         out.push(b'\t');
@@ -746,7 +746,7 @@ fn lines<'a>(at: &[u8], seen: impl Iterator<Item = (&'a Vec<u8>, &'a Seen)>) -> 
             }
             if let Some(id) = &s.id {
                 line.push_str(" is ");
-                line.push_str(id);
+                line.push_str(&String::from_utf8_lossy(id));
             }
             if let Some(h) = s.whole {
                 line.push_str(&format!(

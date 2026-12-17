@@ -1463,6 +1463,7 @@ impl Worker {
         // them when the image's next execution empties its layer).
         let output = if let Ended::Exited(_) = ended {
             for path in self.files.deleted_inputs() {
+                let path = String::from_utf8_lossy(&path);
                 purebin_machine::klog!(
                     "{}: `{label}` deleted {path}: not in its output",
                     run.name()

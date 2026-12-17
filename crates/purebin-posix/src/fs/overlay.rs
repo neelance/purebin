@@ -29,7 +29,6 @@
 //! directory's listing is taken when it's opened.
 
 use alloc::rc::Rc;
-use alloc::string::String;
 use alloc::vec::Vec;
 use core::ptr;
 
@@ -371,12 +370,12 @@ impl Files {
     /// What the run deleted of its inputs, as absolute paths, except
     /// under `/tmp`. A directory it made where it had deleted one is named
     /// too, since the output has only what's in the new one.
-    pub fn deleted_inputs(&self) -> Vec<String> {
+    pub fn deleted_inputs(&self) -> Vec<Vec<u8>> {
         self.layer()
             .deleted()
             .iter()
             .filter(|p| !under(p, b"tmp"))
-            .map(|p| String::from_utf8_lossy(&[&b"/"[..], p].concat()).into_owned())
+            .map(|p| [&b"/"[..], p].concat())
             .collect()
     }
 

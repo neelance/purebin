@@ -134,9 +134,8 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
 /// The output tree: its files and sizes.
 fn show(out: &Tree) {
     for path in out.files() {
-        let path = String::from_utf8_lossy(&path);
         let size = out.read(&path).map_or(0, |d| d.len());
-        println!("   {path} ({size} bytes)");
+        println!("   {} ({size} bytes)", String::from_utf8_lossy(&path));
     }
 }
 
