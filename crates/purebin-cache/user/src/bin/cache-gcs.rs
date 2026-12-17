@@ -31,12 +31,15 @@ mod msg;
 use std::fmt::Write as _;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use bytes::{Buf, Bytes};
 use futures_util::future::join_all;
 use kernel::{Call, INTERNAL, Reply, UNAVAILABLE};
-use object_store::client::{HttpClient, HttpConnector};
+use object_store::client::{
+    HttpClient, HttpConnector, HttpError, HttpRequest, HttpResponse, HttpService,
+};
 use object_store::gcp::{GcpCredential, GoogleCloudStorage, GoogleCloudStorageBuilder};
 use object_store::path::Path;
 use object_store::{ClientOptions, CredentialProvider, ObjectStoreExt, PutPayload};
@@ -48,10 +51,12 @@ use tokio::sync::{Semaphore, watch};
 /// The bucket's host, reached at the addresses the kernel resolved.
 const HOST: &str = "storage.googleapis.com";
 /// How many calls are made at once.
-const AT_ONCE: usize = 128;
+const AT_ONCE: usize = 512;
 /// How many requests to the bucket are under way at once, over all
-/// calls: what one HTTP/2 connection to it carries.
-const REQUESTS: usize = 64;
+/// calls, and over how many HTTP/2 connections: a request takes GCS
+/// about 100 ms, and a connection carries about 100 at once.
+const REQUESTS: usize = 512;
+const CONNECTIONS: usize = 8;
 /// How often a new access token is fetched: a token xtask hands out lasts
 /// minutes at least.
 const TOKEN_EVERY: Duration = Duration::from_secs(120);
@@ -140,17 +145,22 @@ fn store(
         })
         .with_no_client_auth();
     tls.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
-    let client = reqwest::Client::builder()
-        .use_preconfigured_tls(tls)
-        .resolve_to_addrs(HOST, addrs)
-        .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(300))
-        .build()
-        .map_err(|e| format!("an HTTP client: {e}"))?;
+    // A client is a connection: each has its own pool.
+    let clients = (0..CONNECTIONS)
+        .map(|_| {
+            reqwest::Client::builder()
+                .use_preconfigured_tls(tls.clone())
+                .resolve_to_addrs(HOST, addrs)
+                .connect_timeout(Duration::from_secs(10))
+                .timeout(Duration::from_secs(300))
+                .build()
+                .map_err(|e| format!("an HTTP client: {e}"))
+        })
+        .collect::<Result<Arc<[_]>, _>>()?;
     GoogleCloudStorageBuilder::new()
         .with_bucket_name(bucket)
         .with_credentials(Arc::new(Tokens::start(tokens)))
-        .with_http_connector(Connector(client))
+        .with_http_connector(Connector(Clients(clients, Arc::default())))
         .build()
         .map_err(|e| format!("the bucket {bucket}: {e}"))
 }
@@ -158,11 +168,23 @@ fn store(
 /// Our HTTP client for `object_store`: it knows where [`HOST`] is and
 /// trusts the CAs compiled in (the proxy has no files).
 #[derive(Debug)]
-struct Connector(reqwest::Client);
+struct Connector(Clients);
 
 impl HttpConnector for Connector {
     fn connect(&self, _: &ClientOptions) -> object_store::Result<HttpClient> {
         Ok(HttpClient::new(self.0.clone()))
+    }
+}
+
+/// [`CONNECTIONS`] clients, taking requests in turn.
+#[derive(Debug, Clone)]
+struct Clients(Arc<[reqwest::Client]>, Arc<AtomicUsize>);
+
+#[async_trait::async_trait]
+impl HttpService for Clients {
+    async fn call(&self, req: HttpRequest) -> Result<HttpResponse, HttpError> {
+        let i = self.1.fetch_add(1, Ordering::Relaxed) % self.0.len();
+        self.0[i].call(req).await
     }
 }
 
