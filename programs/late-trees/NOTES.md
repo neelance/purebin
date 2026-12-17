@@ -2,10 +2,11 @@
 
 Kernel for trees that come late: each directory of `/d` is a tree mounted
 there (`TREES`), named (`Tree::to_come`), and arrives 2 ms after something
-first looks into it, as a path of the Nix store would. A run waits for its
-unnamed inputs before it decides, but starts without the named ones, so
-its program is the first to look into them. `ops` (`user/ops.rs`) makes
-every file syscall on a tree of its own. It runs twice, with all of them
+first looks into it. A run waits for its unnamed inputs' contents, but for
+a named one only until its variable is ready. The Nix store's is once its
+paths are there; a tree mounted directly, as here, always is, so the
+program is the first to look into it. `ops` (`user/ops.rs`) makes every
+file syscall on a tree of its own. It runs twice, with all of them
 there and with all of them late, its binary's included. Both runs must
 print, write and read the same.
 

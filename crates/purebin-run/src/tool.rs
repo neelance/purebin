@@ -1412,11 +1412,11 @@ fn take_worker(worker: usize, at: StopsAt) {
 }
 
 impl Worker {
-    /// Its execution's process exited. The execution is stored (any exit
-    /// is a result, an abort isn't: [`Engine::store`]), which ends the
-    /// engine's claim, and the run gets its result at once, since the
-    /// image's next execution may start before the run advances. The
-    /// process is released once the kernel is idle. This happens on the
+    /// Its execution's process exited. The execution is stored (any exit is a
+    /// result, an abort isn't: [`Engine::store`](super::Engine::store)),
+    /// which ends the engine's claim, and the run gets its result at once,
+    /// since the image's next execution may start before the run advances.
+    /// The process is released once the kernel is idle. This happens on the
     /// exit itself, even if nothing needs the run any more.
     ///
     /// A startup ends only when aborted: its exit is held, a stop point

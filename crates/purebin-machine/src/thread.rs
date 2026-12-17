@@ -111,7 +111,7 @@ use crate::exit::Failure;
 use crate::{clock, goals, irq, klog, mmu, nr, process, signal, simd, subsystem, syscall};
 
 /// Thread slots the table starts with, in the kernel image; it grows
-/// beyond in memory from the page allocator ([`Slots::grow`]).
+/// beyond in memory from the page allocator ([`Slots::take_unused`]).
 const FIRST_SLOTS: usize = 256;
 /// How long (ns) a thread runs before giving way to another runnable one.
 pub const SLICE_NS: u64 = 10_000_000;
@@ -193,14 +193,14 @@ struct Thread {
     /// Set when woken with [`OnWake::Restart`]: the deadline of the wait,
     /// reused if the restarted syscall blocks again.
     restart_deadline: Option<Option<u64>>,
-    /// Its registers were saved when it blocked ([`save_blocked`]): the
+    /// Its registers were saved when it blocked ([`syscall_done`]): the
     /// slot's frame is the newer one, the trap frame isn't saved again.
     frame_saved: bool,
     /// The wake that ended its wait, not yet applied to its registers
     /// ([`woken`]: the syscall's result, or the syscall again). A waker
     /// never writes registers, wherever they are (a trap frame of the core
     /// running it, or its slot): the core that runs the thread applies it,
-    /// at the end of the syscall that blocked ([`save_blocked`]) or when
+    /// at the end of the syscall that blocked ([`syscall_done`]) or when
     /// the thread is switched in (`now_runs`). (A domain's local handler
     /// may wake another domain's thread, as an eventfd write does.)
     woken: Option<Wait>,

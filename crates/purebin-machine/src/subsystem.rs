@@ -12,7 +12,8 @@ use crate::process::{Process, ProcessState, processes};
 use crate::{Bytes, clock, cores, virtio};
 
 /// The subsystems whose hooks a process's start and end reach: the ones
-/// made for it ([`Program::spawn`]), then the registered ones.
+/// made for it ([`Program::spawn`](crate::program::Program::spawn)), then
+/// the registered ones.
 pub(crate) fn hooks(p: &Process) -> impl Iterator<Item = &'static dyn Subsystem> {
     let own = p.state_unless_borrowed().map_or(&[][..], |s| own(&s));
     own.iter().copied().chain(subsystems())

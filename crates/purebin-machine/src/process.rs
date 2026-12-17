@@ -460,9 +460,10 @@ impl Process {
 
 impl Process {
     /// Starts a waiting process, when its future is first polled
-    /// ([`Status`](crate::exit_code::Status)). Does nothing if it has started already. Subsystems prepare
-    /// the run first ([`Subsystem::run_starting`]); then its binary is
-    /// loaded into a fresh address space with a main thread.
+    /// ([`Status`](crate::exit_code::Status)). Does nothing if it has
+    /// started already. Subsystems prepare the run first
+    /// ([`Subsystem::run_starting`](crate::Subsystem::run_starting)); then
+    /// its binary is loaded into a fresh address space with a main thread.
     pub(crate) fn start(&self) {
         if !self.is_waiting() {
             return;
@@ -485,7 +486,8 @@ impl Process {
     /// load) never ends the process here: it's aborted once the kernel
     /// lock is let go of ([`end_failed_launches`]), so whoever started it
     /// (`Program::spawn`'s caller) has recorded it before its end is
-    /// reported ([`Subsystem::process_exited`]).
+    /// reported
+    /// ([`Subsystem::process_exited`](crate::Subsystem::process_exited)).
     pub(crate) fn launch(&'static self) {
         let caller = try_current_process().map(|p| p.index());
         let (index, pid) = (self.index(), self.pid());

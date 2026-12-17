@@ -176,7 +176,7 @@ impl<T: Var + 'static> From<&'static T> for In {
 /// What a run's tool's inputs and values are at one moment.
 #[derive(Clone, PartialEq, Default)]
 struct Given {
-    /// Each input's tree's version ([`Tree::version`]). A named tree's
+    /// Each input's tree's identity ([`Tree::digest`]). A named tree's
     /// comes from its name, so fetching its contents doesn't change it.
     trees: Vec<[u8; 32]>,
     /// Each value ([`Value::value`]).

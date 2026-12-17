@@ -348,7 +348,7 @@ pub struct Lookup {
     /// ([`Cache::reading`]).
     pub(crate) waker: RefCell<Option<Waker>>,
     /// True if it reads a file's bytes for a program that opened it
-    /// ([`Blob`]): the summary counts those apart.
+    /// (`trees::Blob`): the summary counts those apart.
     pub(crate) on_demand: Cell<bool>,
 }
 

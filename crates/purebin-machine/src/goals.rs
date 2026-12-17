@@ -59,10 +59,10 @@ pub(crate) fn failures(each: &mut dyn FnMut(fmt::Arguments<'_>)) {
 
 /// While no thread can run, when the idle duty's pace says so
 /// (`purebin_duty::Pace`): asks the subsystems to act
-/// ([`Subsystem::idle`]: a graph's evaluator takes a step) and polls the
-/// pending goals. If nothing did anything and the exit code is known, it exits
-/// with it. True if something was done: a subsystem acted, or a goal woke
-/// itself ([`exit_code::woken`]).
+/// ([`Subsystem::idle`](crate::Subsystem::idle): a graph's
+/// evaluator takes a step) and polls the pending goals. If nothing did
+/// anything and the exit code is known, it exits with it. True if something
+/// was done: a subsystem acted, or a goal woke itself ([`exit_code::woken`]).
 pub(crate) fn idle() -> bool {
     // By index, read again each time: a hook may add one.
     let mut i = 0;
@@ -98,7 +98,8 @@ pub fn at_idle(hook: fn()) {
 /// Once the exit code is known, the kernel's output is there: it exits with
 /// it, whatever else still runs or watches (a server, a run watching its
 /// inputs). It waits only while a subsystem holds the exit
-/// ([`Subsystem::holds_exit`]: writes to the host in flight).
+/// ([`Subsystem::holds_exit`](crate::Subsystem::holds_exit):
+/// writes to the host in flight).
 fn exit_code_known() {
     if let Some(result) = exit_code::known()
         && !subsystems().any(|s| s.holds_exit())
@@ -107,7 +108,8 @@ fn exit_code_known() {
     }
 }
 
-/// True if a subsystem keeps the kernel running ([`Subsystem::keeps_alive`]),
+/// True if a subsystem keeps the kernel running
+/// ([`Subsystem::keeps_alive`](crate::Subsystem::keeps_alive)),
 /// e.g. the graph's evaluator while a node waits for something outside.
 pub(crate) fn kept_alive() -> bool {
     subsystems().any(|s| s.keeps_alive())

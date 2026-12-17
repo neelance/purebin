@@ -1051,8 +1051,9 @@ enum Build {
 }
 
 impl BuildDir {
-    /// The directory `name` in it, made if missing. A frozen one, from a
-    /// [`merge`](TreeBuilder::merge), is opened up, its entries shared.
+    /// The directory `name` in it, made if missing. A frozen one, of a
+    /// tree put there ([`TreeBuilder::tree`]), is opened up, its entries
+    /// shared.
     fn sub(&mut self, name: &Rc<[u8]>) -> &mut BuildDir {
         let slot = self
             .entries

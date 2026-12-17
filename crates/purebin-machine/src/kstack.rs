@@ -29,7 +29,8 @@ pub(crate) static mut TRAP_STACK: TrapStack = TrapStack {
     guard: [0; 4096],
     stack: [0; STACK_SIZE],
 };
-/// Where boot starts on it: below the frame [`enter_user`] writes at the top.
+/// Where boot starts on it: below the frame
+/// [`enter_user`](crate::trap::enter_user) writes at the top.
 pub(crate) const BOOT_SP_OFFSET: usize = size_of::<TrapStack>() - FRAME_SIZE;
 
 /// Each core's stack (its guard page's address), by core index.

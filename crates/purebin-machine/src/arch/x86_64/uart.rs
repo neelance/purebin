@@ -25,7 +25,7 @@ pub(crate) fn putc(port: Port, c: u8) {
     outb(port, c);
 }
 
-/// The transmit FIFO's depth, once it's on ([`write`]).
+/// The transmit FIFO's depth, once it's on ([`write()`]).
 const FIFO: usize = 16;
 
 /// Whether each UART's FIFO is on: [`STDOUT`]'s, [`KERNEL`]'s.

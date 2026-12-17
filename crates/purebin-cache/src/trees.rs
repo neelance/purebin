@@ -378,8 +378,8 @@ impl Cache {
 }
 
 impl Cache {
-    /// Stores the parts used since it last did ([`keep`](Engine::keep)).
-    /// True if there were any.
+    /// Stores the parts used since it last did
+    /// ([`keep`](purebin_run::Engine::keep)). True if there were any.
     pub(super) fn keep_used(&self) -> bool {
         let used = mem::take(&mut *self.to_keep.borrow_mut());
         for (output, path, what) in &used {
@@ -388,7 +388,8 @@ impl Cache {
         !used.is_empty()
     }
 
-    /// Stores the part at `path` of `output` ([`keep`](Engine::keep)).
+    /// Stores the part at `path` of `output`
+    /// ([`keep`](purebin_run::Engine::keep)).
     fn keep_part(&self, output: &Tree, path: &[u8], what: Use) {
         // Of a hit whose contents nothing asked for, the part was read by its
         // records.
@@ -469,10 +470,11 @@ impl Cache {
     }
 
     /// The tree at `path` (normalized) of `whole`, once its hash is known:
-    /// from its `(hash, path)` record ([`keep`](Engine::keep)), one read and
-    /// no contents, or else from `whole`'s contents, and recorded for the
-    /// next boot. Its contents are those stored under its own hash, or else
-    /// cut from `whole`'s.
+    /// from its `(hash, path)` record
+    /// ([`keep`](purebin_run::Engine::keep)), one read and no contents, or
+    /// else from `whole`'s contents, and recorded for the next boot. Its
+    /// contents are those stored under its own hash, or else cut from
+    /// `whole`'s.
     async fn stored_part(
         &'static self,
         whole: Rc<StoredTree>,

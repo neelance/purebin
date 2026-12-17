@@ -129,7 +129,7 @@ static GRAPH: KernelLocked<Cell<Option<&'static Graph>>> = KernelLocked::new(Cel
 
 /// The kernel's evaluator, made and registered in setup with the first
 /// tool or node of the graph made there ([`Tool::new`](crate::Tool::new),
-/// [`goal`], [`wait`](crate::wait)): a wait in the
+/// [`goal`], [`wait`](crate::wait())): a wait in the
 /// `async` block setup returns is made after setup.
 pub(crate) fn graph() -> &'static Evaluator {
     if let Some(g) = GRAPH.get() {
@@ -211,7 +211,7 @@ pub(crate) fn needed_again(run: &Run) -> bool {
     GRAPH.get().is_some_and(|g| g.needed_again.borrow().contains(&at))
 }
 
-/// How many steps moved nothing so far: a [`wait`](crate::wait) answers
+/// How many steps moved nothing so far: a [`wait`](crate::wait()) answers
 /// after one taken since it asked.
 pub(crate) fn still_steps() -> u64 {
     GRAPH.get().map_or(0, |g| g.still.get())
@@ -222,7 +222,7 @@ pub(crate) fn still_steps() -> u64 {
 /// wait can reach (the downloads, asked for files by the mirror, a
 /// subsystem, and through `Downloads::file`). A service nodes use is their
 /// input instead, while they need it (git, of each checkout). Harnesses
-/// name what they need with [`wait`](crate::wait) (returned by setup,
+/// name what they need with [`wait`](crate::wait()) (returned by setup,
 /// `k.serve`).
 #[doc(hidden)]
 pub fn goal(node: &'static dyn Node) {

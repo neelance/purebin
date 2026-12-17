@@ -11,7 +11,7 @@
 //! them through protected mode to long mode on boot's table, as
 //! `_start32` does, to `__purebin_ap_long`, which takes the kernel's
 //! table, the core's index (in the order they come), its stack and its
-//! [`PerCore`](super::PerCore), and runs [`__purebin_secondary_main`].
+//! [`PerCore`], and runs [`__purebin_secondary_main`].
 
 use core::arch::global_asm;
 use core::sync::atomic::AtomicU64;

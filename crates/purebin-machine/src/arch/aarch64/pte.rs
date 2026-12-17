@@ -10,11 +10,11 @@ const ATTR_DEVICE: u64 = 1 << 2; // MAIR index 1
 const AP_EL0: u64 = 1 << 6;
 const SH_INNER: u64 = 3 << 8;
 const AF: u64 = 1 << 10;
-/// AP[2]: read-only (at EL0 and EL1).
+/// `AP[2]`: read-only (at EL0 and EL1).
 const AP_RO: u64 = 1 << 7;
 const PXN: u64 = 1 << 53;
 const UXN: u64 = 1 << 54;
-/// APTable[1] of a table descriptor: no writes to anything under it, at
+/// `APTable[1]` of a table descriptor: no writes to anything under it, at
 /// any level.
 const AP_TABLE_RO: u64 = 1 << 62;
 
