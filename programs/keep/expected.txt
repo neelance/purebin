@@ -1,0 +1,7 @@
+kept: executed 1x, output one, needed true
+waited: executed 1x, output one, needed false
+-- both inputs changed
+kept: executed 2x
+waited: executed 1x
+kept: executed 2x, output two, needed true
+waited: executed 1x, output one, needed false

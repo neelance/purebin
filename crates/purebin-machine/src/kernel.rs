@@ -187,7 +187,8 @@ impl Kernel {
 
     /// Runs `server` as a server, for what it does: a process (started at
     /// boot), or a graph (`purebin_run::wait` of a tool's run whose
-    /// execution doesn't end). Its code isn't the kernel's exit code.
+    /// execution doesn't end, `purebin_run::keep` of runs kept up to date).
+    /// Its code isn't the kernel's exit code.
     pub fn serve<F: IntoFuture<Output = Result<(), Failure>>>(&mut self, server: F)
     where
         F::IntoFuture: 'static,

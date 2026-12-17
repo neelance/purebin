@@ -85,7 +85,7 @@ use purebin_posix::fs::{
 use tool::Worker;
 pub use tool::{Tool, mapping};
 pub use value::Value;
-pub use wait::{first_failure, shown, tree, until, wait};
+pub use wait::{first_failure, keep, shown, tree, until, wait};
 pub use world::{World, world};
 
 /// The default wait (ms) before an aborted execution is retried. It doubles

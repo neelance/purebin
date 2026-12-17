@@ -3,7 +3,8 @@
 //! `async` block setup returns. A run's exit code ([`wait`], several
 //! runs' at once: [`first_failure`]) or a value's tree ([`tree`]), as a
 //! result: `Ok`, or a [`Failure`]. All are [`until`], nodes evaluated
-//! until each is ready or has failed, then a reading of them.
+//! until each is ready or has failed, then a reading of them. [`keep`]
+//! never answers: its nodes stay goals, for a harness that watches.
 //!
 //! ```ignore
 //! async move {                                  // returned by setup
@@ -60,6 +61,21 @@ use crate::{Run, graph};
 pub fn until(nodes: Box<[&'static dyn Node]>) -> impl Future<Output = ()> + 'static {
     graph::graph();
     Until { nodes, asked: None }
+}
+
+/// Keeps `nodes` goals for as long as the kernel runs: they're made, and
+/// made again when what they read changes, whatever their results. It
+/// never answers. For [`Kernel::serve`](purebin_machine::Kernel::serve) in
+/// a harness that watches its inputs: a [`wait`] served instead answers
+/// once its run has a result, and the run is no goal from then on, so
+/// it's neither made again nor shown on a dashboard.
+///
+/// ```ignore
+/// k.serve(purebin_run::keep(Box::new([check, tests.reader()])));
+/// ```
+pub fn keep(nodes: Box<[&'static dyn Node]>) -> impl Future<Output = Result<(), Failure>> + 'static {
+    graph::graph();
+    Kept { nodes, kept: false }
 }
 
 /// `run`'s exit code, once known: `Ok(())`, its failure, or
@@ -229,6 +245,39 @@ impl Until {
             graph::graph().drop_goal(n);
         }
         self.asked = None;
+    }
+}
+
+/// The nodes [`keep`] keeps: goals from its first poll until it's dropped.
+struct Kept {
+    nodes: Box<[&'static dyn Node]>,
+    kept: bool,
+}
+
+impl Future for Kept {
+    type Output = Result<(), Failure>;
+    /// The first poll makes the nodes goals and wakes the future, so the
+    /// kernel goes on to step; it's never ready.
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let this = self.get_mut();
+        if !this.kept {
+            for &n in this.nodes.iter() {
+                graph::graph().goal(n);
+            }
+            this.kept = true;
+            cx.waker().wake_by_ref();
+        }
+        Poll::Pending
+    }
+}
+
+impl Drop for Kept {
+    fn drop(&mut self) {
+        if self.kept {
+            for &n in self.nodes.iter() {
+                graph::graph().drop_goal(n);
+            }
+        }
     }
 }
 

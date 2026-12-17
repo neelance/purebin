@@ -379,6 +379,7 @@ Where to read on:
 | versions of an input, one after another (a test of what reruns) | `purebin_posix::fs::Source` set by setup's `async` block | `programs/devserver`, `programs/codegen` |
 | read a host directory | `purebin_host::Host`, `host_dir!` (`host_dir!(path, git_files)`: only the files git lists) | `programs/hostfs` |
 | a server, restarted when what it read changed | `tool.run` named with `k.serve`; its clients' runs depend on what it serves (`tool.depends_on(net.serving(port, run))`) | `programs/devserver` (its server) |
+| keep runs up to date as their inputs change, for as long as the kernel runs (a watch mode) | `k.serve(purebin_run::keep(nodes))`: goals for good, which a served `wait` isn't once it answers | `programs/keep` |
 | a run that depends on something that isn't a file (where a remote's branch points) | `tool.depends_on(value)`: part of its key, whatever it reads (`purebin_run::Value`, `world()`) | `programs/git-clone`, `programs/cache-hits` |
 | keep an input's last good value when it fails | `purebin_posix::fs::last_ready(var)` | `programs/last-ready`, `programs/devserver` |
 | reuse results across boots | `purebin_cache::open` (`cache.use_for_runs()`: the engine of every run) | `programs/cache-hits` |
