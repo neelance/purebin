@@ -310,7 +310,7 @@ struct Answers {
 }
 
 /// What something kept was made of: a tree, by its identity
-/// ([`Tree::digest`]). Equal to what it is [`now`](Self::now) while
+/// ([`Tree::identity`]). Equal to what it is [`now`](Self::now) while
 /// nothing has to be made again: the tree has the same identity, and no
 /// tree given up as lost was replaced meanwhile ([`replaced_lost`]).
 /// (Contents to come, or made again, come in the tree that waits for them,
@@ -325,7 +325,7 @@ pub struct MadeOf {
 impl MadeOf {
     pub fn now(tree: &Tree) -> MadeOf {
         MadeOf {
-            identity: tree.digest(),
+            identity: tree.identity(),
             replaced: REPLACED.get(),
         }
     }

@@ -8,11 +8,11 @@ t2's view, read back, hashes as t2: true
 t2 overlaid: ["/doc", "/src/a.txt", "/src/b.txt", "/src/c.txt"], /src/a.txt the upper's: true, /doc a file: true
 overlaid with nothing, hashes as t2: true
 at /src: ["/a.txt", "/b.txt"]; at /src/b.txt: Some("beta\n"); at /src/x, where nothing is, an empty directory: true
-identity: sha256 of the hash true; a named tree's at a path: name:store/abc-x/bin/x
-overlay: true, over an empty directory itself: true
+identity: its hash true; a named tree's at a path is named store/abc-x/bin/x
+overlay: not its hash true, over an empty directory itself: true
 at /doc the upper's: true, at /link the lower's: true, at /src both overlaid: true, at /doc/readme hidden: true
 over a named tree, where the upper has nothing, the named one's: true
-identified by the overlay and the path: at:<hex> true, in two steps the same true, another path another true, the overlay changed elsewhere another true
+identified by the overlay and the path: not its hash true, in two steps the same true, another path another true, the overlay changed elsewhere another true
 to come: true, /src not known yet true; the overlay's identity already true, its /src's true
 here: true, /src as t2's true, the overlay as t2's true, its /src too true
 named, to come: as if here true, once here too true

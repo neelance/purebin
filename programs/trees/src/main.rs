@@ -91,17 +91,17 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
         id(none.clone()) == id(Tree::empty())
     );
     println!(
-        "identity: sha256 of the hash {}; a named tree's at a path: {}",
-        t2.identity() == alloc::format!("sha256:{}", hash::hex(&t2.hash())),
-        t2.clone().named("store/abc-x").at("/bin/x").identity()
+        "identity: its hash {}; a named tree's at a path is named {}",
+        t2.identity() == t2.hash(),
+        t2.clone().named("store/abc-x").at("/bin/x").name().unwrap()
     );
 
     // An overlay's identity is made of its two trees'. The tree at a path
     // of it is identified by the overlay and the path.
     let hash = |t: Tree| t.hash();
     println!(
-        "overlay: {}, over an empty directory itself: {}",
-        o.identity().starts_with("overlay:"),
+        "overlay: not its hash {}, over an empty directory itself: {}",
+        o.identity() != o.hash(),
         id(Tree::overlay(&[t2.clone(), Tree::empty()])) == id(t2.clone())
     );
     println!(
@@ -123,8 +123,8 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
     );
     let edited = Tree::overlay(&[t2.clone(), upper.file("/new", b"new\n")]);
     println!(
-        "identified by the overlay and the path: at:<hex> {}, in two steps the same {}, another path another {}, the overlay changed elsewhere another {}",
-        id(o.at("/src")).starts_with("at:"),
+        "identified by the overlay and the path: not its hash {}, in two steps the same {}, another path another {}, the overlay changed elsewhere another {}",
+        id(o.at("/src")) != hash(o.at("/src")),
         id(o.at("/src").at("/a.txt")) == id(o.at("/src/a.txt")),
         id(o.at("/src")) != id(o.at("/doc")),
         id(o.at("/src")) != id(edited.at("/src"))
@@ -158,9 +158,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
     // at a path of it as one whose contents are here.
     let (came, late) = coming(&t2);
     let (named, here) = (Tree::to_come("n", late), t2.clone().named("n"));
-    let same = |a: &Tree, b: &Tree| {
-        a.identity() == b.identity() && a.hash() == b.hash() && a.digest() == b.digest()
-    };
+    let same = |a: &Tree, b: &Tree| a.identity() == b.identity() && a.hash() == b.hash();
     let (src, src_here) = (named.at("/src"), here.at("/src"));
     let before = same(&named, &here) && same(&src, &src_here) && src.here().is_pending();
     came.set(true);

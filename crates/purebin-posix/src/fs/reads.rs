@@ -25,9 +25,9 @@
 //! recorded by what is there, a named layer's too.
 //!
 //! A variable cached as one ([`cache_as_one`](super::cache_as_one), the
-//! harness's hint) has one entry instead, whatever was read of it: a
-//! digest of its tree's identity (as `whole`). Checking it again is one
-//! comparison and needs no contents, and any change in it is a change.
+//! harness's hint) has one entry instead, whatever was read of it: its
+//! tree's identity (as `whole`). Checking it again is one comparison and
+//! needs no contents, and any change in it is a change.
 //!
 //! [`Reads::changed`] asks the file system again for each path and names
 //! the first that differs. If two observations of the same path in one
@@ -75,7 +75,7 @@ struct Seen {
     /// A named tree's identity, its name (of the root only). Then nothing
     /// else is recorded.
     id: Option<String>,
-    /// A digest of the tree's identity, for a variable read as one.
+    /// The tree's identity, for a variable read as one.
     whole: Option<[u8; 32]>,
 }
 
@@ -216,14 +216,14 @@ impl Reads {
 
     /// True if its variable is cached as one
     /// ([`cache_as_one`](super::cache_as_one)). Then anything read of it
-    /// counts as a read of all of it: a digest of its tree's identity,
-    /// recorded once, and nothing else.
+    /// counts as a read of all of it: its tree's identity, recorded once,
+    /// and nothing else.
     fn as_one(&self) -> bool {
         if !self.var.is_some_and(|v| v.as_one()) {
             return false;
         }
-        let digest = self.shows.map_or([0; 32], |s| identity_digest(&s.tree()));
-        self.note(b"", digest, |s| &mut s.whole);
+        let identity = self.shows.map_or([0; 32], |s| s.tree().identity());
+        self.note(b"", identity, |s| &mut s.whole);
         true
     }
 
@@ -548,15 +548,9 @@ impl ReadSet {
     }
 }
 
-/// `tree`'s [identity](Tree::identity) if it's named.
+/// What identifies `tree` if it's named: `name:<name>`.
 fn name_identity(tree: &Tree) -> Option<String> {
-    tree.name().map(|_| tree.identity())
-}
-
-/// A digest of `tree`'s [identity](Tree::identity), known without its
-/// contents.
-fn identity_digest(tree: &Tree) -> [u8; 32] {
-    sha256(tree.identity().as_bytes())
+    tree.name().map(|name| alloc::format!("name:{name}"))
 }
 
 /// `path` as `fs`, a view of `tree` if there is one, has it now, in the
@@ -575,7 +569,7 @@ fn observe(
 ) -> Option<Seen> {
     let mut now = Seen::default();
     if was.whole.is_some() {
-        now.whole = Some(tree.map_or([0; 32], identity_digest));
+        now.whole = Some(tree.map_or([0; 32], Tree::identity));
         return Some(now);
     }
     if was.id.is_some() {

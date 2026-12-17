@@ -176,7 +176,7 @@ impl<T: Var + 'static> From<&'static T> for In {
 /// What a run's tool's inputs and values are at one moment.
 #[derive(Clone, PartialEq, Default)]
 struct Given {
-    /// Each input's tree's identity ([`Tree::digest`]). A named tree's
+    /// Each input's tree's identity ([`Tree::identity`]). A named tree's
     /// comes from its name, so fetching its contents doesn't change it.
     trees: Vec<[u8; 32]>,
     /// Each value ([`Value::value`]).
@@ -638,7 +638,7 @@ impl Run {
                     .trees
                     .iter()
                     .zip(&self.tool.inputs)
-                    .all(|(h, i)| *h == i.var().tree().digest())
+                    .all(|(h, i)| *h == i.var().tree().identity())
                 && seen.values == self.values()
         })
     }
@@ -646,7 +646,7 @@ impl Run {
     /// Its inputs and values now.
     fn given(&self) -> Given {
         Given {
-            trees: self.tool.inputs.iter().map(|i| i.var().tree().digest()).collect(),
+            trees: self.tool.inputs.iter().map(|i| i.var().tree().identity()).collect(),
             values: self.values(),
         }
     }
@@ -1182,13 +1182,13 @@ impl purebin_machine::exit::Cause for Run {
 }
 
 /// What `var`'s tree shows in `shape`'s ways ([`Reads::values_in`]),
-/// cached by the tree's digest and the shape's hash: runs over the same inputs (a
-/// map's items, a chain's steps) check the same shapes, and a lookup
-/// checks again each time it asks the host. Not cached while the tree's
-/// contents are still coming.
+/// cached by the tree's identity and the shape's hash: runs over the same
+/// inputs (a map's items, a chain's steps) check the same shapes, and a
+/// lookup checks again each time it asks the host. Not cached while the
+/// tree's contents are still coming.
 fn observed(var: &dyn Var, shape: &Shape) -> Option<ReadSet> {
     let tree = var.tree();
-    let key = (tree.digest(), shape.hash);
+    let key = (tree.identity(), shape.hash);
     if let Some(v) = OBSERVED.borrow().get(&key) {
         return v.clone();
     }

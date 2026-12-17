@@ -67,7 +67,7 @@ use futures_util::future::{self, FutureExt, LocalBoxFuture, Shared, TryFutureExt
 
 use purebin_machine::hash::{Sha256, sha256};
 use purebin_machine::syscall::Errno;
-use purebin_machine::{Bytes, clock, hash};
+use purebin_machine::{Bytes, clock};
 
 use super::{Access, DT_DIR, DT_LNK, DT_REG, FileSystem, Miss, Path, join, put_listing};
 use crate::fd::{OpenFile, S_IFDIR, S_IFLNK, S_IFREG, Stat, copy_at};
@@ -183,14 +183,14 @@ impl Named {
 struct Overlay {
     /// Bottom first; none is an overlay itself.
     layers: Rc<[Tree]>,
-    digest: OnceCell<[u8; 32]>,
+    identity: OnceCell<[u8; 32]>,
 }
 
 struct Folder {
     overlay: Tree,
     /// Normalized, not empty.
     path: Rc<[u8]>,
-    digest: OnceCell<[u8; 32]>,
+    identity: OnceCell<[u8; 32]>,
 }
 
 #[derive(Default)]
@@ -595,27 +595,35 @@ impl Tree {
         self.root.look()
     }
 
-    /// Its [`identity`](Self::identity) as 32 bytes, to compare it or look
-    /// it up by.
-    #[doc(hidden)]
-    pub fn digest(&self) -> [u8; 32] {
+    /// What it holds, as 32 bytes, known from the start, without its
+    /// contents: to compare it or look it up by. By the kind of tree alone,
+    /// whether its contents are here or not:
+    ///
+    /// - A named tree's is a SHA-256 over its name.
+    /// - An overlay's is one over its layers' identities in order, the same
+    ///   however they were grouped.
+    /// - That of the tree at a path of an overlay is one over the overlay's
+    ///   identity and the path. It's another one when the overlay changed
+    ///   elsewhere.
+    /// - Any other tree's is its [`hash`](Self::hash).
+    ///
+    /// Each kind hashes a prefix of its own first, so trees of two kinds
+    /// never have the same.
+    pub fn identity(&self) -> [u8; 32] {
         match &self.id {
             Id::Merkle | Id::Stored(_) | Id::Named(_) => self.hash(),
-            Id::Overlay(o) => *o.digest.get_or_init(|| {
+            Id::Overlay(o) => *o.identity.get_or_init(|| {
                 let mut h = Sha256::new();
                 h.update(b"o\0");
-                for (i, l) in o.layers.iter().enumerate() {
-                    if i > 0 {
-                        h.update(b"\0");
-                    }
-                    h.update(l.identity().as_bytes());
+                for l in o.layers.iter() {
+                    h.update(&l.identity());
                 }
                 h.finish()
             }),
-            Id::Folder(f) => *f.digest.get_or_init(|| {
+            Id::Folder(f) => *f.identity.get_or_init(|| {
                 let mut h = Sha256::new();
                 h.update(b"at\0");
-                h.update(&f.overlay.digest());
+                h.update(&f.overlay.identity());
                 h.update(&f.path);
                 h.finish()
             }),
@@ -654,27 +662,6 @@ impl Tree {
             Id::Named(n) => Some(&n.name),
             _ => None,
         }
-    }
-
-    /// What it holds, as a value, known from the start, without its
-    /// contents. By the kind of tree alone, whether its contents are here
-    /// or not:
-    ///
-    /// - A named tree's is `name:<name>`.
-    /// - An overlay's is `overlay:<hex>`, a SHA-256 over its layers'
-    ///   identities in order, the same however they were grouped.
-    /// - That of the tree at a path of an overlay is `at:<hex>`, a SHA-256
-    ///   over the overlay's identity and the path. It's another one when
-    ///   the overlay changed elsewhere.
-    /// - Any other tree's is `sha256:<hex>`, its [`hash`](Self::hash).
-    pub fn identity(&self) -> String {
-        let kind = match &self.id {
-            Id::Named(n) => return alloc::format!("name:{}", n.name),
-            Id::Merkle | Id::Stored(_) => "sha256",
-            Id::Overlay(_) => "overlay",
-            Id::Folder(_) => "at",
-        };
-        alloc::format!("{kind}:{}", hash::hex(&self.digest()))
     }
 
     /// The tree at `path` of it, whatever is there; where nothing is, an
@@ -716,7 +703,7 @@ impl Tree {
             Id::Overlay(_) => Id::Folder(Rc::new(Folder {
                 overlay: self.clone(),
                 path: Rc::from(p),
-                digest: OnceCell::new(),
+                identity: OnceCell::new(),
             })),
         };
         let root = match came {
@@ -837,7 +824,7 @@ impl Tree {
     /// hold the same. The contents of one may be lost and the other's here:
     /// what is kept of a tree compares [`MadeOf`](super::MadeOf).
     pub fn is(&self, other: &Tree) -> bool {
-        self.digest() == other.digest()
+        self.identity() == other.identity()
     }
 
     /// True if both trees hold the same node at `path`: shared, not a copy
@@ -983,7 +970,7 @@ impl Tree {
             root,
             id: Id::Overlay(Rc::new(Overlay {
                 layers: flat,
-                digest: OnceCell::new(),
+                identity: OnceCell::new(),
             })),
         }
     }

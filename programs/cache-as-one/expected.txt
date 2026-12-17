@@ -3,7 +3,7 @@ copied: in
 plain read:
   /src/in.txt file sha256 ab508036
 cached as one read:
-  /src whole cf0288ae
+  /src whole 6966f33a
 executions: plain 1, cached as one 1
 -- /other.txt edited (neither reads it)
 copied: in
