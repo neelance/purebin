@@ -80,6 +80,8 @@ enum Then {
     /// A blob written with ByteStream: its path and size.
     Streamed(Vec<u8>, u64),
     Record(Rc<Lookup>, Vec<u8>),
+    /// A file fetched (`url/<url>`).
+    Fetched(Rc<Lookup>, Vec<u8>),
     Blobs(Vec<Target>),
     Stream(Target),
 }
@@ -402,6 +404,17 @@ impl Cache {
                     for l in lookups {
                         for (path, size) in mem::take(&mut *l.want.borrow_mut()) {
                             l.want_sizes.borrow_mut().insert(path.clone(), size);
+                            if let Some(url) = path.strip_prefix(b"url/") {
+                                let mut body = Vec::new();
+                                remote::frame_bytes(&mut body, url);
+                                calls.push(Call {
+                                    path: remote::FETCH,
+                                    body,
+                                    unzstd: 0,
+                                });
+                                c.then.push(Then::Fetched(l.clone(), path));
+                                continue;
+                            }
                             match path.strip_prefix(b"ac/") {
                                 Some(key) => {
                                     let req = msg::GetActionResultRequest {
@@ -792,6 +805,27 @@ impl Cache {
                     got(&l, path, None)
                 }
             },
+            Then::Fetched(l, path) => {
+                let url = String::from_utf8_lossy(&path[4..]).into_owned();
+                let file = match reply.status {
+                    0 => reply.messages().next().map(<[u8]>::to_vec),
+                    NOT_FOUND => None,
+                    status => {
+                        purebin_machine::klog!(
+                            "cache: fetching {url} failed (gRPC status {status})"
+                        );
+                        None
+                    }
+                };
+                match &file {
+                    Some(f) => purebin_machine::klog!("cache: fetched {url} ({} bytes)", f.len()),
+                    None if reply.status == NOT_FOUND => {
+                        purebin_machine::klog!("cache: fetching {url}: not there")
+                    }
+                    None => {}
+                }
+                got(&l, path, file)
+            }
             Then::Blobs(targets) => {
                 let r = reply.decode::<msg::BatchReadBlobsResponse>();
                 if r.is_none() {

@@ -74,8 +74,6 @@
 //!   ([`cache_bucket`]). With `--bucket-only`, the bucket alone, which
 //!   the kernel reads and writes itself, for a machine whose disk is gone
 //!   after the run (CI's).
-//! - `.purebin_nix_prefetch`: the fetcher's store paths, put in the cache
-//!   before boot ([`nix_prefetch`]).
 //! - `kernel_arg!`: the names `name=value` arguments may use, given in
 //!   fw_cfg ([`kernel_arg_names`]).
 
@@ -88,7 +86,7 @@ mod stop;
 mod symbols;
 mod user_bins;
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
 use std::io::{BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
@@ -1061,7 +1059,6 @@ fn boot(
     // The project's action cache, also for a test, which has an identity
     // of its own (`uses_cache`).
     let cache_dir = root().join("target").join("purebin-cache");
-    nix_prefetch(records, &cache_dir, opts)?;
     let (mut cmd, _networks) = qemu(records, &cache_dir, test.is_some(), &tmp.0, opts)?;
     cmd.arg("-qmp")
         .arg(format!("unix:{},server=on,wait=off", socket.display()));
@@ -1137,202 +1134,6 @@ fn boot(
             .unwrap_or_default(),
         status: (!timed_out).then_some(status),
     })
-}
-
-/// Puts the closures of the store paths a kernel needs before it boots into
-/// the remote cache. Those are its fetcher's own, which it can't fetch,
-/// named by `.purebin_nix_prefetch` records of 128-byte store paths.
-///
-/// Each store path's narinfo and compressed NAR come from cache.nixos.org,
-/// following the narinfos' references, and go under the names the
-/// kernel's downloads look up. They're kept in `cache`'s `prefetch` too:
-/// what's there already isn't fetched again, nor is a NAR the kernel has
-/// unpacked into the remote cache. They're fetched with the host's curl
-/// and not checked here; the kernel checks every signature and hash as
-/// for what it fetches itself.
-fn nix_prefetch(records: &Records, cache: &Path, opts: &Options) -> Result<(), String> {
-    use sha2::{Digest, Sha256};
-    if !records.has(".purebin_nix_prefetch") {
-        return Ok(());
-    }
-    let remote = remote_cache::route(cache, cache_bucket(records)?.as_deref(), opts.bucket_only)?;
-    let store = cache.join("prefetch");
-    let (cas, ac) = (store.join("cas"), store.join("ac"));
-    for d in [&cas, &ac] {
-        fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
-    }
-    let fetch = |url: &str| -> Result<Vec<u8>, String> {
-        let out = Command::new("curl")
-            .args(["-fsSL", url])
-            .output()
-            .map_err(|e| format!("curl: {e}"))?;
-        if out.status.success() {
-            Ok(out.stdout)
-        } else {
-            Err(format!(
-                "curl {url}: {}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            ))
-        }
-    };
-    let write = |path: PathBuf, data: &[u8]| -> Result<(), String> {
-        let tmp = path.with_file_name(temp_name());
-        fs::write(&tmp, data)
-            .and_then(|_| fs::rename(&tmp, &path))
-            .map_err(|e| format!("{}: {e}", path.display()))
-    };
-    let mut todo: Vec<String> = records
-        .of(".purebin_nix_prefetch", 128)
-        .map(|r| field(r).trim_start_matches("/nix/store/").to_string())
-        .collect();
-    let mut seen = HashSet::new();
-    let mut fetched = 0;
-    // The entries the kernel will look up.
-    let mut entries: Vec<String> = Vec::new();
-    // Each store path's base, NarHash, FileHash, its file's record and URL.
-    let mut nars = Vec::new();
-    while let Some(base) = todo.pop() {
-        if base.len() < 33 || !seen.insert(base.clone()) {
-            continue;
-        }
-        // The narinfo is a file the kernel checks by its signature, cached
-        // under a record named from its URL
-        // (`purebin_fetch::download::Hash::Checked`).
-        let url = format!("https://cache.nixos.org/{}.narinfo", &base[..32]);
-        let key = hex(&Sha256::digest(url.as_bytes()));
-        let record = ac.join(hex(&Sha256::digest(
-            format!("file\0checked\0{key}").as_bytes(),
-        )));
-        // A record names its blob and size (`blob <sha256> <size>`).
-        let cached = fs::read_to_string(&record).ok().and_then(|r| {
-            match r
-                .strip_prefix("blob ")?
-                .split_whitespace()
-                .collect::<Vec<_>>()[..]
-            {
-                [blob, _size] => fs::read(cas.join(blob)).ok(),
-                _ => None,
-            }
-        });
-        let record_name = format!("ac/{}", record.file_name().unwrap().to_string_lossy());
-        let narinfo = match cached {
-            Some(n) => n,
-            None => {
-                let n = fetch(&url)?;
-                let blob = hex(&Sha256::digest(&n));
-                write(cas.join(&blob), &n)?;
-                write(record, format!("blob {blob} {}\n", n.len()).as_bytes())?;
-                fetched += 1;
-                n
-            }
-        };
-        entries.push(record_name);
-        entries.push(format!("cas/{}", hex(&Sha256::digest(&narinfo))));
-        let text = String::from_utf8_lossy(&narinfo);
-        let field = |k: &str| text.lines().find_map(|l| l.strip_prefix(k)).map(str::trim);
-        todo.extend(
-            field("References:")
-                .unwrap_or("")
-                .split_whitespace()
-                .map(String::from),
-        );
-        // The NAR is either compressed (FileHash), a download pinned by
-        // SHA-256 with a record naming its blob, or already decompressed by
-        // the kernel (NarHash), the blob itself.
-        let hash = |f: &str| {
-            field(f)
-                .and_then(|h| h.strip_prefix("sha256:"))
-                .and_then(nix_base32)
-                .map(|h| hex(&h))
-        };
-        let (Some(file), Some(nar), Some(nar_url)) =
-            (hash("FileHash:"), hash("NarHash:"), field("URL:"))
-        else {
-            return Err(format!("{url}: no FileHash, NarHash or URL"));
-        };
-        let file_record = ac.join(hex(&Sha256::digest(
-            format!("file\0sha256\0{file}").as_bytes(),
-        )));
-        nars.push((base, nar, file, file_record, nar_url.to_string()));
-    }
-    // The remote cache is asked about every store path at once: each
-    // question to a bucket is a request to it.
-    let unpacked = at_once(&nars, |(_, nar, ..)| remote.has(&format!("cas/{nar}")));
-    for ((base, _, file, file_record, nar_url), unpacked) in nars.into_iter().zip(unpacked) {
-        if unpacked? {
-            continue;
-        }
-        if !(file_record.exists() && cas.join(&file).exists()) {
-            eprintln!("[xtask] fetching /nix/store/{base} for the kernel's cache");
-            let data = fetch(&format!("https://cache.nixos.org/{nar_url}"))?;
-            write(cas.join(&file), &data)?;
-            write(
-                file_record,
-                format!("blob {file} {}\n", data.len()).as_bytes(),
-            )?;
-            fetched += 1;
-        }
-        entries.push(format!(
-            "ac/{}",
-            hex(&Sha256::digest(format!("file\0sha256\0{file}").as_bytes()))
-        ));
-        entries.push(format!("cas/{file}"));
-    }
-    for put in at_once(&entries, |e| {
-        let data = fs::read(store.join(e)).map_err(|err| format!("{e}: {err}"))?;
-        remote.put(e, &data)
-    }) {
-        put?;
-    }
-    if fetched > 0 {
-        eprintln!(
-            "[xtask] fetched {fetched} files of {} store paths for the kernel's cache",
-            seen.len()
-        );
-    }
-    Ok(())
-}
-
-/// `f` of each of `items`, up to 16 at once, in their order.
-fn at_once<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
-    let next = AtomicUsize::new(0);
-    let out: Mutex<Vec<Option<R>>> = Mutex::new(items.iter().map(|_| None).collect());
-    thread::scope(|s| {
-        for _ in 0..16.min(items.len()) {
-            s.spawn(|| {
-                loop {
-                    let i = next.fetch_add(1, Ordering::Relaxed);
-                    let Some(item) = items.get(i) else { break };
-                    let r = f(item);
-                    out.lock().unwrap()[i] = Some(r);
-                }
-            });
-        }
-    });
-    out.into_inner()
-        .unwrap()
-        .into_iter()
-        .map(Option::unwrap)
-        .collect()
-}
-
-/// A SHA-256 in Nix's base32 (52 characters, its own alphabet and order).
-fn nix_base32(s: &str) -> Option<[u8; 32]> {
-    const ALPHABET: &[u8] = b"0123456789abcdfghijklmnpqrsvwxyz";
-    if s.len() != 52 {
-        return None;
-    }
-    let mut out = [0u8; 32];
-    for (idx, c) in s.bytes().enumerate() {
-        let d = ALPHABET.iter().position(|&a| a == c)? as u16;
-        let n = s.len() - idx - 1;
-        let (i, j) = (n * 5 / 8, n * 5 % 8);
-        out[i] |= (d << j) as u8;
-        if i + 1 < out.len() {
-            out[i + 1] |= (d >> (8 - j)) as u8;
-        }
-    }
-    Some(out)
 }
 
 /// Copies announced files out of guest memory, then quits QEMU.

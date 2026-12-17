@@ -1,6 +1,5 @@
-//! The kernel's end of a proxy (`purebin-cache`'s `remote.rs`): batches of
-//! calls in, answers out. Shared by both proxies, which differ only in how
-//! they answer a call.
+//! The kernel's end of the proxy (`purebin-cache`'s `remote.rs`): batches
+//! of calls in, answers out, whatever the route.
 //!
 //! The kernel says a batch is ready on the connection (`u64` length);
 //! the batch is the file open at the batch descriptor, mapped (not
@@ -34,7 +33,6 @@ pub struct Call {
     /// The gRPC method's path.
     pub path: String,
     /// For a compressed ByteStream read, the blob's size; else 0.
-    #[allow(dead_code)] // cache-gcs answers every read with its blob whole
     pub unzstd: u64,
     /// The request messages, gRPC-framed: slices of the mapped batch.
     pub body: Bytes,
@@ -197,4 +195,18 @@ fn parse(mut b: Bytes) -> Option<Vec<Call>> {
         });
     }
     Some(calls)
+}
+
+/// The request messages in a gRPC-framed body.
+pub fn frames(mut body: Bytes) -> Vec<Bytes> {
+    let mut out = Vec::new();
+    while body.len() >= 5 {
+        let len = u32::from_be_bytes([body[1], body[2], body[3], body[4]]) as usize;
+        if body[0] != 0 || body.len() < 5 + len {
+            break;
+        }
+        body.advance(5);
+        out.push(body.split_to(len));
+    }
+    out
 }

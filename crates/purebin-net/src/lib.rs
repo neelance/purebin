@@ -218,8 +218,13 @@ impl HostOutbound {
         }
     }
 
-    fn host(&self) -> &str {
+    /// Its host name.
+    pub fn host(&self) -> &str {
         record::unpadded(&self.host)
+    }
+
+    pub fn port(&self) -> u16 {
+        self.port
     }
 }
 

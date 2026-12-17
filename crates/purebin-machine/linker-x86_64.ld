@@ -22,7 +22,6 @@ SECTIONS
     .purebin_outbound : { *(.purebin_outbound .purebin_outbound.*) }
     .purebin_host_dirs : { *(.purebin_host_dirs .purebin_host_dirs.*) }
     .purebin_kernel_args : { *(.purebin_kernel_args .purebin_kernel_args.*) }
-    .purebin_nix_prefetch : { *(.purebin_nix_prefetch .purebin_nix_prefetch.*) }
     .bss (NOLOAD) : ALIGN(16) {
         __bss_start = .;
         *(.bss .bss.*)

@@ -60,7 +60,7 @@ use core::{fmt, str};
 use purebin_cache::{Cache, Lookup};
 use purebin_graph::{Node, Step};
 use purebin_machine::hash::{hex, sha256};
-use purebin_machine::{Bytes, Subsystem, record, subsystem};
+use purebin_machine::{Bytes, Subsystem, subsystem};
 use purebin_posix::fs::{Tree, TreeBuilder, Var};
 
 use crate::download::{Downloads, Fetch, Hash};
@@ -93,33 +93,6 @@ macro_rules! __pin_find {
     ($want:ident; $system:literal; $other:ident: $path:literal $(, $($rest:tt)*)?) => {
         $crate::__pin_find!($want; $system; $($($rest)*)?)
     };
-}
-
-/// A store path a kernel needs in its cache before it boots (the
-/// fetcher's own closure, which it can't fetch): a record in
-/// `.purebin_nix_prefetch`, the store path NUL-padded to 128 bytes. xtask
-/// puts the closure's narinfos and compressed NARs into the cache
-/// unchecked; the kernel checks them as it does what it fetched itself.
-#[repr(C)]
-pub struct NixPrefetch {
-    path: [u8; 128],
-}
-
-impl NixPrefetch {
-    /// The record for store path `path` (`/nix/store/<hash>-<name>`).
-    pub const fn new(path: &str) -> NixPrefetch {
-        assert!(
-            path.len() < 128,
-            "nix: store path too long for a prefetch record"
-        );
-        NixPrefetch {
-            path: record::padded(path),
-        }
-    }
-
-    pub fn path(&self) -> &str {
-        record::unpadded(&self.path)
-    }
 }
 
 /// The binary cache.
@@ -228,10 +201,9 @@ impl Nix {
         self.new_closure(path, false)
     }
 
-    /// The closure of `path`, from the cache only, once something calls
-    /// [`Closure::fetch`]: the fetcher's own, when a download needs it.
-    /// xtask puts it there before boot ([`NixPrefetch`]); what's missing
-    /// fails at once.
+    /// The closure of `path`, once something calls [`Closure::fetch`]:
+    /// the fetcher's own, when a download needs it. What the cache lacks,
+    /// the cache's proxy fetches, never the fetcher.
     pub(crate) fn closure_from_cache(&'static self, path: &str) -> &'static Closure {
         self.new_closure(path, true)
     }
@@ -510,7 +482,10 @@ impl Closure {
         StoreTree::new(alloc::vec![self], prefix.clone(), move || {
             let top = self.nix.tree(&self.top);
             let top = top.expect("nix: a closure here without its top store path");
-            assert!(top.contains(&*prefix), "nix: nothing at /nix/store/{prefix}");
+            assert!(
+                top.contains(&*prefix),
+                "nix: nothing at /nix/store/{prefix}"
+            );
             top.at(&*prefix)
         })
     }

@@ -3,9 +3,9 @@
 //! `google/bytestream/bytestream.proto`: only the fields it reads or
 //! writes. The kernel sends the requests carrying a blob's bytes encoded
 //! by hand (`remote::update_blobs`, `remote::write_request`), so the bytes
-//! go straight into the batch. The proxy that answers calls itself
-//! (`user/src/bin/cache-gcs.rs`) decodes them with this module too, each
-//! side using its part of it.
+//! go straight into the batch. The proxy, on the route where it answers
+//! calls itself (`user/src/gcs.rs`), decodes them with this module too,
+//! each side using its part of it.
 
 #![allow(dead_code)]
 

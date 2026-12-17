@@ -24,11 +24,15 @@
 //!
 //! On a machine whose disk is gone after the run (CI), a copy on it is
 //! no use: `xtask run --bucket-only` has the kernel's proxy answer the
-//! calls from the bucket itself (`bin/cache-gcs`), in bazel-remote's
-//! layout there, so both routes share its entries. A write is answered
+//! calls from the bucket itself, in bazel-remote's layout there, so both
+//! routes share its entries. A write is answered
 //! once the bucket has it, so what the kernel stored is there when it
 //! exits; with bazel-remote, xtask waits for its uploads. Its access
 //! tokens come from gcloud on the host, through xtask.
+//!
+//! On either route the proxy also fetches, over HTTPS, files the kernel
+//! can't have any other way and checks itself ([`Cache::fetched`]): the
+//! downloads' own program's (`purebin_fetch::download`).
 //!
 //! xtask also gives the kernel its identity (fw_cfg,
 //! `opt/purebin/identity`): a hash of the kernel image, which contains
@@ -199,7 +203,7 @@ use futures_util::future;
 use purebin_graph::{Node, Step};
 use purebin_machine::hash::Sha256;
 use purebin_machine::{Bytes, Ended, Errno, Kernel, Subsystem, clock, kernel_args};
-use purebin_net::Net;
+use purebin_net::{HostOutbound, Net};
 
 mod cycle;
 mod msg;
@@ -735,6 +739,25 @@ impl Cache {
             Poll::Ready(Some(r)) => self.blob(l, &r.hash, r.size),
             other => other.map(|_| None),
         }
+    }
+
+    /// Lets the proxy fetch files from `dest` ([`fetched`](Self::fetched)),
+    /// a host on port 443. In setup only.
+    #[doc(hidden)]
+    pub fn fetch_from(&self, dest: &'static HostOutbound) {
+        self.remote.fetch_from(dest);
+    }
+
+    /// The file at `url` (`https://<host>/...`, a host named with
+    /// [`fetch_from`](Self::fetch_from)), fetched by the proxy: as the
+    /// host gave it, unchecked. `None` if it couldn't be had (logged, but
+    /// for a 404).
+    #[doc(hidden)]
+    pub fn fetched(&self, l: &Rc<Lookup>, url: &str) -> Poll<Option<Vec<u8>>> {
+        let path = [&b"url/"[..], url.as_bytes()].concat();
+        let e = ready!(l.get(path.clone(), 0));
+        l.got.borrow_mut().remove(&path);
+        Poll::Ready(e.map(|e| Rc::try_unwrap(e).unwrap_or_else(|e| (*e).clone())))
     }
 
     /// Stores `data` as a blob, under `key` in `ac`.

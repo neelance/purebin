@@ -31,17 +31,11 @@
 //!
 //! In the bucket alone (`--bucket-only`, for a machine whose disk is gone
 //! after the run, such as CI's): nothing on the host but access tokens.
-//! The kernel's proxy reads and writes the bucket itself (`cache-gcs`), in
+//! The kernel's proxy reads and writes the bucket itself, in
 //! bazel-remote's layout there, and a write is done once the bucket has
 //! it. xtask hands out tokens from gcloud ([`access_token`]), one per
 //! connection to a port on 127.0.0.1, which the kernel reaches as above
 //! (`opt/purebin/gcs-tokens`).
-//!
-//! What xtask puts in the cache before boot (the fetcher's store paths,
-//! [`crate::nix_prefetch`]) goes there too: over bazel-remote's HTTP API,
-//! or straight into the bucket. Blobs as they are, records as action
-//! results whose `stdout_raw` holds them, as the kernel's proxy stores
-//! them.
 
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -56,6 +50,8 @@ use std::{fs, io, thread};
 
 use crate::stop;
 
+// The proxy's, tested on the host here.
+#[cfg(test)]
 #[path = "../../crates/purebin-cache/user/src/casblob.rs"]
 mod casblob;
 
@@ -76,7 +72,7 @@ pub(crate) fn route(
     bucket_only: bool,
 ) -> Result<Route, String> {
     match (bucket, bucket_only) {
-        (Some(b), true) => Ok(Route::Bucket(Bucket::get(b)?)),
+        (Some(_), true) => Ok(Route::Bucket(Bucket::get()?)),
         (None, true) => {
             Err("--bucket-only: the kernel's cache has no bucket (`host_cache!(gcs: ..)`)".into())
         }
@@ -90,22 +86,6 @@ impl Route {
         match self {
             Route::Host(r) => ("opt/purebin/remote-cache", r.grpc),
             Route::Bucket(b) => ("opt/purebin/gcs-tokens", b.tokens),
-        }
-    }
-
-    /// True if entry `path` (`cas/<hash>`, `ac/<key>`) is there.
-    pub(crate) fn has(self, path: &str) -> Result<bool, String> {
-        match self {
-            Route::Host(r) => r.has(path),
-            Route::Bucket(b) => b.has(path),
-        }
-    }
-
-    /// Puts entry `path` with `data`, unless it's there.
-    pub(crate) fn put(self, path: &str, data: &[u8]) -> Result<(), String> {
-        match self {
-            Route::Host(r) => r.put(path, data),
-            Route::Bucket(b) => b.put(path, data),
         }
     }
 }
@@ -393,48 +373,14 @@ impl Remote {
     }
 
     /// True if entry `path` (`cas/<hash>`, `ac/<key>`) is there.
-    pub(crate) fn has(&self, path: &str) -> Result<bool, String> {
+    fn has(&self, path: &str) -> Result<bool, String> {
         Ok(self.request("HEAD", &format!("/{path}"), &[])? == 200)
     }
-
-    /// Puts entry `path` with `data`, unless it's there.
-    pub(crate) fn put(&self, path: &str, data: &[u8]) -> Result<(), String> {
-        if self.has(path)? {
-            return Ok(());
-        }
-        let body = if path.starts_with("ac/") {
-            action_result(data)
-        } else {
-            data.to_vec()
-        };
-        match self.request("PUT", &format!("/{path}"), &body)? {
-            200..=299 => Ok(()),
-            code => Err(format!("bazel-remote: PUT /{path}: status {code}")),
-        }
-    }
-}
-
-/// An `ActionResult` whose `stdout_raw` (field 5) is `data`.
-fn action_result(data: &[u8]) -> Vec<u8> {
-    let mut out = vec![5 << 3 | 2];
-    let mut n = data.len() as u64;
-    loop {
-        let b = (n & 0x7f) as u8;
-        n >>= 7;
-        if n == 0 {
-            out.push(b);
-            break;
-        }
-        out.push(b | 0x80);
-    }
-    out.extend_from_slice(data);
-    out
 }
 
 /// A bucket the kernel's proxy reads and writes itself, and the port of
 /// xtask's access tokens for it.
 pub(crate) struct Bucket {
-    name: String,
     tokens: u16,
 }
 
@@ -443,8 +389,8 @@ pub(crate) struct Bucket {
 const TOKEN_KEPT: Duration = Duration::from_secs(120);
 
 impl Bucket {
-    /// Bucket `name`, xtask's tokens served from the first use.
-    fn get(name: &str) -> Result<&'static Bucket, String> {
+    /// xtask's tokens, served from the first use.
+    fn get() -> Result<&'static Bucket, String> {
         static TOKENS: Mutex<Option<u16>> = Mutex::new(None);
         let mut tokens = TOKENS.lock().unwrap();
         let port = match *tokens {
@@ -461,86 +407,7 @@ impl Bucket {
                 p
             }
         };
-        Ok(Box::leak(Box::new(Bucket {
-            name: name.to_string(),
-            tokens: port,
-        })))
-    }
-
-    /// Entry `path`'s object (bazel-remote's names: `cas/` is `cas.v2/`).
-    fn url(&self, path: &str) -> String {
-        let object = match path.strip_prefix("cas/") {
-            Some(hash) => format!("cas.v2/{hash}"),
-            None => path.to_string(),
-        };
-        format!("https://storage.googleapis.com/{}/{object}", self.name)
-    }
-
-    /// The status of a request to `url` with curl's `args`, a token in its
-    /// header (on curl's stdin, not its command line).
-    fn request(&self, args: &[&str], url: &str) -> Result<u16, String> {
-        let token = access_token()?;
-        let mut curl = Command::new("curl")
-            .args(["-sS", "-o", "/dev/null", "-w", "%{http_code}", "-K", "-"])
-            .args(args)
-            .arg(url)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("curl: {e}"))?;
-        let config = format!("header = \"Authorization: Bearer {token}\"\n");
-        let _ = curl.stdin.take().unwrap().write_all(config.as_bytes());
-        let out = curl.wait_with_output().map_err(|e| format!("curl: {e}"))?;
-        String::from_utf8_lossy(&out.stdout)
-            .trim()
-            .parse()
-            .ok()
-            .filter(|&c| c != 0)
-            .ok_or_else(|| {
-                format!(
-                    "curl {url}: {}",
-                    String::from_utf8_lossy(&out.stderr).trim()
-                )
-            })
-    }
-
-    fn has(&self, path: &str) -> Result<bool, String> {
-        match self.request(&["--head"], &self.url(path))? {
-            200 => Ok(true),
-            404 => Ok(false),
-            code => Err(format!("{}: status {code}", self.url(path))),
-        }
-    }
-
-    fn put(&self, path: &str, data: &[u8]) -> Result<(), String> {
-        if self.has(path)? {
-            return Ok(());
-        }
-        let body = if path.starts_with("ac/") {
-            action_result(data)
-        } else {
-            casblob::encode(data)
-        };
-        let file = std::env::temp_dir().join(crate::temp_name());
-        fs::write(&file, body).map_err(|e| format!("{}: {e}", file.display()))?;
-        let data = format!("@{}", file.display());
-        let status = self.request(
-            &[
-                "-X",
-                "PUT",
-                "-H",
-                "Content-Type: application/octet-stream",
-                "--data-binary",
-                &data,
-            ],
-            &self.url(path),
-        );
-        let _ = fs::remove_file(&file);
-        match status? {
-            200..=299 => Ok(()),
-            code => Err(format!("PUT {}: status {code}", self.url(path))),
-        }
+        Ok(Box::leak(Box::new(Bucket { tokens: port })))
     }
 }
 

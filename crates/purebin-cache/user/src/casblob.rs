@@ -10,9 +10,8 @@
 //! - `i64` the number of offsets, then each `i64` offset: where each chunk
 //!   starts in the file, and last the file's size.
 //!
-//! bazel-remote's `cache/disk/casblob` is the other side.
-//! Shared by the proxy that serves a bucket (`cache-gcs`) and xtask,
-//! which puts store paths there before boot.
+//! bazel-remote's `cache/disk/casblob` is the other side. Its tests run
+//! with xtask's, on the host (`cargo test -p xtask`).
 
 use ruzstd::decoding::FrameDecoder;
 use ruzstd::encoding::{CompressionLevel, compress_to_vec};
@@ -58,7 +57,6 @@ pub(crate) fn encode(data: &[u8]) -> Vec<u8> {
 
 /// The blob in `file`, a `cas.v2` blob, checked as bazel-remote checks
 /// it: its header, and its size once decompressed.
-#[allow(dead_code)] // xtask only encodes
 pub(crate) fn decode(file: &[u8]) -> Result<Vec<u8>, String> {
     let u32_at = |at: usize| {
         file.get(at..at + 4)

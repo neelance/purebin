@@ -1,16 +1,23 @@
 //! The action cache's remote cache ([`open`](crate::open)): the REAPI
 //! messages the cache sends, encoded here with prost (`msg.rs`), and the
-//! kernel's end of its proxy, a program built from `user/`. Which proxy
-//! runs is how xtask runs the kernel, which says so in fw_cfg:
-//! - `bin/cache-proxy` (`opt/purebin/remote-cache`, bazel-remote's port on
-//!   the host) only carries gRPC calls to bazel-remote on the host and
-//!   their answers back.
-//! - `bin/cache-gcs` (`opt/purebin/gcs-tokens`, the port of xtask's access
-//!   tokens) answers them itself from the bucket the harness names
+//! kernel's end of its proxy, `bin/cache-proxy`, a program built from
+//! `user/`. Its route is how xtask runs the kernel, which says so in
+//! fw_cfg:
+//! - `opt/purebin/remote-cache`, bazel-remote's port on the host: the
+//!   proxy carries gRPC calls to bazel-remote and their answers back.
+//! - `opt/purebin/gcs-tokens`, the port of xtask's access tokens: the proxy
+//!   answers them itself from the bucket the harness names
 //!   (`host_cache!(gcs: ..)`), with nothing on the host but the tokens.
-//!   Before its first batch the kernel tells it where
-//!   storage.googleapis.com is, once the name resolved: `u64` length, the
-//!   addresses separated by spaces.
+//!
+//! On either route, the proxy fetches files the kernel can't have any
+//! other way, from the hosts named with [`Cache::fetch_from`]
+//! (`/purebin.Fetch/Get`, a call like the others: its request message the
+//! URL, its response message the file). The kernel checks what it gets.
+//!
+//! Before its first batch the kernel tells the proxy where its hosts
+//! (storage.googleapis.com, those it fetches from) are, once their names
+//! resolved: `u64` length, then a line per host, the name and its
+//! addresses, separated by spaces.
 //!
 //! A batch of calls is a file the kernel makes in page frames
 //! (`BatchFile`). The proxy has it open (its descriptor is an argument)
@@ -61,7 +68,7 @@ use crate::msg;
 /// (`opt/purebin/remote-cache`, `opt/purebin/gcs-tokens`). Not
 /// `outbound!` records: xtask sets them up for `host_cache!`'s.
 const HOST: &str = "10.0.2.100";
-/// Where `cache-gcs` reaches a bucket.
+/// Where the proxy reaches a bucket.
 const GCS: &str = "storage.googleapis.com";
 
 /// The port the kernel listens on for the proxy, in the harness's `Net`.
@@ -84,6 +91,7 @@ pub(crate) const UPDATE_RESULT: &str =
     "/build.bazel.remote.execution.v2.ActionCache/UpdateActionResult";
 pub(crate) const READ: &str = "/google.bytestream.ByteStream/Read";
 pub(crate) const WRITE: &str = "/google.bytestream.ByteStream/Write";
+pub(crate) const FETCH: &str = "/purebin.Fetch/Get";
 
 pub(crate) fn digest(hash: &[u8], size: u64) -> msg::Digest {
     msg::Digest {
@@ -102,6 +110,11 @@ pub(crate) fn record_digest(key: &[u8]) -> msg::Digest {
 /// Appends `m` gRPC-framed to `body`.
 pub(crate) fn frame(body: &mut Vec<u8>, m: &impl Message) {
     frame_with(body, m.encoded_len(), |b| m.encode_raw(b));
+}
+
+/// Appends `bytes` as a gRPC frame: a message that isn't protobuf.
+pub(crate) fn frame_bytes(body: &mut Vec<u8>, bytes: &[u8]) {
+    frame_with(body, bytes.len(), |b| b.extend_from_slice(bytes));
 }
 
 /// Appends a gRPC frame of `len` bytes, which `write` appends.
@@ -292,9 +305,14 @@ pub(crate) struct Remote {
     /// it closed its connection. Every call fails, `UNAVAILABLE`; set only
     /// in `pump`.
     gone: Cell<bool>,
-    /// For `cache-gcs`, until it's told where [`GCS`] is: the `Net` that
-    /// resolves it. Nothing else is sent before.
+    /// The proxy's sockets: where it may connect.
+    sockets: &'static Sockets,
+    /// Until the proxy is told where its hosts are: the `Net` that
+    /// resolves them. Nothing else is sent before.
     tell: Cell<Option<&'static Net>>,
+    /// The hosts it reaches (storage.googleapis.com, those it fetches
+    /// from), named in its hello.
+    hosts: RefCell<Vec<&'static str>>,
 }
 
 impl Remote {
@@ -319,28 +337,27 @@ impl Remote {
         let kernel = leak_str(alloc::format!("127.0.0.1:{PORT}").as_bytes());
         // Its descriptors for the batch and answer files are 3 and 4,
         // after stdin, stdout and stderr; checked below.
-        let (p, allowed, tell): (_, Vec<&'static HostOutbound>, _) = if let Some(remote) =
-            port(b"opt/purebin/remote-cache")
-        {
-            let (address, to) = host(remote);
-            let argv: &'static [&'static str] =
-                Box::leak(Box::new(["cache-proxy", kernel, to, "3", "4"]));
-            let p = k.process(
+        let (argv, allowed): (&'static [&'static str], Vec<&'static HostOutbound>) =
+            if let Some(remote) = port(b"opt/purebin/remote-cache") {
+                let (address, to) = host(remote);
+                let argv = ["cache-proxy", kernel, "3", "4", "grpc", to];
+                (Box::leak(Box::new(argv)), alloc::vec![address])
+            } else if let Some(tokens) = port(b"opt/purebin/gcs-tokens") {
+                let bucket =
+                    bucket.expect("cache: xtask gave a bucket's route, the cache has none");
+                let (address, to) = host(tokens);
+                let argv = ["cache-proxy", kernel, "3", "4", "gcs", bucket, to];
+                let gcs: &'static HostOutbound = Box::leak(Box::new(HostOutbound::new(GCS, 443)));
+                (Box::leak(Box::new(argv)), alloc::vec![address, gcs])
+            } else {
+                panic!("cache: no remote cache from xtask");
+            };
+        let p = k
+            .process(
                 purebin_machine::include_aligned!("../bin/cache-proxy"),
                 argv,
-            );
-            (p.named("cache-proxy"), alloc::vec![address], None)
-        } else if let Some(tokens) = port(b"opt/purebin/gcs-tokens") {
-            let bucket = bucket.expect("cache: xtask gave a bucket's route, the cache has none");
-            let (address, to) = host(tokens);
-            let argv: &'static [&'static str] =
-                Box::leak(Box::new(["cache-gcs", kernel, bucket, to, "3", "4"]));
-            let p = k.process(purebin_machine::include_aligned!("../bin/cache-gcs"), argv);
-            let gcs: &'static HostOutbound = Box::leak(Box::new(HostOutbound::new(GCS, 443)));
-            (p.named("cache-gcs"), alloc::vec![address, gcs], Some(net))
-        } else {
-            panic!("cache: no remote cache from xtask");
-        };
+            )
+            .named("cache-proxy");
         p.helper(); // it waits for the host while the kernel runs
         k.serve(p); // runs for as long as the kernel does
         let fds = Fds::new(p);
@@ -354,8 +371,12 @@ impl Remote {
             .expect("cache: the proxy's answer file");
         assert_eq!(fd, 4, "cache: the proxy's answer file isn't descriptor 4");
         let sockets = Sockets::new(net, fds);
+        let mut hosts = Vec::new();
         for a in allowed {
             sockets.allow_outbound(a);
+            if a.host() == GCS {
+                hosts.push(GCS);
+            }
         }
         sockets.register(p);
         let poll = Poll::new(fds);
@@ -396,7 +417,24 @@ impl Remote {
             flight: RefCell::new(None),
             proxy: p,
             gone: Cell::new(false),
-            tell: Cell::new(tell),
+            sockets,
+            tell: Cell::new(Some(net)),
+            hosts: RefCell::new(hosts),
+        }
+    }
+
+    /// Lets the proxy fetch files from `dest` (HTTPS, port 443). Only
+    /// before the kernel runs: the proxy learns its hosts once.
+    pub(crate) fn fetch_from(&self, dest: &'static HostOutbound) {
+        assert!(
+            self.tell.get().is_some(),
+            "cache: hosts to fetch from are named in setup"
+        );
+        assert_eq!(dest.port(), 443, "cache: the proxy fetches over HTTPS only");
+        let mut hosts = self.hosts.borrow_mut();
+        if !hosts.contains(&dest.host()) {
+            self.sockets.allow_outbound(dest);
+            hosts.push(dest.host());
         }
     }
 
@@ -456,12 +494,14 @@ impl Remote {
             if let Some(net) = self.tell.get()
                 && net.outbound_resolved()
             {
-                let ips: Vec<String> = net
-                    .ips_of(GCS)
-                    .iter()
-                    .map(|ip| alloc::format!("{}", core::net::Ipv4Addr::from(*ip)))
-                    .collect();
-                let text = ips.join(" ");
+                let mut text = String::new();
+                for host in self.hosts.borrow().iter() {
+                    text.push_str(host);
+                    for ip in net.ips_of(host) {
+                        text.push_str(&alloc::format!(" {}", core::net::Ipv4Addr::from(ip)));
+                    }
+                    text.push('\n');
+                }
                 let mut hello = (text.len() as u64).to_be_bytes().to_vec();
                 hello.extend_from_slice(text.as_bytes());
                 out.splice(0..0, hello);

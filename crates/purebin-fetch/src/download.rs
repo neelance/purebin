@@ -40,11 +40,10 @@
 //! the harness allows ([`Downloads::allow`]), with the clock (certificate
 //! dates) and randomness (TLS keys) every program has. Its binary is
 //! nixpkgs' curl ([`CURL`], with the CA bundle [`CACERT`]) from the
-//! downloads' own Nix store ([`Downloads::nix`]). It can't fetch itself,
-//! so its closure is read from the cache only. xtask puts it there before
-//! boot, named by a `.purebin_nix_prefetch` record, and the kernel checks
-//! every signature and hash. Without it, the downloads fail with a message
-//! to run the kernel with xtask.
+//! downloads' own Nix store ([`Downloads::nix`]). It can't fetch itself:
+//! what of its closure the cache lacks, the cache's proxy fetches from
+//! cache.nixos.org ([`Cache::fetched`]), and the kernel checks every
+//! signature and hash and caches it, as for what the fetcher fetches.
 
 use alloc::boxed::Box;
 use alloc::format;
@@ -65,7 +64,7 @@ use purebin_posix::fs::{Source, Tree, Var};
 use purebin_posix::{fs, process, signal, thread};
 use purebin_run::{Run, Tool, graph};
 
-use crate::nix::{Closure, Nix, NixPrefetch};
+use crate::nix::{Closure, Nix};
 
 /// What a downloaded file must hash to.
 #[derive(Clone, Copy)]
@@ -111,7 +110,8 @@ impl Hash {
 pub struct Fetch {
     url: String,
     hash: Hash,
-    /// Only from the cache, never fetched: the fetcher's own files.
+    /// The fetcher's own files: missing from the cache, fetched by the
+    /// cache's proxy, never by the fetcher.
     cache_only: bool,
     cache: &'static Cache,
     cached: Cell<bool>,
@@ -125,6 +125,8 @@ enum State {
     Missing,
     /// In the fetcher's run, written to `/<n>`.
     Running(usize),
+    /// Fetched by the cache's proxy (a `cache_only` file).
+    Fetching(Rc<Lookup>),
     Here(Vec<u8>),
     Taken,
     Failed,
@@ -136,7 +138,7 @@ impl Fetch {
         self.look();
         !matches!(
             *self.state.borrow(),
-            State::Looking(_) | State::Missing | State::Running(_)
+            State::Looking(_) | State::Missing | State::Running(_) | State::Fetching(_)
         )
     }
 
@@ -144,9 +146,12 @@ impl Fetch {
     /// doesn't wait for the host. Its record names its blob (checked when
     /// read, and again against the pinned hash).
     fn look(&self) {
-        let lookup = match &*self.state.borrow() {
-            State::Looking(l) if !l.asking() => l.clone(),
-            _ => return,
+        let looking = match &*self.state.borrow() {
+            State::Looking(l) if !l.asking() => Some(l.clone()),
+            _ => None,
+        };
+        let Some(lookup) = looking else {
+            return self.look_fetched();
         };
         let hash = self.hash;
         let Poll::Ready(found) = self
@@ -157,17 +162,44 @@ impl Fetch {
             return;
         };
         self.cached.set(found.is_some());
-        *self.state.borrow_mut() = match found {
+        let state = match found {
             Some(data) => State::Here(data),
-            None if self.cache_only => {
+            None if self.cache_only => State::Fetching(self.cache.lookup()),
+            None => State::Missing,
+        };
+        *self.state.borrow_mut() = state;
+        self.look_fetched();
+    }
+
+    /// While the cache's proxy fetches it, looks again once the fetch
+    /// doesn't wait for the host. What it fetched is checked, then cached.
+    fn look_fetched(&self) {
+        let l = match &*self.state.borrow() {
+            State::Fetching(l) if !l.asking() => l.clone(),
+            _ => return,
+        };
+        let Poll::Ready(got) = self.cache.fetched(&l, &self.url) else {
+            return;
+        };
+        let state = match got {
+            Some(data) if self.hash.matches(&data) => {
+                self.cache.put_named_blob(&self.hash.record(), data.clone());
+                State::Here(data)
+            }
+            Some(_) => {
                 purebin_machine::klog!(
-                    "download: {} isn't in the cache: the fetcher's own files are put there by xtask before boot (run the kernel with cargo xtask)",
-                    self.url
+                    "download: {} from the cache's proxy doesn't match its {}",
+                    self.url,
+                    self.hash.name()
                 );
                 State::Failed
             }
-            None => State::Missing,
+            None => {
+                purebin_machine::klog!("download: the cache's proxy couldn't fetch {}", self.url);
+                State::Failed
+            }
         };
+        *self.state.borrow_mut() = state;
     }
 
     /// True if it came from the cache, not the fetcher. Known once
@@ -238,13 +270,9 @@ impl Downloads {
     /// Downloads with files in `cache`, fetched over `net` by a program
     /// named `download`. Lives for the rest of the run.
     pub fn new(k: &mut Kernel, cache: &'static Cache, net: &'static Net) -> &'static Downloads {
-        // The fetcher can't fetch itself: xtask puts its store paths'
-        // closures into the cache before boot.
-        let curl_paths = purebin_machine::record!(
-            ".purebin_nix_prefetch",
-            [NixPrefetch; 2],
-            [NixPrefetch::new(CURL), NixPrefetch::new(CACERT)]
-        );
+        // The fetcher can't fetch itself: what of its store paths' closures
+        // the cache lacks, the cache's proxy fetches.
+        cache.fetch_from(purebin_net::outbound!("cache.nixos.org", 443));
         let root = Tree::empty().file("/etc/passwd", b"root:x:0:0:root:/root:/bin/sh\n");
         let input = Source::new();
         let outbound: &'static Outbound = Box::leak(Box::default());
@@ -311,11 +339,7 @@ impl Downloads {
         graph::goal(d);
         let nix = Nix::create(d);
         d.nix.set(Some(nix));
-        let [curl_rec, cacert_rec] = curl_paths;
-        let (curl, cacert) = (
-            nix.closure_from_cache(curl_rec.path()),
-            nix.closure_from_cache(cacert_rec.path()),
-        );
+        let (curl, cacert) = (nix.closure_from_cache(CURL), nix.closure_from_cache(CACERT));
         d.curl.set(Some([curl, cacert]));
         // Its mounts: its root with an /etc/hosts of the hosts it may
         // reach, resolved at boot; its binary and CA bundle; the list.

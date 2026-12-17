@@ -1,45 +1,27 @@
-//! The action cache's proxy that is its remote cache itself: it answers
-//! the kernel's REAPI calls from a Google Cloud Storage bucket, with
+//! The route to a Google Cloud Storage bucket: the proxy is the remote
+//! cache itself. It answers the kernel's REAPI calls from the bucket, with
 //! `object_store`, in the layout bazel-remote keeps there (`ac/<key>`: the
 //! `ActionResult` as it was written; `cas.v2/<sha256>`: `casblob.rs`). So
 //! kernels with bazel-remote and that bucket behind it share its entries.
 //! A write is answered once the bucket has it: when the kernel has its
 //! answers, what it wrote is there, and nothing waits on a queue.
 //!
-//! `cache-gcs <kernel address> <bucket> <token address> <batch descriptor> <answer descriptor>`.
-//!
-//! The batches and answers: `kernel.rs`. Before its first batch, the
-//! kernel says where storage.googleapis.com is (`u64` length, then the
-//! addresses it resolved, separated by spaces): programs have no DNS. An
-//! access token comes from xtask on the host, one per connection to
-//! `<token address>`, again every [`TOKEN_EVERY`].
+//! An access token comes from xtask on the host, one per connection to the
+//! token address, again every [`TOKEN_EVERY`].
 //!
 //! Shortcuts:
 //! - A blob is read and written whole, never by ranges or in parts.
 //! - A record isn't checked for the blobs it names (bazel-remote checks
 //!   its stdout's): purebin's records name none it needs to.
 
-extern crate alloc;
-
-#[path = "../casblob.rs"]
-mod casblob;
-#[path = "../kernel.rs"]
-mod kernel;
-#[path = "../../../src/msg.rs"]
-mod msg;
-
 use std::fmt::Write as _;
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use bytes::{Buf, Bytes};
+use bytes::Bytes;
 use futures_util::future::join_all;
-use kernel::{Call, INTERNAL, Reply, UNAVAILABLE};
-use object_store::client::{
-    HttpClient, HttpConnector, HttpError, HttpRequest, HttpResponse, HttpService,
-};
+use object_store::client::{HttpClient, HttpConnector};
 use object_store::gcp::{GcpCredential, GoogleCloudStorage, GoogleCloudStorageBuilder};
 use object_store::path::Path;
 use object_store::{ClientOptions, CredentialProvider, ObjectStoreExt, PutPayload};
@@ -48,15 +30,17 @@ use tokio::io::AsyncReadExt;
 use tokio::net::TcpStream;
 use tokio::sync::{Semaphore, watch};
 
-/// The bucket's host, reached at the addresses the kernel resolved.
-const HOST: &str = "storage.googleapis.com";
+use crate::kernel::{Call, INTERNAL, Reply, UNAVAILABLE, frames};
+use crate::{Clients, casblob, msg};
+
+/// Where the proxy reaches a bucket.
+pub const HOST: &str = "storage.googleapis.com";
 /// How many calls are made at once.
-const AT_ONCE: usize = 512;
+pub const AT_ONCE: usize = 512;
 /// How many requests to the bucket are under way at once, over all
-/// calls, and over how many HTTP/2 connections: a request takes GCS
-/// about 100 ms, and a connection carries about 100 at once.
+/// calls: a request takes GCS about 100 ms, and the proxy's clients
+/// (`crate::CONNECTIONS`) carry about 100 at once each.
 const REQUESTS: usize = 512;
-const CONNECTIONS: usize = 8;
 /// How often a new access token is fetched: a token xtask hands out lasts
 /// minutes at least.
 const TOKEN_EVERY: Duration = Duration::from_secs(120);
@@ -68,123 +52,13 @@ const INVALID_ARGUMENT: u32 = 3;
 const NOT_FOUND: u32 = 5;
 const UNIMPLEMENTED: u32 = 12;
 
-fn main() {
-    let args: Vec<String> = std::env::args().collect();
-    let (Some(kernel), Some(bucket), Some(tokens), Some(fd), Some(answers)) = (
-        args.get(1).and_then(|a| a.parse().ok()),
-        args.get(2).cloned(),
-        args.get(3).and_then(|a| a.parse().ok()),
-        args.get(4).and_then(|a| a.parse().ok()),
-        args.get(5).and_then(|a| a.parse::<i32>().ok()),
-    ) else {
-        eprintln!(
-            "usage: cache-gcs <kernel address> <bucket> <token address> \
-             <batch descriptor> <answer descriptor>"
-        );
-        std::process::exit(2);
-    };
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_io()
-        .enable_time()
-        .build()
-        .expect("cache-gcs: a runtime");
-    // SAFETY: the kernel opened this descriptor for us; nothing else uses it.
-    let answers = unsafe { <std::fs::File as std::os::fd::FromRawFd>::from_raw_fd(answers) };
-    if let Err(e) = rt.block_on(run(kernel, bucket, tokens, fd, answers)) {
-        eprintln!("cache-gcs: {e}");
-        std::process::exit(1);
-    }
-}
-
-async fn run(
-    kernel: SocketAddr,
-    bucket: String,
-    tokens: SocketAddr,
-    fd: i32,
-    answers: std::fs::File,
-) -> Result<(), String> {
-    let mut k = kernel::connect(kernel).await?;
-    let len = k
-        .read_u64()
-        .await
-        .map_err(|e| format!("reading from the kernel: {e}"))?;
-    let mut text = vec![0; len as usize];
-    k.read_exact(&mut text)
-        .await
-        .map_err(|e| format!("reading from the kernel: {e}"))?;
-    let addrs: Vec<SocketAddr> = String::from_utf8_lossy(&text)
-        .split_whitespace()
-        .filter_map(|a| a.parse::<IpAddr>().ok())
-        .map(|ip| SocketAddr::new(ip, 443))
-        .collect();
-    if addrs.is_empty() {
-        return Err(format!("{HOST} didn't resolve"));
-    }
-    let gcs = Arc::new(Gcs {
-        store: store(&bucket, &addrs, tokens)?,
-        requests: Semaphore::new(REQUESTS),
-    });
-    kernel::serve(k, fd, answers, AT_ONCE, move |c| gcs.clone().call(c)).await
-}
-
-/// The bucket, through `object_store` with our HTTP client and tokens.
-fn store(
-    bucket: &str,
-    addrs: &[SocketAddr],
-    tokens: SocketAddr,
-) -> Result<GoogleCloudStorage, String> {
-    // ring's provider, deprecated for aws-lc-rs's, which needs cmake and
-    // more of a C toolchain for the target than ring's clang.
-    #[allow(deprecated)]
-    let provider = rustls::crypto::ring::default_provider();
-    let mut tls = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
-        .with_safe_default_protocol_versions()
-        .map_err(|e| format!("TLS: {e}"))?
-        .with_root_certificates(rustls::RootCertStore {
-            roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
-        })
-        .with_no_client_auth();
-    tls.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
-    // A client is a connection: each has its own pool.
-    let clients = (0..CONNECTIONS)
-        .map(|_| {
-            reqwest::Client::builder()
-                .use_preconfigured_tls(tls.clone())
-                .resolve_to_addrs(HOST, addrs)
-                .connect_timeout(Duration::from_secs(10))
-                .timeout(Duration::from_secs(300))
-                .build()
-                .map_err(|e| format!("an HTTP client: {e}"))
-        })
-        .collect::<Result<Arc<[_]>, _>>()?;
-    GoogleCloudStorageBuilder::new()
-        .with_bucket_name(bucket)
-        .with_credentials(Arc::new(Tokens::start(tokens)))
-        .with_http_connector(Connector(Clients(clients, Arc::default())))
-        .build()
-        .map_err(|e| format!("the bucket {bucket}: {e}"))
-}
-
-/// Our HTTP client for `object_store`: it knows where [`HOST`] is and
-/// trusts the CAs compiled in (the proxy has no files).
+/// The proxy's clients for `object_store`.
 #[derive(Debug)]
 struct Connector(Clients);
 
 impl HttpConnector for Connector {
     fn connect(&self, _: &ClientOptions) -> object_store::Result<HttpClient> {
         Ok(HttpClient::new(self.0.clone()))
-    }
-}
-
-/// [`CONNECTIONS`] clients, taking requests in turn.
-#[derive(Debug, Clone)]
-struct Clients(Arc<[reqwest::Client]>, Arc<AtomicUsize>);
-
-#[async_trait::async_trait]
-impl HttpService for Clients {
-    async fn call(&self, req: HttpRequest) -> Result<HttpResponse, HttpError> {
-        let i = self.1.fetch_add(1, Ordering::Relaxed) % self.0.len();
-        self.0[i].call(req).await
     }
 }
 
@@ -204,7 +78,7 @@ impl Tokens {
                         TOKEN_EVERY
                     }
                     Err(e) => {
-                        eprintln!("cache-gcs: an access token: {e}");
+                        eprintln!("cache-proxy: an access token: {e}");
                         Duration::from_secs(5)
                     }
                 };
@@ -261,13 +135,28 @@ const WRITE: &str = "/google.bytestream.ByteStream/Write";
 /// A failed call: its gRPC status.
 type Failed = u32;
 
-struct Gcs {
+pub struct Gcs {
     store: GoogleCloudStorage,
     requests: Semaphore,
 }
 
 impl Gcs {
-    async fn call(self: Arc<Self>, c: Call) -> Reply {
+    /// The bucket `bucket`, reached by `clients`, with tokens from xtask
+    /// at `tokens`.
+    pub fn new(bucket: &str, clients: Clients, tokens: SocketAddr) -> Result<Gcs, String> {
+        let store = GoogleCloudStorageBuilder::new()
+            .with_bucket_name(bucket)
+            .with_credentials(Arc::new(Tokens::start(tokens)))
+            .with_http_connector(Connector(clients))
+            .build()
+            .map_err(|e| format!("the bucket {bucket}: {e}"))?;
+        Ok(Gcs {
+            store,
+            requests: Semaphore::new(REQUESTS),
+        })
+    }
+
+    pub async fn call(self: Arc<Self>, c: Call) -> Reply {
         let messages = frames(c.body);
         let Some(first) = messages.first().cloned() else {
             return (INVALID_ARGUMENT, Vec::new());
@@ -417,11 +306,11 @@ impl Gcs {
             .await?
             .ok_or(NOT_FOUND)?;
         let data = casblob::decode(&file).map_err(|e| {
-            eprintln!("cache-gcs: cas.v2/{}: {e}", d.hash);
+            eprintln!("cache-proxy: cas.v2/{}: {e}", d.hash);
             NOT_FOUND
         })?;
         if data.len() as i64 != d.size_bytes || sha256(&data) != d.hash {
-            eprintln!("cache-gcs: cas.v2/{}: not the blob its name says", d.hash);
+            eprintln!("cache-proxy: cas.v2/{}: not the blob its name says", d.hash);
             return Err(NOT_FOUND);
         }
         Ok(data)
@@ -477,22 +366,8 @@ impl Gcs {
 /// A request to the bucket that failed after `object_store`'s retries:
 /// logged, UNAVAILABLE to the kernel.
 fn failed(what: &str, path: &str, e: object_store::Error) -> Failed {
-    eprintln!("cache-gcs: {what} {path}: {e}");
+    eprintln!("cache-proxy: {what} {path}: {e}");
     UNAVAILABLE
-}
-
-/// The request messages in a gRPC-framed body.
-fn frames(mut body: Bytes) -> Vec<Bytes> {
-    let mut out = Vec::new();
-    while body.len() >= 5 {
-        let len = u32::from_be_bytes([body[1], body[2], body[3], body[4]]) as usize;
-        if body[0] != 0 || body.len() < 5 + len {
-            break;
-        }
-        body.advance(5);
-        out.push(body.split_to(len));
-    }
-    out
 }
 
 fn decode<M: Message + Default>(b: Bytes) -> Result<M, Failed> {
