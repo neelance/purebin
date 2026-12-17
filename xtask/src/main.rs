@@ -1189,6 +1189,8 @@ fn nix_prefetch(records: &Records, cache: &Path, opts: &Options) -> Result<(), S
     let mut fetched = 0;
     // The entries the kernel will look up.
     let mut entries: Vec<String> = Vec::new();
+    // Each store path's base, NarHash, FileHash, its file's record and URL.
+    let mut nars = Vec::new();
     while let Some(base) = todo.pop() {
         if base.len() < 33 || !seen.insert(base.clone()) {
             continue;
@@ -1251,8 +1253,16 @@ fn nix_prefetch(records: &Records, cache: &Path, opts: &Options) -> Result<(), S
         let file_record = ac.join(hex(&Sha256::digest(
             format!("file\0sha256\0{file}").as_bytes(),
         )));
-        let unpacked = remote.has(&format!("cas/{nar}"))?;
-        if !(file_record.exists() && cas.join(&file).exists()) && !unpacked {
+        nars.push((base, nar, file, file_record, nar_url.to_string()));
+    }
+    // The remote cache is asked about every store path at once: each
+    // question to a bucket is a request to it.
+    let unpacked = at_once(&nars, |(_, nar, ..)| remote.has(&format!("cas/{nar}")));
+    for ((base, _, file, file_record, nar_url), unpacked) in nars.into_iter().zip(unpacked) {
+        if unpacked? {
+            continue;
+        }
+        if !(file_record.exists() && cas.join(&file).exists()) {
             eprintln!("[xtask] fetching /nix/store/{base} for the kernel's cache");
             let data = fetch(&format!("https://cache.nixos.org/{nar_url}"))?;
             write(cas.join(&file), &data)?;
@@ -1262,17 +1272,17 @@ fn nix_prefetch(records: &Records, cache: &Path, opts: &Options) -> Result<(), S
             )?;
             fetched += 1;
         }
-        if !unpacked {
-            entries.push(format!(
-                "ac/{}",
-                hex(&Sha256::digest(format!("file\0sha256\0{file}").as_bytes()))
-            ));
-            entries.push(format!("cas/{file}"));
-        }
+        entries.push(format!(
+            "ac/{}",
+            hex(&Sha256::digest(format!("file\0sha256\0{file}").as_bytes()))
+        ));
+        entries.push(format!("cas/{file}"));
     }
-    for e in &entries {
+    for put in at_once(&entries, |e| {
         let data = fs::read(store.join(e)).map_err(|err| format!("{e}: {err}"))?;
-        remote.put(e, &data)?;
+        remote.put(e, &data)
+    }) {
+        put?;
     }
     if fetched > 0 {
         eprintln!(
@@ -1281,6 +1291,29 @@ fn nix_prefetch(records: &Records, cache: &Path, opts: &Options) -> Result<(), S
         );
     }
     Ok(())
+}
+
+/// `f` of each of `items`, up to 16 at once, in their order.
+fn at_once<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let next = AtomicUsize::new(0);
+    let out: Mutex<Vec<Option<R>>> = Mutex::new(items.iter().map(|_| None).collect());
+    thread::scope(|s| {
+        for _ in 0..16.min(items.len()) {
+            s.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(item) = items.get(i) else { break };
+                    let r = f(item);
+                    out.lock().unwrap()[i] = Some(r);
+                }
+            });
+        }
+    });
+    out.into_inner()
+        .unwrap()
+        .into_iter()
+        .map(Option::unwrap)
+        .collect()
 }
 
 /// A SHA-256 in Nix's base32 (52 characters, its own alphabet and order).
