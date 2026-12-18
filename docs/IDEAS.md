@@ -53,6 +53,13 @@ Reference paths are relative to the upstream repositories:
 - **Files in page-sized pieces.** `Ram` contents need physically
   contiguous runs (`mmu::alloc_contiguous`), which pages freed one by one
   don't provide.
+- **ASIDs (PCIDs on x86_64).** A core that loads another space flushes
+  its whole TLB (`mmu::switch_space`), kernel entries included. With the
+  kernel's mappings global and each space's tagged, a switch would keep
+  both. Measure first how often cores switch spaces (most processes have
+  one thread, on one core). Moving the kernel to the upper half (TTBR1)
+  isn't needed for this, and would turn every frame's physical address
+  used as a pointer into one plus an offset. Size: M.
 
 ## Threads and signals
 
