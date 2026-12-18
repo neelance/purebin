@@ -28,7 +28,6 @@ use purebin_machine::syscall::Errno;
 
 use super::{Access, Coming, Fetch, FileSystem, Lost, Miss, Tree};
 use crate::fd::{OpenFile, Stat};
-use crate::idle;
 
 /// What a run used of a tree it was given ([`Var::used`]).
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -126,36 +125,20 @@ impl Drop for Hold {
 }
 
 /// A tree shown as a file system, made once per tree held. Replaced by
-/// the next, it's retired and freed when the kernel is next idle
-/// ([`drop_when_idle`](crate::idle::drop_when_idle)).
+/// the next, it's dropped: what was opened in it holds the view itself.
 struct Shown {
     tree: Tree,
     made_of: MadeOf,
-    fs: Box<super::TreeFs>,
+    fs: super::TreeFs,
 }
 
 impl Shown {
     fn of(tree: Tree) -> Shown {
         Shown {
             made_of: MadeOf::now(&tree),
-            fs: Box::new(tree.view()),
+            fs: tree.view(),
             tree,
         }
-    }
-
-    /// Valid while it's shown or retired. Callers use it within a syscall
-    /// or a node's step, never across an idle point.
-    fn fs(&self) -> &'static dyn FileSystem {
-        // SAFETY: the box isn't freed before the kernel is idle (`retire`),
-        // and no caller keeps the reference past that.
-        unsafe { &*(&*self.fs as *const super::TreeFs) }
-    }
-}
-
-/// Frees `old` once nothing can be using it.
-fn retire(old: Option<Shown>) {
-    if let Some(old) = old {
-        idle::drop_when_idle(Box::new(old));
     }
 }
 
@@ -207,7 +190,8 @@ impl Shows {
             .as_ref()
             .is_some_and(|s| s.made_of == MadeOf::now(&tree));
         if !same {
-            retire(self.shown.borrow_mut().replace(Shown::of(tree)));
+            let old = self.shown.borrow_mut().replace(Shown::of(tree));
+            drop(old); // outside the borrow
         }
     }
 
@@ -229,45 +213,45 @@ impl Shows {
 
     /// The tree shown. It's bound now if no run started yet, for harness
     /// code looking before the first run.
-    fn get(&self) -> &'static dyn FileSystem {
+    fn with<T>(&self, f: impl FnOnce(&super::TreeFs) -> T) -> T {
         if self.live || self.shown.borrow().is_none() {
             self.bind();
         }
-        self.shown.borrow().as_ref().expect("shown").fs()
+        f(&self.shown.borrow().as_ref().expect("shown").fs)
     }
 }
 
 /// Reads go to the tree shown; writes fail with `EROFS`.
 impl FileSystem for Shows {
     fn lookup(&self, path: &[u8]) -> Result<usize, Miss> {
-        self.get().lookup(path)
+        self.with(|fs| fs.lookup(path))
     }
     fn stat(&self, node: usize) -> Stat {
-        self.get().stat(node)
+        self.with(|fs| fs.stat(node))
     }
     fn open(&'static self, node: usize, access: Access) -> Result<Rc<dyn OpenFile>, Errno> {
         if access.write {
             return Err(Errno::EROFS);
         }
-        self.get().open(node, access)
+        self.with(|fs| fs.open_file(node))
     }
     fn contents(&self, node: usize) -> Option<Bytes> {
-        self.get().contents(node)
+        self.with(|fs| fs.contents(node))
     }
     fn read_only(&self) -> bool {
         true
     }
     fn fetch(&self, node: usize) -> Option<Coming> {
-        self.get().fetch(node)
+        self.with(|fs| fs.fetch(node))
     }
     fn content_hash(&self, node: usize) -> Option<[u8; 32]> {
-        self.get().content_hash(node)
+        self.with(|fs| fs.content_hash(node))
     }
     fn readlink(&self, node: usize) -> Option<Rc<[u8]>> {
-        self.get().readlink(node)
+        self.with(|fs| fs.readlink(node))
     }
     fn children(&self, node: usize) -> Vec<(Vec<u8>, usize)> {
-        self.get().children(node)
+        self.with(|fs| fs.children(node))
     }
 }
 

@@ -62,7 +62,6 @@ extern crate alloc;
 pub mod console;
 pub mod fd;
 pub mod fs;
-pub mod idle;
 pub mod mem;
 pub mod pipe;
 pub mod poll;

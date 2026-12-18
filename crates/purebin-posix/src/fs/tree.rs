@@ -1217,6 +1217,26 @@ impl TreeBuilder {
 /// share its state, so they outlive it.
 pub struct TreeFs(Rc<View>);
 
+impl TreeFs {
+    /// Opens `node` for reading. The file holds the view, not `self`: it
+    /// outlives a view that is replaced.
+    pub(super) fn open_file(&self, node: usize) -> Result<Rc<dyn OpenFile>, Errno> {
+        // A file whose bytes are here needs nothing else of the tree.
+        if let Entry::File(f) = self.0.entry(node)
+            && let Some(bytes) = f.here()
+        {
+            return Ok(Rc::new(HereFile {
+                bytes,
+                stat: self.0.stat_node(node),
+            }));
+        }
+        Ok(Rc::new(TreeFile {
+            view: self.0.clone(),
+            node,
+        }))
+    }
+}
+
 struct View {
     dev: u64,
     root: Root,
@@ -1295,19 +1315,7 @@ impl FileSystem for TreeFs {
         if access.write {
             return Err(Errno::EROFS);
         }
-        // A file whose bytes are here needs nothing else of the tree.
-        if let Entry::File(f) = self.0.entry(node)
-            && let Some(bytes) = f.here()
-        {
-            return Ok(Rc::new(HereFile {
-                bytes,
-                stat: self.0.stat_node(node),
-            }));
-        }
-        Ok(Rc::new(TreeFile {
-            view: self.0.clone(),
-            node,
-        }))
+        self.open_file(node)
     }
     fn contents(&self, node: usize) -> Option<Bytes> {
         match self.0.entry(node) {
