@@ -178,19 +178,14 @@ Reference paths are relative to the upstream repositories:
   dashboard, a wait); and derived variables' trees, still kept per
   revision (a map's runs share them), so the revisions stay unless trees
   move into the table too.
-- **Waiting outside known to the subsystems only**: a node says
-  `Step::WaitsOutside`, and the graph's subsystem keeps the kernel up
-  while the last step that moved nothing found one. If each subsystem
-  reported its own requests in flight (`keeps_alive`), `Step` would lose
-  the variant, `Evaluator` its `waits_outside`, and the kernel would stay
-  up only for a request actually in flight: a node couldn't claim one
-  with nothing pending (a hang), and a subsystem that forgets one would
-  report a deadlock instead (loud). Needs: the network's DNS lookups (no
-  `keeps_alive` covers them), git's checkout split by what it waits for
-  (store paths, DNS, the remote), and a check that the cache counts blob
-  reads (a run's contents and binary), not just record lookups. The
-  cache's lookups and the Nix closures are covered already. About even
-  in code: the graph loses ~40 lines, the subsystems gain about as much.
+- **Open regular files copied into a startup's clones.** A startup
+  stopped with one open is aborted ("can't be a snapshot: fd N ... can't
+  be copied", `Fds::copies`); no program has hit it yet. An input's file
+  (a tree's, read-only) can hand out itself (`OpenFile::copied`): the
+  offset is the `Open`'s, copied already. Size: S. A file of the layer
+  (`RamFile`) must point to the clone's layer, which keeps its indices
+  (`Ram::copy_from`), and a file deleted while open isn't in that copy.
+  Size: M.
 
 ## Action cache
 
