@@ -1179,7 +1179,7 @@ impl Node for WithHosts {
     }
     /// Waits for gvproxy's DNS.
     fn advance(&self) -> Step {
-        Step::WaitsOutside
+        Step::Waits
     }
 }
 

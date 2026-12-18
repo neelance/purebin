@@ -107,15 +107,14 @@ pub enum Step {
     /// or starting its execution), so the work per move doesn't grow with
     /// the graph.
     MovedOn,
-    /// Nothing to do now: it waits for a thread (a run's execution) or
-    /// another node. It changed nothing another node's readiness sees, so
-    /// what the nodes said in the revision still holds ([`revision`]).
+    /// Nothing to do now: it waits for a thread (a run's execution),
+    /// another node, or something outside the kernel (the network, a DNS
+    /// answer, the host). It changed nothing another node's readiness sees,
+    /// so what the nodes said in the revision still holds ([`revision`]).
+    /// What keeps the kernel up meanwhile isn't the node's to say: it's the
+    /// work in flight where its answer comes from (a subsystem's
+    /// `keeps_alive`, a thread that can run).
     Waits,
-    /// Nothing to do now: it waits for something outside the kernel (the
-    /// network, a DNS answer, the host). The kernel stays up while nothing
-    /// else moves instead of reporting a deadlock. Like [`Step::Waits`], it
-    /// changed nothing another node's readiness sees.
-    WaitsOutside,
 }
 
 /// Where [`walk`] puts the nodes it finds, a slice of them, indexed by
@@ -401,7 +400,7 @@ struct Revisions {
     /// The last revision given out: none is used twice.
     given: Cell<u64>,
     /// Counts advances that changed something (not [`Step::Waits`] or
-    /// [`Step::WaitsOutside`]), nested ones too.
+    /// [`Step::Waits`]), nested ones too.
     moves: Cell<u64>,
     /// The count of changes from outside when the current revision began
     /// or last looked at it.
@@ -437,7 +436,7 @@ impl Revisions {
             revisions(|s| (s.id.get(), s.moves.get(), s.changes.get()));
         revisions(Revisions::start_new);
         let step = node.advance();
-        let waited = matches!(step, Step::Waits | Step::WaitsOutside);
+        let waited = step == Step::Waits;
         revisions(|s| {
             if waited && s.moves.get() == moves && s.changes.get() == changes {
                 s.id.set(before);
@@ -477,8 +476,7 @@ pub fn failures(needed: &[&'static dyn Node], each: &mut dyn FnMut(fmt::Argument
 }
 
 /// The goals (nodes kept ready) and the scheduler's state between steps:
-/// the list of the nodes they need, and whether the last step that moved
-/// nothing waits for the outside. The list is the step's alone (a round
+/// the list of the nodes they need. The list is the step's alone (a round
 /// cut short goes on over it while the goals are the same) and reused, so
 /// a step allocates nothing once it has grown. `purebin_run::graph` keeps the kernel's as a
 /// subsystem.
@@ -490,7 +488,6 @@ pub struct Evaluator {
     /// Taken out during a step: a node advancing may make a goal, or walk
     /// again with a list of its own.
     needed: Cell<List>,
-    waits_outside: Cell<bool>,
     /// The round [`step_for`](Evaluator::step_for) cut short, if any.
     round: Cell<Option<Round>>,
 }
@@ -507,7 +504,6 @@ struct Round {
     goals: u64,
     changes: u64,
     moved: bool,
-    outside: bool,
 }
 
 impl Round {
@@ -525,7 +521,6 @@ impl Round {
                 goals,
                 changes,
                 moved: r.moved,
-                outside: false,
             },
             _ => Round {
                 at: 0,
@@ -533,7 +528,6 @@ impl Round {
                 goals,
                 changes,
                 moved: false,
-                outside: false,
             },
         }
     }
@@ -551,7 +545,6 @@ impl Evaluator {
             goals: RefCell::new(Vec::new()),
             changed_goals: Cell::new(0),
             needed: Cell::new(List::new()),
-            waits_outside: Cell::new(false),
             round: Cell::new(None),
         }
     }
@@ -619,10 +612,7 @@ impl Evaluator {
     /// The step ends at the first that returns [`Step::Moved`], so what it
     /// did (a run stored, a tree published) is there for the next
     /// decision; [`Step::MovedOn`] doesn't end it.
-    /// Returns [`Step::Moved`] if a node moved, else
-    /// [`Step::WaitsOutside`] if one waits for the outside, else
-    /// [`Step::Waits`]. A step that moved nothing sets
-    /// [`waits_outside`](Evaluator::waits_outside).
+    /// Returns [`Step::Moved`] if a node moved, else [`Step::Waits`].
     pub fn step(&self) -> Step {
         self.step_for(&|_| false).unwrap()
     }
@@ -651,17 +641,11 @@ impl Evaluator {
             let r = Round::after(cut, needed.len(), goals, changes);
             self.ask(needed, r, out_of_time)
         };
-        let step = if cut.is_some_and(|r| r.goals == goals) {
+        if cut.is_some_and(|r| r.goals == goals) {
             self.with_listed(ask)
         } else {
             self.with_needed(ask)
-        };
-        if let Some(step) = step
-            && step != Step::Moved
-        {
-            self.waits_outside.set(step == Step::WaitsOutside);
         }
-        step
     }
 
     /// Round `r` of [`step_for`](Self::step_for) over `needed`, until it
@@ -690,7 +674,6 @@ impl Evaluator {
                         went_on = true;
                     }
                     Step::Waits => {}
-                    Step::WaitsOutside => r.outside = true,
                 }
             }
             if r.left > 0 && out_of_time(went_on) {
@@ -698,19 +681,7 @@ impl Evaluator {
                 return None;
             }
         }
-        Some(if r.moved {
-            Step::Moved
-        } else if r.outside {
-            Step::WaitsOutside
-        } else {
-            Step::Waits
-        })
-    }
-
-    /// True if, in the last step that moved nothing, a needed node waited
-    /// for the outside ([`Step::WaitsOutside`]): the kernel stays up.
-    pub fn waits_outside(&self) -> bool {
-        self.waits_outside.get()
+        Some(if r.moved { Step::Moved } else { Step::Waits })
     }
 
     /// Tells `each` every node the goals need, inputs first ([`walk`]).

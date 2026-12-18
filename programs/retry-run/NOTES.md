@@ -6,8 +6,8 @@ KiB (`Files::ram_limit`, in the tool's setup): the write past it fails as when R
 kernel aborts the execution (`Process::abort`). An abort isn't a result
 of the run's inputs: the run has no status while it's retried (it isn't
 ready, and a wait for it goes on), and it's executed again after a
-backoff without any input changing; it waits for the outside meanwhile,
-which keeps the kernel up. The tool sets a short backoff and a limit
+backoff without any input changing; the backoff keeps the kernel up
+meanwhile. The tool sets a short backoff and a limit
 (`Tool::retry_backoff(50, 1_000, 2)`: 50 ms after the first abort in a
 row, doubling, two retries; the default is 5 s up to a minute, five
 retries). After the last retry the abort is the run's result: status

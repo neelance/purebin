@@ -519,7 +519,7 @@ impl Node for Subtree {
             _ => asked.insert((of, base.part(self.path))),
         };
         let Some(part) = part.clone().now_or_never() else {
-            return Step::WaitsOutside;
+            return Step::Waits;
         };
         *asked = None; // one that can't be had is asked for anew
         drop(asked);

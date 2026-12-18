@@ -238,21 +238,6 @@ fn step_goes_on_past_a_node_that_moved_quietly() {
 }
 
 #[test]
-fn step_waits_outside_only_if_nothing_moved() {
-    let l = log();
-    let a = node("a", l, &[]);
-    a.answer.set(Step::WaitsOutside);
-    let b = node("b", l, &[]);
-    b.answer.set(Step::Waits);
-    let e = evaluator(&[a, b]);
-    assert_eq!(e.step(), Step::WaitsOutside);
-    b.answer.set(Step::Moved);
-    assert_eq!(e.step(), Step::Moved);
-    a.answer.set(Step::Waits);
-    assert_eq!(e.step(), Step::Waits);
-}
-
-#[test]
 fn evaluation_advances_each_node_once_inputs_first() {
     let l = log();
     let a = node("a", l, &[]);
@@ -332,24 +317,12 @@ fn a_failed_node_is_not_advanced() {
 }
 
 #[test]
-fn evaluator_remembers_waiting_outside() {
+fn failures_name_the_node() {
     let l = log();
     let a = node("a", l, &[]);
-    a.answer.set(Step::WaitsOutside);
+    a.fails.set(true);
     let e: Evaluator = Evaluator::new();
     e.goal(a);
-    assert_eq!(e.step(), Step::WaitsOutside);
-    assert!(e.waits_outside());
-    // A step that moves keeps what the last one that didn't said.
-    let b = node("b", l, &[]);
-    e.goal(b);
-    assert_eq!(e.step(), Step::Moved);
-    assert!(e.waits_outside());
-    // One that moves nothing and doesn't wait outside clears it.
-    a.answer.set(Step::Waits);
-    assert_eq!(e.step(), Step::Waits);
-    assert!(!e.waits_outside());
-    a.fails.set(true);
     let mut said: Vec<String> = Vec::new();
     e.failures(&mut |why| said.push(why.to_string()));
     assert_eq!(said, ["a failed"]);

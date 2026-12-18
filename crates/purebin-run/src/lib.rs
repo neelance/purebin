@@ -335,7 +335,7 @@ impl Run {
     pub fn whole_outcome(&self) -> Result<(Result<(), Failure>, Tree), Step> {
         let (status, output) = self.outcome().ok_or(Step::Waits)?;
         match output.whole() {
-            Poll::Pending => Err(Step::WaitsOutside),
+            Poll::Pending => Err(Step::Waits),
             Poll::Ready(Ok(())) => Ok((status, output)),
             // It was made again, to another result.
             Poll::Ready(Err(Lost)) => Err(Step::Moved),
@@ -932,7 +932,7 @@ impl Node for Run {
             return self.moved();
         }
         if self.retrying() {
-            return Step::WaitsOutside; // its retry comes with the time
+            return Step::Waits; // its retry comes with the time
         }
         // A wait is over, or (`Fetching`) what it waited for is here.
         if !matches!(*self.state.borrow(), State::Waiting(flight) if flight.ready())
@@ -1040,7 +1040,7 @@ impl Node for Contents {
     }
     /// The action cache reads them.
     fn advance(&self) -> Step {
-        Step::WaitsOutside
+        Step::Waits
     }
 }
 
@@ -1054,7 +1054,7 @@ impl Node for Binary {
     }
     /// The action cache reads them.
     fn advance(&self) -> Step {
-        Step::WaitsOutside
+        Step::Waits
     }
 }
 

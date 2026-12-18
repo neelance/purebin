@@ -506,10 +506,12 @@ impl Subsystem for HostNet {
     }
 
     fn keeps_alive(&self) -> bool {
-        // Connections may come to the ports reachable from the host. A
-        // program waiting on an open connection says so itself
-        // (`Ctx::block_for_host`).
+        // Connections may come to the ports reachable from the host, and
+        // DNS answers for the hosts not resolved yet (each is asked at the
+        // next poll if it isn't yet). A program waiting on an open
+        // connection says so itself (`Ctx::block_for_host`).
         !self.inner.borrow().ports.is_empty()
+            || self.net.outbound.borrow().iter().any(|o| o.ips.is_none())
     }
 
     fn summary(&self) {

@@ -205,7 +205,7 @@ impl Node for AgainNode {
         };
         let answer = engine::engine().decide(&run.key(&given), &|_| None, Some(&mut start));
         match answer {
-            Answer::Asking(_) => return Step::WaitsOutside,
+            Answer::Asking(_) => return Step::Waits,
             Answer::Execute => {}
             _ => return Step::Waits, // another run with its key executes
         }

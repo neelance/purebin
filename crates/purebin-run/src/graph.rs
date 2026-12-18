@@ -13,12 +13,13 @@
 //! The machine knows none of this: while no thread can run, it asks its
 //! subsystems to act ([`Subsystem::idle`]: the evaluator's step) and polls
 //! the futures it was given (a wait answers once a step moved nothing).
-//! The kernel's decision to go on asks the evaluator too: whether a node
-//! waits for the outside ([`Subsystem::keeps_alive`]: the last step that
-//! moved nothing found one that said [`Step::WaitsOutside`]), and what
-//! failed when it can't ([`Subsystem::failed`]: the nodes behind a
-//! failure, exit code 105). The step is the only one, taken whatever the
-//! goals are, so that answer is always about the goals there are.
+//! The kernel's decision to go on asks the graph too: whether a retry is
+//! due later ([`Subsystem::keeps_alive`]), and what failed when it can't
+//! go on ([`Subsystem::failed`]: the nodes behind a failure, exit code
+//! 105). A node waiting for something outside the kernel (a download, the
+//! action cache's answer) doesn't keep it up itself: what it waits for
+//! does, the subsystem with that work in flight. So a node can't keep the
+//! kernel up with nothing coming.
 
 use alloc::boxed::Box;
 use alloc::collections::BTreeSet;
@@ -70,7 +71,7 @@ fn step() -> bool {
         let since_move = now - moved.get().unwrap_or(start);
         now - start >= SLICE_NS || (since_move >= YIELD_NS && cores::contended())
     });
-    !matches!(step, Some(Step::Waits | Step::WaitsOutside))
+    step != Some(Step::Waits)
 }
 
 impl Subsystem for Graph {
@@ -98,10 +99,9 @@ impl Subsystem for Graph {
         }
         moved
     }
-    /// A needed node waits for something outside (the last step that
-    /// moved nothing): a download waiting for DNS, a store path fetched.
+    /// A run's retry is due later ([`retry_at`]).
     fn keeps_alive(&self) -> bool {
-        self.evaluator.waits_outside()
+        !self.retries.borrow().is_empty()
     }
     /// Why each node the goals need failed, where a failure starts
     /// ([`Node::why_failed`]).
@@ -156,8 +156,7 @@ pub(crate) fn graph() -> &'static Evaluator {
 /// `run`, whose execution was aborted to be retried, asks again at
 /// `due_ms` (ms since boot): the graph's subsystem checks at each round of
 /// the kernel's idle work, at least every
-/// `purebin_duty::IDLE_POLL_NS`. Meanwhile the run waits
-/// for the outside, which keeps the kernel up while it's needed.
+/// `purebin_duty::IDLE_POLL_NS`, and keeps the kernel up meanwhile.
 pub(crate) fn retry_at(due_ms: u64, run: &'static Run) {
     graph();
     let g = GRAPH.get().expect("the graph is made");

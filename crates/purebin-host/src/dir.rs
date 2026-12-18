@@ -266,7 +266,7 @@ impl Node for Host {
         self.coming.borrow().is_none() && !self.lost.get()
     }
     fn advance(&self) -> Step {
-        Step::WaitsOutside
+        Step::Waits
     }
     fn failed(&self) -> bool {
         self.lost.get()

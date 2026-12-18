@@ -42,13 +42,21 @@ static OUTSIDE: Outside = Outside {
 impl Subsystem for Outside {
     fn poll(&self) -> bool {
         let asked = self.asked.take();
-        if !asked.is_empty() {
+        let answered = !asked.is_empty();
+        if answered {
             self.rounds.set(self.rounds.get() + 1);
         }
         for i in asked {
             self.answered[i].set(true);
         }
-        false // no thread to wake
+        answered
+    }
+    /// Asks are in flight: the kernel stays up for their answers.
+    fn keeps_alive(&self) -> bool {
+        let asked = self.asked.take();
+        let any = !asked.is_empty();
+        self.asked.set(asked);
+        any
     }
 }
 
@@ -64,7 +72,7 @@ impl Node for Ask {
     }
     fn advance(&self) -> Step {
         if self.asked.replace(true) {
-            return Step::WaitsOutside;
+            return Step::Waits;
         }
         let mut asked = OUTSIDE.asked.take();
         asked.push(self.i);

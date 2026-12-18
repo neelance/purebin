@@ -272,7 +272,7 @@ impl Node for ReadBack {
             _ => self.cache.stored_tree(&lookup, &self.tree.hash()),
         };
         let Poll::Ready(found) = found else {
-            return Step::WaitsOutside;
+            return Step::Waits;
         };
         *self.lookup.borrow_mut() = None;
         if !stored {

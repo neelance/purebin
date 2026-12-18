@@ -333,7 +333,7 @@ impl Node for Map {
         }
         let tree = self.input.tree();
         match tree.here() {
-            Poll::Pending => return Step::WaitsOutside,
+            Poll::Pending => return Step::Waits,
             Poll::Ready(Ok(())) => self.evaluate(&tree),
             Poll::Ready(Err(Lost)) => {
                 let why = Err(String::from("its input can't be had"));

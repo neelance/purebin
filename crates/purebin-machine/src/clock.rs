@@ -106,15 +106,19 @@ impl Drop for Until {
 }
 
 impl Subsystem for Timer {
+    /// Wakes the waits that came due: a change the graph's next step asks
+    /// about, as what waited may have been polled without a waker that
+    /// reaches anyone (a node asking a tree whether a file is here).
     fn poll(&self) -> bool {
         let now = uptime_ns();
         // Taken out before they wake: a wake may poll a wait again.
         let due: Vec<_> =
             self.waits.borrow_mut().extract_if(.., |_, (at, _)| *at <= now).collect();
+        let woke = !due.is_empty();
         for (_, (_, w)) in due {
             w.wake();
         }
-        false
+        woke
     }
     fn poll_at(&self) -> Option<u64> {
         self.waits.borrow().values().map(|(at, _)| *at).min()

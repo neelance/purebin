@@ -595,7 +595,7 @@ impl Node for Git {
         }
         match self.next() {
             Some(c) if self.step(c) => Step::Moved,
-            Some(_) => Step::WaitsOutside,
+            Some(_) => Step::Waits,
             None => Step::Waits,
         }
     }

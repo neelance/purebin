@@ -559,13 +559,13 @@ impl Node for Downloads {
 
     /// When a run ended, checks and stores what it fetched. When files are
     /// missing and a step asked for no new ones, starts a run. Until then
-    /// they wait outside the kernel, for DNS (the fetcher's hosts) or for
-    /// the fetcher's store paths; or, when more were asked for since the
+    /// they wait for DNS (the fetcher's hosts) or for the fetcher's store
+    /// paths, which keep the kernel up; or, when more were asked for since the
     /// last step, for a round in which every layer has asked (the store's
     /// idle work asks for more): that's a move ([`Step::MovedOn`]), so the
     /// kernel takes another round, and nothing is in flight to claim.
     fn advance(&self) -> Step {
-        use purebin_graph::Step::{Moved, MovedOn, Waits, WaitsOutside};
+        use purebin_graph::Step::{Moved, MovedOn, Waits};
         if self.running.get() {
             let (status, ran) = match self.run().whole_outcome() {
                 Ok(outcome) => outcome,
@@ -575,7 +575,7 @@ impl Node for Downloads {
             return Moved;
         }
         if self.looking() > 0 {
-            return WaitsOutside; // the cache answers
+            return Waits; // the cache answers
         }
         // What the cache had isn't the fetcher's.
         let before = self.queue.borrow().len();
@@ -591,7 +591,7 @@ impl Node for Downloads {
             return MovedOn;
         }
         if !self.net.outbound_resolved() {
-            return WaitsOutside;
+            return Waits;
         }
         // The fetcher itself comes from the store, out of the cache, loaded
         // now that a download needs it.
@@ -609,7 +609,7 @@ impl Node for Downloads {
             return Moved;
         }
         if !closures.iter().all(|c| c.ready()) {
-            return WaitsOutside;
+            return Waits;
         }
         self.start_run();
         Moved

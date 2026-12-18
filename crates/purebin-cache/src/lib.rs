@@ -1031,7 +1031,7 @@ impl Node for Session {
         self.lookup.borrow().as_ref().is_none_or(|l| !l.asking())
     }
     fn advance(&self) -> Step {
-        Step::WaitsOutside
+        Step::Waits
     }
 }
 

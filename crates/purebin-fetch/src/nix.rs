@@ -521,11 +521,7 @@ impl Node for Closure {
     /// closure waits for the downloads.
     fn advance(&self) -> Step {
         self.fetch();
-        if self.failed() {
-            Step::Waits
-        } else {
-            Step::WaitsOutside
-        }
+        Step::Waits
     }
 }
 
@@ -557,6 +553,14 @@ impl Subsystem for Nix {
             }
         }
         did
+    }
+    /// A closure asked for is on its way: its store paths are fetched in
+    /// the idle work.
+    fn keeps_alive(&self) -> bool {
+        self.closures
+            .borrow()
+            .iter()
+            .any(|c| c.asked.get() && !matches!(c.state.get(), Phase::Done | Phase::Failed))
     }
 }
 
