@@ -1051,9 +1051,10 @@ fn level2(l1: &[u8], shape: &[u8], reads: &[ReadSet]) -> Vec<u8> {
 /// The version of how [`ac_key`] encodes a key's parts, and of what a
 /// record promises: the contents of an output, or of a part of it, are
 /// stored under its own hash once used, and a part's `(hash, path)` record
-/// holds that hash. A key made in another
-/// version is another key, so its record is a miss, never misread.
-const KEYS: &str = "contents stored once used";
+/// holds that hash; a manifest is `purebin_cache_format`'s, a link's
+/// target ended by a NUL. A key made in another version is another key,
+/// so its record is a miss, never misread.
+const KEYS: &str = "a link's target ended by a NUL";
 
 /// The key (hex) in `ac` of a record of kind `kind` about `parts`: the
 /// hash of [`KEYS`], the kind and the parts, each after its length, so

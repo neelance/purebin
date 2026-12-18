@@ -10,7 +10,8 @@
 //! by tabs and the path last (it may hold tabs itself):
 //!
 //! - `d <path>`: a directory;
-//! - `l <target> <path>`: a symbolic link;
+//! - `l <target>\0<path>`: a symbolic link, its target ended by a NUL
+//!   (which no name holds), since both may hold tabs;
 //! - `f <blob> <path>`: a file larger than [`PACKED`], its own blob;
 //! - `p <file> <pack> <offset> <path>`: a smaller file, its own reference
 //!   and where it is in its pack (`<pack>` and `<offset>` separated by a
@@ -153,7 +154,13 @@ impl<'a> Line<'a> {
         let f: Vec<&[u8]> = line.splitn(fields(line), |&b| b == b'\t').collect();
         Some(match f[..] {
             [b"d", path] => Line::Dir { path },
-            [b"l", target, path] => Line::Link { target, path },
+            [b"l", link] => {
+                let at = link.iter().position(|&b| b == 0)?;
+                Line::Link {
+                    target: &link[..at],
+                    path: &link[at + 1..],
+                }
+            }
             [b"f", blob, path] => Line::File {
                 blob: Ref::parse(blob)?,
                 path,
@@ -179,7 +186,7 @@ impl<'a> Line<'a> {
     pub fn text(&self) -> Vec<u8> {
         match self {
             Line::Dir { path } => [&b"d\t"[..], path].concat(),
-            Line::Link { target, path } => [&b"l\t"[..], target, b"\t", path].concat(),
+            Line::Link { target, path } => [&b"l\t"[..], target, b"\0", path].concat(),
             Line::File { blob, path } => [&b"f\t"[..], &blob.text(), b"\t", path].concat(),
             Line::Packed {
                 file,
@@ -210,22 +217,28 @@ impl<'a> Line<'a> {
 }
 
 /// How many tab-separated fields a manifest line of its kind has: `d`
-/// and its path; `l`, `f` or `c`, one reference or target, and the path;
-/// `p`, the file's reference, its pack's and the offset, and the path.
-/// The path is the last, and may hold tabs.
+/// and its path; `l`, its target and path, ended by a NUL; `f` or `c`, one
+/// reference, and the path; `p`, the file's reference, its pack's and the
+/// offset, and the path. The path is the last, and may hold tabs.
 fn fields(line: &[u8]) -> usize {
     match line.first() {
-        Some(b'd') => 2,
+        Some(b'd' | b'l') => 2,
         Some(b'p') => 4,
         _ => 3,
     }
 }
 
-/// A manifest line's path: its last field, also of a damaged line.
+/// A manifest line's path: its last field (of a link's, after the NUL),
+/// also of a damaged line.
 pub fn line_path(line: &[u8]) -> &[u8] {
-    line.splitn(fields(line), |&b| b == b'\t')
+    let last = line
+        .splitn(fields(line), |&b| b == b'\t')
         .last()
-        .unwrap_or(&[])
+        .unwrap_or(&[]);
+    match line.first() {
+        Some(b'l') => last.splitn(2, |&b| b == 0).last().unwrap_or(&[]),
+        _ => last,
+    }
 }
 
 /// A tree's entry, for [`tree_lines`].

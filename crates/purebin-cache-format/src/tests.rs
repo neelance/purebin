@@ -129,7 +129,7 @@ fn every_kind_of_line_reads_back_as_written() {
         texts(&lines.iter().map(Line::text).collect::<Vec<_>>()),
         [
             "d\tsrc".into(),
-            "l\t../lib\tsrc/lib".into(),
+            "l\t../lib\0src/lib".into(),
             format!("f\t{} 1\tsrc/big\twith a tab", hex(&sha(b"a"))),
             format!(
                 "p\t{} 1\t{} 1 4096\tsrc/small",
@@ -170,7 +170,7 @@ fn a_tree_is_its_lines_in_path_order() {
         [
             "d\ta".into(),
             format!("f\t{} {}\ta/big", hex(&sha(&big)), big.len()),
-            "l\tone\ta/link".into(),
+            "l\tone\0a/link".into(),
             format!("p\t{} 1\t{pack} 0\ta/one", hex(&sha(b"1"))),
             "d\tb".into(),
             format!("p\t{} 1\t{pack} 1\tb/two", hex(&sha(b"2"))),
@@ -315,7 +315,7 @@ fn a_part_is_the_lines_under_its_path() {
         "d\tsrc".into(),
         "d\tsrc/lib".into(),
         format!("p\t{a} 1\t{b} 9 0\tsrc/lib/x"),
-        "l\tx\tsrc/lib/y".into(),
+        "l\tx\0src/lib/y".into(),
         format!("f\t{a} 1\tsrc/main"),
         "d\tsrcs".into(),
         format!("f\t{b} 1\tsrcs/other"),
@@ -327,7 +327,7 @@ fn a_part_is_the_lines_under_its_path() {
         [
             "d\tlib".into(),
             format!("p\t{a} 1\t{b} 9 0\tlib/x"),
-            "l\tx\tlib/y".into(),
+            "l\tx\0lib/y".into(),
             format!("f\t{a} 1\tmain"),
         ]
     );
@@ -337,4 +337,18 @@ fn a_part_is_the_lines_under_its_path() {
     assert_eq!(cut(&lines, b"").map(|(p, _)| p.len()), Some(7));
     assert_eq!(cut(&lines, b"src/main"), None, "a file isn't a directory");
     assert_eq!(cut(&lines, b"nothing"), None);
+}
+
+#[test]
+fn a_link_target_may_hold_tabs() {
+    let line = Line::Link {
+        target: b"a\tb",
+        path: b"dir/c\td",
+    };
+    let text = line.text();
+    assert_eq!(text, b"l\ta\tb\0dir/c\td");
+    assert_eq!(Line::parse(&text), Some(line));
+    assert_eq!(line_path(&text), b"dir/c\td");
+    // A link's line without its NUL is damaged.
+    assert_eq!(Line::parse(b"l\ta\tb"), None);
 }
