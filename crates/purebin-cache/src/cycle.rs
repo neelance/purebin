@@ -59,13 +59,20 @@ enum Stage {
     Done,
 }
 
-/// Something read for a lookup: entry `path` in its `got`, the blob
+/// Something read for lookups: entry `path` in their `got`, the blob
 /// `hash` of `size` bytes (a blob's own, or a large record's).
 struct Target {
-    lookup: Rc<Lookup>,
+    lookups: Vec<Rc<Lookup>>,
     path: Vec<u8>,
     hash: Vec<u8>,
     size: u64,
+}
+
+impl Target {
+    /// True if a program that opened its file waits for it.
+    fn on_demand(&self) -> bool {
+        self.lookups.iter().any(|l| l.on_demand.get())
+    }
 }
 
 /// What a call of the round in flight is for.
@@ -79,9 +86,9 @@ enum Then {
     WroteRecord(Vec<u8>),
     /// A blob written with ByteStream: its path and size.
     Streamed(Vec<u8>, u64),
-    Record(Rc<Lookup>, Vec<u8>),
+    Record(Vec<Rc<Lookup>>, Vec<u8>),
     /// A file fetched (`url/<url>`).
-    Fetched(Rc<Lookup>, Vec<u8>),
+    Fetched(Vec<Rc<Lookup>>, Vec<u8>),
     Blobs(Vec<Target>),
     Stream(Target),
 }
@@ -399,43 +406,54 @@ impl Cache {
                 Stage::Check => self.check(c, &mut calls),
                 Stage::Write => self.write_round(c, &mut calls),
                 Stage::Read => {
-                    let lookups = mem::take(&mut *self.lookups.borrow_mut());
-                    let mut targets = Vec::new();
-                    for l in lookups {
+                    // Each entry once, for all the lookups that want it.
+                    let mut wanted: Vec<(Vec<u8>, u64, Vec<Rc<Lookup>>)> = Vec::new();
+                    let mut at: BTreeMap<Vec<u8>, usize> = BTreeMap::new();
+                    for l in mem::take(&mut *self.lookups.borrow_mut()) {
                         for (path, size) in mem::take(&mut *l.want.borrow_mut()) {
                             l.want_sizes.borrow_mut().insert(path.clone(), size);
-                            if let Some(url) = path.strip_prefix(b"url/") {
-                                let mut body = Vec::new();
-                                remote::frame_bytes(&mut body, url);
-                                calls.push(Call {
-                                    path: remote::FETCH,
-                                    body,
-                                    unzstd: 0,
-                                });
-                                c.then.push(Then::Fetched(l.clone(), path));
-                                continue;
-                            }
-                            match path.strip_prefix(b"ac/") {
-                                Some(key) => {
-                                    let req = msg::GetActionResultRequest {
-                                        action_digest: Some(remote::record_digest(key)),
-                                        inline_stdout: true,
-                                    };
-                                    calls.push(call(remote::GET_RESULT, &req));
-                                    c.then.push(Then::Record(l.clone(), path));
-                                }
+                            match at.get(&path) {
+                                Some(&i) => wanted[i].2.push(l.clone()),
                                 None => {
-                                    let hash = path.strip_prefix(b"cas/").unwrap_or(&path).to_vec();
-                                    targets.push(Target {
-                                        lookup: l.clone(),
-                                        path,
-                                        hash,
-                                        size,
-                                    });
+                                    at.insert(path.clone(), wanted.len());
+                                    wanted.push((path, size, alloc::vec![l.clone()]));
                                 }
                             }
                         }
                         c.lookups.push(l);
+                    }
+                    let mut targets = Vec::new();
+                    for (path, size, lookups) in wanted {
+                        if let Some(url) = path.strip_prefix(b"url/") {
+                            let mut body = Vec::new();
+                            remote::frame_bytes(&mut body, url);
+                            calls.push(Call {
+                                path: remote::FETCH,
+                                body,
+                                unzstd: 0,
+                            });
+                            c.then.push(Then::Fetched(lookups, path));
+                            continue;
+                        }
+                        match path.strip_prefix(b"ac/") {
+                            Some(key) => {
+                                let req = msg::GetActionResultRequest {
+                                    action_digest: Some(remote::record_digest(key)),
+                                    inline_stdout: true,
+                                };
+                                calls.push(call(remote::GET_RESULT, &req));
+                                c.then.push(Then::Record(lookups, path));
+                            }
+                            None => {
+                                let hash = path.strip_prefix(b"cas/").unwrap_or(&path).to_vec();
+                                targets.push(Target {
+                                    lookups,
+                                    path,
+                                    hash,
+                                    size,
+                                });
+                            }
+                        }
                     }
                     read_blobs(targets, &mut calls, &mut c.then);
                 }
@@ -782,7 +800,7 @@ impl Cache {
                         let size = d.size_bytes as u64;
                         self.count_result(Some(0)); // its bytes come as contents
                         c.follow.push(Target {
-                            lookup: l,
+                            lookups: l,
                             path,
                             hash: d.hash.into_bytes(),
                             size,
@@ -836,8 +854,9 @@ impl Cache {
                     );
                 }
                 let mut responses = r.map(|r| r.responses).unwrap_or_default();
-                // Another lookup's target may be the same blob: each but the
-                // last to want it gets a copy, the last takes the bytes.
+                // Two targets may be the same blob (a large record's and an
+                // entry's): each but the last gets a copy, the last takes
+                // the bytes.
                 let last: Vec<bool> = (0..targets.len())
                     .map(|i| !targets[i + 1..].iter().any(|u| u.hash == targets[i].hash))
                     .collect();
@@ -859,7 +878,7 @@ impl Cache {
                         true => mem::take(&mut r.data),
                         false => r.data.clone(),
                     });
-                    self.count_blob(data.as_ref().map(Vec::len), t.lookup.on_demand.get());
+                    self.count_blob(data.as_ref().map(Vec::len), t.on_demand());
                     done(t, data);
                 }
             }
@@ -885,7 +904,7 @@ impl Cache {
                         None
                     }
                 };
-                self.count_blob(data.as_ref().map(Vec::len), t.lookup.on_demand.get());
+                self.count_blob(data.as_ref().map(Vec::len), t.on_demand());
                 done(t, data);
             }
         }
@@ -961,13 +980,16 @@ fn done(t: Target, data: Option<Vec<u8>>) {
         }
         ok
     });
-    got(&t.lookup, t.path, data);
+    got(&t.lookups, t.path, data);
 }
 
-/// Entry `path` of lookup `l` read; `None` if it's not there.
-fn got(l: &Rc<Lookup>, path: Vec<u8>, data: Option<Vec<u8>>) {
-    l.want_sizes.borrow_mut().remove(&path);
-    l.got.borrow_mut().insert(path, data.map(Rc::new));
+/// Entry `path` of lookups `ls` read; `None` if it's not there.
+fn got(ls: &[Rc<Lookup>], path: Vec<u8>, data: Option<Vec<u8>>) {
+    let data = data.map(Rc::new);
+    for l in ls {
+        l.want_sizes.borrow_mut().remove(&path);
+        l.got.borrow_mut().insert(path.clone(), data.clone());
+    }
 }
 
 /// A ByteStream upload's UUID (one per upload), from the blob's hash and a
