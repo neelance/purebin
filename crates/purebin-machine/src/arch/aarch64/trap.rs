@@ -6,12 +6,14 @@ use core::fmt;
 use crate::cores;
 use crate::process::{Addr, Label};
 use crate::line::Line;
-use crate::{domain, exit, irq, klog, kstack, mmu, process, syscall, thread};
+use crate::program_trap::{self, Trap};
+use crate::{exit, klog, kstack, mmu, process};
 
 /// The signals a program's fault kills it with, as Linux's.
 const SIGILL: u32 = 4;
 const SIGTRAP: u32 = 5;
 const SIGBUS: u32 = 7;
+const SIGFPE: u32 = 8;
 const SIGSEGV: u32 = 11;
 
 /// Registers saved on every exception. Layout is shared with the assembly below.
@@ -318,43 +320,16 @@ fn fatal_trap(kind: u64, esr: u64, far: u64, frame: &mut TrapFrame) -> ! {
 /// A handler that needs the kernel lock as well takes it
 /// (`syscall::dispatch`).
 fn program_trap(kind: u64, esr: u64, far: u64, frame: &mut TrapFrame) {
-    domain::enter(thread::current_domain());
-    match kind {
-        // Its process ended meanwhile, by another core: on to another
-        // thread.
-        8 if thread::current_gone() => thread::schedule_if_needed(frame),
-        8 if (esr >> 26) & 0x3f == EC_SVC64 => syscall::dispatch(frame),
-        // First touch of a demand-zero page (anonymous mmap): map it and retry.
-        8 if is_translation_fault(esr) && mmu::fault_in(far as usize) => {}
-        // First write to a shared page (embedded code or data): copy it and retry.
-        8 if is_permission_fault(esr) && mmu::copy_on_write(far as usize) => {}
-        // A fault: its process is killed by the signal Linux would send
-        // (its handlers aren't run). That ends the process only: the
-        // kernel's exit code comes from its jobs, which may be that
-        // process's status, a graph's run that failed, or neither.
-        8 => {
-            let signal = report_fault("program crashed", esr, far, frame);
-            // Ending a process needs the kernel lock; while this waited
-            // for it, another core may have ended the process already.
-            if domain::upgrade() || !thread::current_gone() {
-                process::current_process().kill(signal);
-            }
-            thread::schedule_if_needed(frame);
-        }
-        // An interrupt while a program ran (the kernel runs with them masked).
-        _ => irq::handle(frame),
-    }
-    // The timer is armed for the slice's end or this core's earliest
-    // deadline. Only a switch starts a slice or adds a deadline (a thread
-    // blocks on its own core, which then switches), and it arms the timer
-    // itself. Anything else that touched the timer (its interrupt, a wait
-    // for a lock, `irq::drain`) leaves it unkept: armed again here. A
-    // timer that goes off early (a deadline gone, a slice renewed) is armed
-    // again then.
-    if !cores::timer_kept() {
-        thread::arm_timer();
-    }
-    domain::leave();
+    let trap = match kind {
+        8 if (esr >> 26) & 0x3f == EC_SVC64 => Trap::Syscall,
+        8 if is_translation_fault(esr) => Trap::NotMapped(far as usize),
+        8 if is_permission_fault(esr) => Trap::WriteDenied(far as usize),
+        8 => Trap::Fault,
+        _ => Trap::Interrupt,
+    };
+    program_trap::handle(trap, frame, |f| {
+        report_fault("program crashed", esr, far, f)
+    });
 }
 
 /// Instruction or data abort from EL0 because the page isn't mapped.
@@ -414,6 +389,7 @@ fn report_fault(what: &str, esr: u64, far: u64, f: &TrapFrame) -> u32 {
         0x00 | 0x0e | 0x18 => SIGILL,
         0x22 | 0x26 => SIGBUS,
         0x24 | 0x25 if iss & 0x3f == 0x21 => SIGBUS,
+        0x2c => SIGFPE,
         0x3c => SIGTRAP,
         _ => SIGSEGV,
     }

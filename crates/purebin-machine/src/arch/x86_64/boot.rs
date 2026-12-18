@@ -11,14 +11,14 @@
 //! them through protected mode to long mode on boot's table, as
 //! `_start32` does, to `__purebin_ap_long`, which takes the kernel's
 //! table, the core's index (in the order they come), its stack and its
-//! [`PerCore`], and runs [`__purebin_secondary_main`].
+//! [`PerCore`], and runs `__purebin_secondary_main` (`crate::boot`).
 
 use core::arch::global_asm;
 use core::sync::atomic::AtomicU64;
 
 use super::PerCore;
 use crate::cores::MAX_CORES;
-use crate::{Kernel, cores, domain, exit_code, goals, irq, kernel, kstack, mmu, thread, trap};
+use crate::{cores, irq, kstack, mmu, trap};
 
 /// Where the other cores start (real mode: a page below 1 MiB, free RAM
 /// after boot), as the start-up interrupt's vector names it.
@@ -210,11 +210,6 @@ __purebin_ap_end:
     options(att_syntax)
 );
 
-unsafe extern "Rust" {
-    /// Defined by the program crate with `purebin_machine::entry!`.
-    fn __purebin_setup(k: &'static mut Kernel);
-}
-
 #[unsafe(no_mangle)]
 extern "C" fn __purebin_kmain() -> ! {
     super::measure_tsc();
@@ -224,27 +219,7 @@ extern "C" fn __purebin_kmain() -> ! {
     trap::init();
     mmu::init();
     irq::init();
-    // From here on, the kernel runs under its lock.
-    cores::lock();
-    crate::random::init();
-    crate::clock::init();
-    // SAFETY: `__purebin_setup` is the harness's `setup`, defined by
-    // `entry!` with this signature; it runs once, here.
-    unsafe { __purebin_setup(kernel::handle()) };
-    let k = kernel::get();
-    kernel::freeze();
-    if k.processes.get(0).is_none()
-        && k.subsystems.get(0).is_none()
-        && let Some(result) = exit_code::code()
-    {
-        crate::exit(crate::exit::code(result));
-    }
-    goals::begin();
-    start_cores();
-    cores::unlock();
-    let frame = thread::first_runnable();
-    domain::leave();
-    trap::enter_user(frame)
+    crate::boot::main()
 }
 
 /// Copies the other cores' trampoline to [`AP_BASE`], while boot's table
@@ -264,7 +239,7 @@ fn copy_trampoline() {
 
 /// Starts the other cores, each with its stack and index ready for
 /// `__purebin_ap_long`. They wait for the kernel lock.
-fn start_cores() {
+pub(crate) fn start_cores() {
     if cores::count() == 1 {
         return;
     }
@@ -278,16 +253,4 @@ fn start_cores() {
         }
     }
     irq::start_others((AP_BASE >> 12) as u8);
-}
-
-/// A core other than the boot core, on the kernel's table: it sets up its
-/// traps and interrupts, then runs threads like the boot core.
-#[unsafe(no_mangle)]
-extern "C" fn __purebin_secondary_main(_core: usize) -> ! {
-    trap::init_core();
-    mmu::init_core();
-    irq::init_core();
-    let frame = thread::first_runnable();
-    domain::leave();
-    trap::enter_user(frame)
 }

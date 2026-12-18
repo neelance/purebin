@@ -19,7 +19,8 @@ use super::{PER_CORE, PerCore, cpuid, rdmsr, wrmsr};
 use crate::cores::{self, MAX_CORES};
 use crate::line::Line;
 use crate::process::{Addr, Label};
-use crate::{domain, exit, irq, klog, kstack, mmu, process, syscall, thread};
+use crate::program_trap::{self, Trap};
+use crate::{exit, irq, klog, kstack, mmu, process};
 
 /// The signals a program's fault kills it with, as Linux's.
 const SIGTRAP: u32 = 5;
@@ -521,42 +522,15 @@ fn fatal_trap(frame: &TrapFrame) -> ! {
 /// A handler that needs the kernel lock as well takes it
 /// (`syscall::dispatch`).
 fn program_trap(frame: &mut TrapFrame) {
-    domain::enter(thread::current_domain());
-    let v = frame.vector;
-    let error = frame.error;
-    match v {
-        // Its process ended meanwhile, by another core: on to another
-        // thread.
-        _ if (v < 32 || v == SYSCALL) && thread::current_gone() => {
-            thread::schedule_if_needed(frame)
-        }
-        SYSCALL => syscall::dispatch(frame),
-        // First touch of a demand-zero page (anonymous mmap): map it and
-        // retry. First write to a shared page (embedded code or data):
-        // copy it and retry.
-        PAGE_FAULT if error & 1 == 0 && mmu::fault_in(cr2() as usize) => {}
-        PAGE_FAULT if error & 3 == 3 && mmu::copy_on_write(cr2() as usize) => {}
-        // A fault: its process is killed by the signal Linux would send
-        // (its handlers aren't run). That ends the process only: the
-        // kernel's exit code comes from its jobs.
-        0..32 => {
-            let signal = report_fault("program crashed", frame);
-            // Ending a process needs the kernel lock; while this waited
-            // for it, another core may have ended the process already.
-            if domain::upgrade() || !thread::current_gone() {
-                process::current_process().kill(signal);
-            }
-            thread::schedule_if_needed(frame);
-        }
-        // An interrupt while a program ran (the kernel runs with them off).
-        _ => irq::handle(frame),
-    }
-    // As on AArch64: the timer is armed again unless only the scheduler
-    // touched it since it armed it.
-    if !cores::timer_kept() {
-        thread::arm_timer();
-    }
-    domain::leave();
+    let (v, error) = (frame.vector, frame.error);
+    let trap = match v {
+        SYSCALL => Trap::Syscall,
+        PAGE_FAULT if error & 1 == 0 => Trap::NotMapped(cr2() as usize),
+        PAGE_FAULT if error & 3 == 3 => Trap::WriteDenied(cr2() as usize),
+        0..32 => Trap::Fault,
+        _ => Trap::Interrupt,
+    };
+    program_trap::handle(trap, frame, |f| report_fault("program crashed", f));
 }
 
 fn cr2() -> u64 {
