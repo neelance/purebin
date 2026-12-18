@@ -25,11 +25,6 @@ Reference paths are relative to the upstream repositories:
 
 ## Memory
 
-- **A write to a big file checks every page.** `Bytes::set_len` and a
-  `Ram` file's copy-on-write ask whether anyone else holds any of its
-  frames, so a file written in many small chunks is quadratic. The
-  assertion needs only the pages written; copy-on-write could use a
-  per-file count of outside holders.
 - **A small region table instead of `LazyRegions`** (`mmu.rs`), which can
   only merge ranges: a fixed array of `(start, end, kind)` with a split
   helper and an `is_free(range)` query. It would allow honoring `mmap`
