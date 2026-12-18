@@ -29,16 +29,14 @@
 //! tree's identity (as `whole`). Checking it again is one comparison and
 //! needs no contents, and any change in it is a change.
 //!
-//! [`Reads::changed`] asks the file system again for each path and names
-//! the first that differs. If two observations of the same path in one
-//! run already differ, it changed while the program ran, and counts as
-//! changed.
+//! Only the inputs are tracked, the variables ([`Var`](super::Var): a
+//! source, an output, a host directory's trees) under the program's layer:
+//! its own writes would count as changes.
 //!
-//! Track only file systems the program reads, those under its layer: its
-//! own writes would count as changes.
-//!
-//! For a variable ([`Var`](super::Var): a source, an output, a host
-//! directory's trees), [`changed`](Reads::changed) re-reads only when it
+//! [`Reads::changed`] looks up each path again in the variable's tree as
+//! it is now, and names the first that differs. If two observations of the
+//! same path in one run already differ, it changed while the program ran,
+//! and counts as changed. It re-reads only when the variable
 //! holds another tree than the one in which everything was last found as
 //! observed (at first, the one the run was given): an unchanged tree
 //! can't differ. Of another tree, it re-reads only what is under a
@@ -56,11 +54,11 @@ use core::cell::{Cell, OnceCell, RefCell};
 use core::{ptr, str};
 
 use purebin_machine::hash;
-use purebin_machine::hash::{Sha256, sha256};
+use purebin_machine::hash::sha256;
 use purebin_machine::syscall::Errno;
 
-use super::{Access, FileSystem, Miss, Tree, Use, under};
-use crate::fd::{OpenFile, S_IFDIR, S_IFLNK, Stat};
+use super::{FileSystem, Tree, Use, under};
+use crate::fd::{OpenFile, S_IFDIR, S_IFLNK, S_IFMT, Stat};
 
 /// What was seen of one path. `None`: not observed that way.
 #[derive(Clone, Default, PartialEq)]
@@ -81,9 +79,8 @@ struct Seen {
 
 /// The reads of one program from one file system.
 pub struct Reads {
+    /// The run's view of `var`.
     fs: &'static dyn FileSystem,
-    /// Where changes are looked for: what `fs` is a per-run view of, or `fs`.
-    latest: &'static dyn FileSystem,
     /// Where the file system is mounted (normalized), for reports.
     at: Vec<u8>,
     /// What this run observed itself. A path here holds all that was seen
@@ -95,14 +92,14 @@ pub struct Reads {
     /// A path observed differently twice in this run.
     inconsistent: RefCell<Option<Vec<u8>>>,
     /// What shows the variable to the run.
-    shows: Option<&'static super::var::Shows>,
+    shows: &'static super::var::Shows,
     /// How often [`changed`](Reads::changed) compared every path with
     /// the file system, for tests and the summary.
     rechecks: Cell<u32>,
     /// How many paths those checks observed again. The rest were under
     /// what's the same in both trees.
     rereads: Cell<u32>,
-    var: Option<&'static dyn super::Var>,
+    var: &'static dyn super::Var,
     /// `var`'s tree when everything was last found as observed; at a run's
     /// start, the one the run was given.
     verified: RefCell<Option<Tree>>,
@@ -117,19 +114,15 @@ impl Reads {
     #[doc(hidden)]
     pub const FORMAT: &'static str = "root names";
 
-    /// The reads from `fs`, a per-run view of `latest` or `latest`
-    /// itself, mounted at `at`; of `var` shown by `shows`, if it's a
-    /// variable.
+    /// The reads from `var` mounted at `at`, shown by `shows` as `fs`.
     pub(super) fn new(
         fs: &'static dyn FileSystem,
-        latest: &'static dyn FileSystem,
-        var: Option<(&'static dyn super::Var, &'static super::var::Shows)>,
+        var: &'static dyn super::Var,
+        shows: &'static super::var::Shows,
         at: &[u8],
     ) -> &'static Reads {
-        let (var, shows) = (var.map(|v| v.0), var.map(|v| v.1));
         let reads: &'static Reads = Box::leak(Box::new(Reads {
             fs,
-            latest,
             at: at.to_vec(),
             seen: RefCell::default(),
             base: RefCell::default(),
@@ -209,8 +202,8 @@ impl Reads {
         if self.used.replace(true) {
             return;
         }
-        if let (Some(var), Some(tree)) = (self.var, self.shows.and_then(|s| s.bound_tree())) {
-            var.used(&tree, b"", Use::Contents);
+        if let Some(tree) = self.shows.bound_tree() {
+            self.var.used(&tree, b"", Use::Contents);
         }
     }
 
@@ -219,10 +212,10 @@ impl Reads {
     /// counts as a read of all of it: its tree's identity, recorded once,
     /// and nothing else.
     fn as_one(&self) -> bool {
-        if !self.var.is_some_and(|v| v.as_one()) {
+        if !self.var.as_one() {
             return false;
         }
-        let identity = self.shows.map_or([0; 32], |s| s.tree().identity());
+        let identity = self.shows.tree().identity();
         self.note(b"", identity, |s| &mut s.whole);
         true
     }
@@ -231,7 +224,7 @@ impl Reads {
     /// and nothing else. Asked at each read: a live mount may show another
     /// tree meanwhile.
     fn named(&self) -> bool {
-        let Some(id) = self.shows.and_then(|s| name_identity(&s.tree())) else {
+        let Some(id) = name_identity(&self.shows.tree()) else {
             return false;
         };
         self.note(b"", id, |s| &mut s.id);
@@ -272,11 +265,10 @@ impl Reads {
         }
         let dir = file.stat().file_type() == S_IFDIR;
         let hash = if dir {
-            listing_hash(self.fs, node)
+            let names = self.fs.children(node);
+            listing_hash(names.iter().map(|(n, _)| &n[..]))
         } else {
-            self.fs
-                .content_hash(node)
-                .unwrap_or_else(|| contents_hash(&**file))
+            self.fs.content_hash(node).expect("a tree's file has its SHA-256")
         };
         self.note(path, hash, |s| &mut s.contents);
     }
@@ -298,10 +290,8 @@ impl Reads {
         }
         // A variable still holding the tree in which everything was last
         // found as observed: nothing can differ.
-        let tree = self.var.map(|v| v.tree());
-        if let (Some(t), Some(v)) = (&tree, &*self.verified.borrow())
-            && t.is(v)
-        {
+        let tree = self.var.tree();
+        if self.verified.borrow().as_ref().is_some_and(|v| tree.is(v)) {
             return None;
         }
         self.rechecks.set(self.rechecks.get() + 1);
@@ -316,19 +306,19 @@ impl Reads {
                 if same.as_ref().is_some_and(|s| under(path, s)) {
                     return false;
                 }
-                if let (Some(b), Some(t)) = (&base, &tree)
-                    && let Some(n) = b.same_from(t, path)
+                if let Some(b) = &base
+                    && let Some(n) = b.same_from(&tree, path)
                 {
                     same = Some(path[..n].to_vec());
                     return false;
                 }
                 self.rereads.set(self.rereads.get() + 1);
-                let seen = observe(self.latest, Some(self.latest), tree.as_ref(), path, was);
+                let seen = observe(&tree, path, was);
                 seen.as_ref() != Some(was)
             })
             .map(|(path, _)| self.full(&path));
         if changed.is_none() {
-            *self.verified.borrow_mut() = tree;
+            *self.verified.borrow_mut() = Some(tree);
         }
         changed
     }
@@ -354,7 +344,7 @@ impl Reads {
         *self.inconsistent.borrow_mut() = None;
         // What it reads holds in the tree the run was given (bound before
         // this).
-        *self.verified.borrow_mut() = self.shows.and_then(|s| s.bound_tree());
+        *self.verified.borrow_mut() = self.shows.bound_tree();
     }
 
     /// Takes on what `set` observed, as if this run had: a run continuing
@@ -426,7 +416,6 @@ impl Reads {
     #[doc(hidden)]
     pub fn values_in(var: &dyn super::Var, shape: &[u8]) -> Option<ReadSet> {
         let tree = var.tree();
-        let view = tree.view();
         let mut now = Vec::new();
         for line in shape.split(|&b| b == b'\n').filter(|l| !l.is_empty()) {
             let f: Vec<&[u8]> = line.split(|&b| b == b'\t').collect();
@@ -443,7 +432,7 @@ impl Reads {
                 whole: on(whole).then_some([0; 32]),
             };
             let path = unfield(path)??;
-            let seen = observe(&view, None, Some(&tree), &path, &way)?;
+            let seen = observe(&tree, &path, &way)?;
             now.push((path, seen)); // sorted, as the shape is
         }
         Some(ReadSet::new(now))
@@ -488,11 +477,10 @@ impl ReadSet {
     /// fetched.
     pub fn holds_in(&self, var: &dyn super::Var) -> bool {
         let tree = var.tree();
-        let view = tree.view();
         self.0
             .seen
             .iter()
-            .all(|(path, was)| observe(&view, None, Some(&tree), path, was).as_ref() == Some(was))
+            .all(|(path, was)| observe(&tree, path, was).as_ref() == Some(was))
     }
 
     /// The set as text for the cache, one line per path, sorted. Each line
@@ -553,58 +541,39 @@ fn name_identity(tree: &Tree) -> Option<Vec<u8>> {
     tree.name().map(|name| [&b"name:"[..], name].concat())
 }
 
-/// `path` as `fs`, a view of `tree` if there is one, has it now, in the
-/// ways `was` observed it; by the tree's identity alone if it was observed
-/// as a whole.
-/// `lasting` is `fs` itself if it lives for the run: then its files
-/// without [`contents`](FileSystem::contents) can be opened to hash them.
-/// `None` if a directory it needs isn't here: what is there isn't known,
-/// so it doesn't count as what was observed.
-fn observe(
-    fs: &dyn FileSystem,
-    lasting: Option<&'static dyn FileSystem>,
-    tree: Option<&Tree>,
-    path: &[u8],
-    was: &Seen,
-) -> Option<Seen> {
+/// `path` as `tree` has it now, in the ways `was` observed it; by the
+/// tree's identity alone if it was observed as a whole. `None` if the tree
+/// isn't here: what is there isn't known, so it doesn't count as what was
+/// observed.
+fn observe(tree: &Tree, path: &[u8], was: &Seen) -> Option<Seen> {
     let mut now = Seen::default();
     if was.whole.is_some() {
-        now.whole = Some(tree.map_or([0; 32], Tree::identity));
+        now.whole = Some(tree.identity());
         return Some(now);
     }
     if was.id.is_some() {
-        now.id = tree.and_then(name_identity);
+        now.id = name_identity(tree);
         return Some(now);
     }
-    let node = match fs.lookup(path) {
-        Ok(node) => Ok(node),
-        Err(Miss::Errno(e)) => Err(e),
-        Err(Miss::Contents(_)) => return None,
+    let found = tree.found(path)?;
+    let Ok(found) = found else {
+        if was.kind.is_some() {
+            now.kind = Some(0);
+        }
+        return Some(now);
     };
+    let (mode, size) = found.mode_size();
     if was.kind.is_some() {
-        now.kind = kind_of(fs, node);
+        now.kind = Some(mode & S_IFMT);
     }
-    let Ok(node) = node else { return Some(now) };
-    let st = fs.stat(node);
     if was.meta.is_some() {
-        now.meta = Some((st.mode, st.size));
+        now.meta = Some((mode, size));
     }
     if was.contents.is_some() {
-        now.contents = if st.file_type() == S_IFDIR {
-            Some(listing_hash(fs, node))
-        } else if let Some(hash) = fs.content_hash(node) {
-            Some(hash)
-        } else {
-            match fs.contents(node) {
-                Some(bytes) => Some(sha256(&bytes)),
-                None => lasting
-                    .and_then(|fs| fs.open(node, Access::READ).ok())
-                    .map(|f| contents_hash(&*f)),
-            }
-        };
+        now.contents = found.contents();
     }
     if was.link.is_some() {
-        now.link = fs.readlink(node).map(|t| t.to_vec());
+        now.link = found.link().map(|t| t.to_vec());
     }
     Some(now)
 }
@@ -619,28 +588,13 @@ fn kind_of(fs: &dyn FileSystem, result: Result<usize, Errno>) -> Option<u32> {
     }
 }
 
-fn contents_hash(file: &dyn OpenFile) -> [u8; 32] {
-    let mut h = Sha256::new();
-    let mut buf = alloc::vec![0u8; 64 << 10];
-    let mut off = 0;
-    while let Ok(n @ 1..) = file.read(&mut buf, off) {
-        h.update(&buf[..n]);
-        off += n;
-    }
-    h.finish()
-}
-
 /// The hash of a directory's names, sorted (each followed by a NUL).
-fn listing_hash(fs: &dyn FileSystem, node: usize) -> [u8; 32] {
-    let mut names: Vec<Vec<u8>> = fs
-        .children(node)
-        .into_iter()
-        .map(|(name, _)| name)
-        .collect();
+pub(super) fn listing_hash<'a>(names: impl Iterator<Item = &'a [u8]>) -> [u8; 32] {
+    let mut names: Vec<&[u8]> = names.collect();
     names.sort();
     let mut all = Vec::new();
     for n in names {
-        all.extend_from_slice(&n);
+        all.extend_from_slice(n);
         all.push(0);
     }
     sha256(&all)

@@ -162,8 +162,7 @@ fn retire(old: Option<Shown>) {
 /// A mounted [`Var`] as a file system. A bound one ([`bound`](Shows::bound))
 /// shows one run the tree the variable held when the run started
 /// ([`bind`](Shows::bind)). A live one ([`latest`](Shows::latest)) shows
-/// its current tree at each look: read tracking compares a run's reads
-/// with it, and a live mount shows it.
+/// its current tree at each look, for a live mount.
 pub(super) struct Shows {
     var: &'static dyn Var,
     live: bool,

@@ -900,18 +900,14 @@ impl Files {
 
     fn mount_with(&self, at: &str, m: impl Into<Mounted>, read_only: bool) -> &Self {
         let m = m.into();
-        let (fs, latest, shows): (&'static dyn FileSystem, &'static dyn FileSystem, _) = match m {
-            Mounted::Fs(fs) => (fs, fs, None),
+        let (fs, shows): (&'static dyn FileSystem, _) = match m {
+            Mounted::Fs(fs) => (fs, None),
             Mounted::Var(var) => {
                 let bound = var::Shows::bound(var);
                 if subsystem::setting_up().is_none() {
                     self.needs.borrow_mut().push(var); // an input of its program (at setup: the first)
                 }
-                (
-                    bound as &'static dyn FileSystem,
-                    var::Shows::latest(var) as &'static dyn FileSystem,
-                    Some(bound),
-                )
+                (bound as &'static dyn FileSystem, Some(bound))
             }
         };
         let root = self.mounts.borrow().is_empty();
@@ -923,7 +919,7 @@ impl Files {
         if root {
             self.layer.set(Some(Ram::new()));
         }
-        self.add_mount(at, fs, latest, shows, m.var(), read_only)
+        self.add_mount(at, fs, shows, m.var(), read_only)
     }
 
     /// Binds every mounted variable again, so the run is given the trees
@@ -968,15 +964,14 @@ impl Files {
                 (latest as &'static dyn FileSystem, Some(latest))
             }
         };
-        self.add_mount(at, fs, fs, shows, m.var(), false)
+        self.add_mount(at, fs, shows, m.var(), false)
     }
 
-    /// Mounts `fs`, a per-run view of `latest` or `latest` itself, at `at`.
+    /// Mounts `fs` at `at`: `var` shown by `shows`, if it's a variable.
     fn add_mount(
         &self,
         at: &str,
         fs: &'static dyn FileSystem,
-        latest: &'static dyn FileSystem,
         shows: Option<&'static var::Shows>,
         var: Option<&'static dyn Var>,
         read_only: bool,
@@ -997,7 +992,7 @@ impl Files {
         // An input is under the layer, and its reads are recorded. A file
         // system (written in place, made at each open) isn't.
         let overlaid = var.is_some();
-        let reads = overlaid.then(|| Reads::new(fs, latest, var.zip(shows), at.as_bytes()));
+        let reads = var.zip(shows).map(|(v, s)| Reads::new(fs, v, s, at.as_bytes()));
         self.mounts.borrow_mut().push(Mount {
             at,
             fs,

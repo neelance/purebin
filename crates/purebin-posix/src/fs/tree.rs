@@ -308,6 +308,39 @@ impl File {
     }
 }
 
+/// An entry of a tree as a run's reads see it ([`Tree::found`]).
+pub(super) struct Found(Entry);
+
+impl Found {
+    /// Mode and size, as a view's `stat` gives them.
+    pub(super) fn mode_size(&self) -> (u32, i64) {
+        let (mode, size) = match &self.0 {
+            Entry::Dir(_) => (S_IFDIR | 0o755, 4096),
+            Entry::File(f) => (S_IFREG | 0o755, f.size),
+            Entry::Link(target) => (S_IFLNK | 0o777, target.len()),
+        };
+        (mode, size as i64)
+    }
+
+    /// A file's SHA-256, or a directory's names (`reads::listing_hash`).
+    pub(super) fn contents(&self) -> Option<[u8; 32]> {
+        match &self.0 {
+            Entry::File(f) => Some(f.sha()),
+            Entry::Dir(d) => Some(super::reads::listing_hash(
+                d.entries.keys().map(|n| &n[..]),
+            )),
+            Entry::Link(_) => None,
+        }
+    }
+
+    pub(super) fn link(&self) -> Option<Rc<[u8]>> {
+        match &self.0 {
+            Entry::Link(t) => Some(t.clone()),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone)]
 enum Entry {
     Dir(Rc<Dir>),
@@ -780,6 +813,23 @@ impl Tree {
             cur = d.get(&name)?;
         }
         Some(cur)
+    }
+
+    /// What a run's reads see at `path` (`reads::observe`), as a view of
+    /// it would: links aren't followed, and a component that isn't a
+    /// directory is `ENOTDIR`. `None` if the tree isn't here.
+    pub(super) fn found(&self, path: &[u8]) -> Option<Result<Found, Errno>> {
+        let Poll::Ready(Ok(mut cur)) = self.root() else { return None };
+        for name in path.split(|&b| b == b'/').filter(|c| !c.is_empty()) {
+            let Entry::Dir(d) = cur else {
+                return Some(Err(Errno::ENOTDIR));
+            };
+            match d.entries.get(name) {
+                Some(e) => cur = e.clone(),
+                None => return Some(Err(Errno::ENOENT)),
+            }
+        }
+        Some(Ok(Found(cur)))
     }
 
     /// What is at `path`; links aren't followed.
