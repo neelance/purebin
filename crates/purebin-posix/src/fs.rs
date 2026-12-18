@@ -527,7 +527,7 @@ pub fn writes(p: &Process, fds: &'static Fds, files: &'static Files) {
 
 /// Every entry of `fs`, sorted: its path and its node. `EIO` if it's a
 /// tree that isn't here.
-pub fn walk(fs: &dyn FileSystem) -> Result<Vec<(Vec<u8>, usize)>, Errno> {
+pub fn entries(fs: &dyn FileSystem) -> Result<Vec<(Vec<u8>, usize)>, Errno> {
     let mut out = Vec::new();
     let mut todo: Vec<Vec<u8>> = alloc::vec![Vec::new()];
     while let Some(rel) = todo.pop() {
@@ -640,7 +640,7 @@ pub fn export_tree_from(tree: &Tree, dir: &'static str) {
 /// `<dir>.tree` (the format: [`Files::export_tree`]).
 fn send_tree(tree: Tree, dir: &str) {
     let mut lines: Vec<Vec<u8>> = Vec::new();
-    for (path, item) in tree.walk() {
+    for (path, item) in tree.items() {
         // The host is told of a file, and reads the listing, by lines of
         // text: a path that can't be one isn't exported.
         let Some(path) = str::from_utf8(&path).ok().filter(|p| !p.contains('\n')) else {

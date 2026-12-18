@@ -348,7 +348,7 @@ enum Entry {
     Link(Rc<[u8]>),
 }
 
-/// What is at a path of a [`Tree`] ([`Tree::get`], [`Tree::walk`]).
+/// What is at a path of a [`Tree`] ([`Tree::get`], [`Tree::items`]).
 pub enum Item {
     Dir,
     /// A file; `None` if its bytes aren't here yet ([`Fetch`]: a tree from
@@ -950,14 +950,14 @@ impl Tree {
     /// root, so it gives nothing. A path is bytes, as a name is: a caller
     /// that needs text decides what to do with one that isn't. Panics if
     /// its contents aren't here yet ([`here`](Self::here)).
-    pub fn walk(&self) -> Vec<(Vec<u8>, Item)> {
+    pub fn items(&self) -> Vec<(Vec<u8>, Item)> {
         let mut out = Vec::new();
-        self.each(format_args!("walk"), &mut |path, e| out.push((path.to_vec(), e.item())));
+        self.each(format_args!("items"), &mut |path, e| out.push((path.to_vec(), e.item())));
         out
     }
 
     /// `f` of each absolute path in it and its entry, parents first, names
-    /// in order: what [`walk`](Self::walk) and [`files`](Self::files) list.
+    /// in order: what [`items`](Self::items) and [`files`](Self::files) list.
     fn each(&self, what: core::fmt::Arguments<'_>, f: &mut dyn FnMut(&[u8], &Entry)) {
         fn go(d: &Dir, at: &[u8], f: &mut dyn FnMut(&[u8], &Entry)) {
             for (name, e) in &d.entries {
@@ -1027,8 +1027,9 @@ impl Tree {
         }
     }
 
-    /// The paths of its regular files (absolute, sorted), as bytes (as
-    /// [`walk`](Self::walk)'s). Unlike `walk`, it fetches no file's bytes.
+    /// The paths of its regular files (absolute, sorted), as bytes, as
+    /// [`items`](Self::items) gives them. Unlike `items`, it fetches no
+    /// file's bytes.
     /// Panics if its contents aren't here yet.
     pub fn files(&self) -> Vec<Vec<u8>> {
         let mut out = Vec::new();
@@ -1057,7 +1058,7 @@ impl Tree {
     }
 
     /// This tree as a file system of its own, to look at it (`lookup`,
-    /// `contents`, [`walk`](super::walk)). It's freed when dropped, but
+    /// `contents`, [`entries`](super::entries)). It's freed when dropped, but
     /// files opened from it stay readable after it goes. Its root is node
     /// 0, whatever its kind. While its contents aren't here, a lookup says
     /// so ([`Miss::Contents`] of node 0).

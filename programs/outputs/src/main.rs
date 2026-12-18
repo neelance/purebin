@@ -28,7 +28,7 @@ purebin_machine::entry!(setup);
 /// Prints `tree`, one line per path.
 fn show(name: &str, tree: &Tree) {
     println!("{name}:");
-    for (path, item) in tree.walk() {
+    for (path, item) in tree.items() {
         let path = String::from_utf8_lossy(&path);
         match item {
             Item::Dir => println!("  {path}/"),
@@ -77,7 +77,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
                     run.output()
                         .at("/out")
                         .tree()
-                        .walk()
+                        .items()
                         .iter()
                         .map(|(p, _)| String::from_utf8_lossy(p))
                         .collect::<Vec<_>>()

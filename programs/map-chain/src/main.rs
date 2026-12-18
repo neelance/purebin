@@ -116,7 +116,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
                 step.publishes(),
                 purebin_machine::exit::code(status)
             );
-            for (path, item) in out.walk() {
+            for (path, item) in out.items() {
                 let path = String::from_utf8_lossy(&path);
                 if let Item::File { bytes } = item
                     && path.ends_with(".size")

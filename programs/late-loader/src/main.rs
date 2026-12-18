@@ -115,7 +115,7 @@ impl Var for Late {
 /// [`LATE`] after they're first asked for.
 fn late(timer: &'static Timer, tree: &Tree) -> Tree {
     let mut b = TreeBuilder::new();
-    for (path, item) in tree.walk() {
+    for (path, item) in tree.items() {
         match item {
             Item::File { bytes } => {
                 let bytes = bytes.expect("the store is here");

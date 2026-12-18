@@ -130,7 +130,7 @@ impl Cache {
     /// ([`tree_format::tree_lines`]).
     fn put_tree(&self, fs: &dyn FileSystem) -> Result<Ref, Errno> {
         let (mut entries, mut bytes) = (Vec::new(), Vec::new());
-        for (path, node) in fs::walk(fs)? {
+        for (path, node) in fs::entries(fs)? {
             let st = fs.stat(node);
             let entry = match st.file_type() {
                 S_IFDIR => Entry::Dir,

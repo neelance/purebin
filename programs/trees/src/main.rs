@@ -262,7 +262,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
     let mut b = TreeBuilder::new();
     b.file_fetched("/f", 3, hash::sha256(b"abc"), bytes.boxed_local().shared());
     let fetched = b.finish();
-    let walked = |t: &Tree| match &t.walk()[..] {
+    let walked = |t: &Tree| match &t.items()[..] {
         [(_, Item::File { bytes })] => bytes.as_deref().map(|b| b.to_vec()),
         _ => None,
     };
@@ -292,7 +292,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
     odd.symlink(b"\xfe", b"t");
     odd.symlink(b"\xff", b"t");
     let odd = odd.finish();
-    let paths: Vec<Vec<u8>> = odd.walk().into_iter().map(|(p, _)| p).collect();
+    let paths: Vec<Vec<u8>> = odd.items().into_iter().map(|(p, _)| p).collect();
     println!(
         "names that aren't UTF-8, walked: {}",
         paths == [b"/\xfe".to_vec(), b"/\xff".to_vec()]
@@ -361,7 +361,7 @@ fn texts(paths: Vec<Vec<u8>>) -> Vec<String> {
 /// calls: files (their bytes shared), directories, links.
 fn read_back(fs: &'static dyn FileSystem) -> Tree {
     let mut b = TreeBuilder::new();
-    for (path, node) in purebin_posix::fs::walk(fs).expect("its directories are here") {
+    for (path, node) in purebin_posix::fs::entries(fs).expect("its directories are here") {
         let path = str::from_utf8(&path).expect("the test's names are text");
         match fs.stat(node).file_type() {
             S_IFDIR => b.dir(path),

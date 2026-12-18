@@ -53,7 +53,7 @@ fn setup(k: &mut Kernel) -> impl IntoFuture<Output = Result<(), Failure>> {
         purebin_run::wait(run).await?;
         // Sorted without their hashes, which differ between pins and
         // architectures.
-        let mut names: Vec<_> = fs::walk(&store.tree().view())
+        let mut names: Vec<_> = fs::entries(&store.tree().view())
             .expect("the store is here")
             .into_iter()
             .map(|(path, _)| path)
