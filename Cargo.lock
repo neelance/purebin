@@ -917,6 +917,7 @@ name = "purebin-all"
 version = "0.1.0"
 dependencies = [
  "purebin-cache",
+ "purebin-cache-format",
  "purebin-dashboard",
  "purebin-dashboard-files",
  "purebin-duty",
@@ -938,11 +939,19 @@ version = "0.1.0"
 dependencies = [
  "futures-util",
  "prost",
+ "purebin-cache-format",
  "purebin-graph",
  "purebin-machine",
  "purebin-net",
  "purebin-posix",
  "purebin-run",
+]
+
+[[package]]
+name = "purebin-cache-format"
+version = "0.1.0"
+dependencies = [
+ "sha2",
 ]
 
 [[package]]

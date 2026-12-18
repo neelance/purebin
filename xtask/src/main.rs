@@ -9,7 +9,8 @@
 //!   cargo xtask trace <program> [--release]   same, logging every syscall
 //!       [--only=futex,clone]                  ... or only these syscalls
 //!   cargo xtask test [program...]             build, boot, compare with expectations
-//!                                             (and purebin-graph's, purebin-duty's and xtask's host tests)
+//!                                             (and the host tests: purebin-graph's,
+//!                                             -duty's, -cache-format's and xtask's)
 //!                                             (up to 8 boots at once)
 //! ```
 //!
@@ -1447,6 +1448,8 @@ fn test(names: &[&str], opts: &Options) -> ExitCode {
             "--package",
             "purebin-duty",
             "--package",
+            "purebin-cache-format",
+            "--package",
             "xtask",
         ])
         .output();
@@ -1454,7 +1457,8 @@ fn test(names: &[&str], opts: &Options) -> ExitCode {
         Ok(out) if out.status.success() => {}
         Ok(out) => {
             println!(
-                "FAIL host tests (cargo test -p purebin-graph -p purebin-duty -p xtask)\n{}",
+                "FAIL host tests (cargo test -p purebin-graph -p purebin-duty \
+                 -p purebin-cache-format -p xtask)\n{}",
                 indent(&String::from_utf8_lossy(&out.stdout))
             );
             return ExitCode::FAILURE;

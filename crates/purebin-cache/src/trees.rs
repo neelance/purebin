@@ -3,8 +3,7 @@
 //! of it. The crate docs (**Entries**, **What's stored of a tree**,
 //! **Trees**) have the model.
 
-use alloc::collections::{BTreeMap, BTreeSet};
-use alloc::format;
+use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -12,7 +11,7 @@ use core::cell::{Cell, OnceCell, RefCell};
 use core::future::poll_fn;
 use core::ops::Range;
 use core::task::{Poll, ready};
-use core::{mem, ptr, str};
+use core::{mem, ptr};
 
 use futures_util::FutureExt;
 use futures_util::future::{LocalBoxFuture, Shared};
@@ -22,17 +21,10 @@ use purebin_posix::fd::{S_IFDIR, S_IFLNK};
 use purebin_posix::fs::{self, Fetch, FileSystem, Lost, Tree, TreeBuilder, Use};
 use purebin_run::Run;
 
-use super::{Cache, Data, Lookup, Ref, Write, ac_key, unhex};
+use purebin_cache_format::{self as tree_format, Entry, Line, Ref, unhex};
 
-/// Files of up to this many bytes go into packs ([`Cache::put_tree`]).
-const PACKED: usize = 64 << 10;
-/// A pack's most bytes.
-const PACK_MAX: usize = 4 << 20;
-/// A manifest's chunks' expected size ([`Cache::put_lines`]). A manifest
-/// of up to this many bytes is one blob.
-const CHUNK: usize = 64 << 10;
-/// A chunk's most bytes.
-const CHUNK_MAX: usize = 1 << 20;
+use super::{Cache, Data, Lookup, Write, ac_key};
+
 
 impl Cache {
     /// The tree `again` is of, from its contents' record
@@ -104,7 +96,7 @@ impl Cache {
         path: &[u8],
     ) -> Result<(Ref, Vec<Vec<u8>>), Errno> {
         match self.cut(&whole.hash(), path) {
-            Some((lines, blobs)) => Ok((self.put_lines(lines, 0), blobs)),
+            Some((lines, blobs)) => Ok((self.put_lines(lines), blobs)),
             None => Ok((self.put_tree(&tree.view())?, Vec::new())),
         }
     }
@@ -123,159 +115,60 @@ impl Cache {
         let mut lines = Vec::new();
         // Every blob of it is here, so the lines are never pending.
         let data = self.shared.borrow().get(&manifest.hash).cloned()?;
-        let Poll::Ready(Some(())) = manifest_lines(&kept, data, &mut lines) else {
+        let Poll::Ready(Some(())) = tree_format::manifest_lines(&kept, data, &mut lines) else {
             return None;
         };
-        let (mut cut, mut blobs) = (Vec::new(), BTreeSet::new());
-        let mut dir = path.is_empty();
-        for (chunk, range) in &lines {
-            let line = &chunk[range.clone()];
-            let p = line_path(line);
-            let rest = match p.strip_prefix(path) {
-                _ if path.is_empty() => p,
-                Some([]) => {
-                    dir = line.starts_with(b"d\t");
-                    continue;
-                }
-                Some([b'/', rest @ ..]) => rest,
-                _ => continue,
-            };
-            // The blob a file is in: an `f` line's second field, a `p`
-            // line's third, each beginning with the blob's hash.
-            let field = match line.first() {
-                Some(b'f') => 1,
-                Some(b'p') => 2,
-                _ => 0,
-            };
-            if field > 0 {
-                let f = line.splitn(fields(line), |&b| b == b'\t').nth(field)?;
-                blobs.insert(f.get(..64)?.to_vec());
-            }
-            cut.push([&line[..line.len() - p.len()], rest].concat());
-        }
-        // In path order, as stored (a manifest stored before that order
-        // was right has file lines first).
-        cut.sort_by(|a, b| line_path(a).cmp(line_path(b)));
-        let blobs: Vec<Vec<u8>> = blobs.into_iter().collect();
-        (dir && !self.lost_any(&blobs)).then_some((cut, blobs))
+        let (cut, blobs) = tree_format::cut(&lines, path)?;
+        (!self.lost_any(&blobs)).then_some((cut, blobs))
     }
 
     /// Stores the tree in `fs`, its files and its manifest as blobs, and
     /// returns the manifest's reference. The tree and every file's bytes
-    /// must be here (`EIO` if not). A file of up to
-    /// [`PACKED`] bytes goes into a pack, so a tree of many small files
-    /// (`node_modules`) isn't as many writes. A larger file is its own
-    /// blob, stored once whichever trees hold it.
+    /// must be here (`EIO` if not). Small files go into packs, so a tree
+    /// of many (`node_modules`) isn't as many writes; a larger file is its
+    /// own blob, stored once whichever trees hold it
+    /// ([`tree_format::tree_lines`]).
     fn put_tree(&self, fs: &dyn FileSystem) -> Result<Ref, Errno> {
-        let mut lines: Vec<Vec<u8>> = Vec::new();
-        let mut small = Vec::new();
+        let (mut entries, mut bytes) = (Vec::new(), Vec::new());
         for (path, node) in fs::walk(fs)? {
             let st = fs.stat(node);
-            lines.push(match st.file_type() {
-                S_IFDIR => [&b"d\t"[..], &path].concat(),
-                S_IFLNK => [
-                    &b"l\t"[..],
-                    &fs.readlink(node).unwrap_or_else(|| Rc::from(&b""[..])),
-                    b"\t",
-                    &path,
-                ]
-                .concat(),
+            let entry = match st.file_type() {
+                S_IFDIR => Entry::Dir,
+                S_IFLNK => Entry::Link(fs.readlink(node).map_or(Vec::new(), |t| t.to_vec())),
                 _ => {
                     // Trees and outputs have their files' bytes in memory,
                     // shared with the write, not copied.
                     let data = fs.contents(node).ok_or(Errno::EIO)?;
                     // The tree keeps its files' SHA-256 once computed (its
                     // own hash needed them): not hashed again.
-                    let blob = match fs.content_hash(node) {
-                        Some(sha) => Ref::with(&sha, data.len()),
-                        None => Ref::of(data.as_slice()),
-                    };
-                    if data.len() <= PACKED {
-                        small.push((path, data, blob));
-                        continue;
+                    let sha = fs.content_hash(node).unwrap_or_else(|| sha256(data.as_slice()));
+                    let size = data.len();
+                    if size > tree_format::PACKED {
+                        let blob = Ref::with(&sha, size);
+                        self.writes.borrow_mut().push(Write::Put(blob.path(), Data::Bytes(data)));
+                    } else {
+                        bytes.push((entries.len(), data));
                     }
-                    self.writes
-                        .borrow_mut()
-                        .push(Write::Put(blob.path(), Data::Bytes(data)));
-                    [&b"f\t"[..], &blob.text(), b"\t", &path].concat()
+                    Entry::File { sha, size }
                 }
-            });
+            };
+            entries.push((path, entry));
         }
-        // Packs, in path order: one ends after a file whose hash begins
-        // with `00` (one in 256), or at `PACK_MAX` bytes, so a changed
-        // file changes its own pack and the rest are the same blobs again.
-        small.sort_by(|a, b| a.0.cmp(&b.0));
-        let (mut pack, mut members) = (Vec::new(), Vec::new());
-        for (i, (_, data, blob)) in small.iter().enumerate() {
-            members.push((i, pack.len()));
-            pack.extend_from_slice(data.as_slice());
-            if blob.hash.starts_with(b"00") || pack.len() >= PACK_MAX || i + 1 == small.len() {
-                let p = self.put_blob(mem::take(&mut pack)).text();
-                for (i, offset) in members.drain(..) {
-                    let (path, _, blob) = &small[i];
-                    lines.push(
-                        [
-                            &b"p\t"[..],
-                            &blob.text(),
-                            b"\t",
-                            &p,
-                            format!(" {offset}\t").as_bytes(),
-                            path,
-                        ]
-                        .concat(),
-                    );
-                }
+        let bytes: BTreeMap<usize, Bytes> = bytes.into_iter().collect();
+        let lines = tree_format::tree_lines(&entries, &mut |members| {
+            let mut pack = Vec::new();
+            for i in members {
+                pack.extend_from_slice(bytes[i].as_slice());
             }
-        }
-        lines.sort_by(|a, b| line_path(a).cmp(line_path(b)));
-        Ok(self.put_lines(lines, 0))
+            self.put_blob(pack)
+        });
+        Ok(self.put_lines(lines))
     }
 
     /// Stores a manifest's lines, sorted by path, and returns the
-    /// reference of its root. A manifest of up to [`CHUNK`] bytes is one
-    /// blob.
-    ///
-    /// A larger one is cut into chunks, after a line whose path's hash is
-    /// below its share, or at [`CHUNK_MAX`] bytes. A line's share is its
-    /// length over `CHUNK`, which makes chunks of about `CHUNK` bytes
-    /// whatever the lines. A cut depends on its line alone, so removing a
-    /// directory's lines (a package) changes the chunk around them, and the
-    /// others are the same blobs again. The chunks are listed in `c` lines
-    /// (the chunk and its first path), and the list is stored the same
-    /// way, `level` salting its cuts.
-    fn put_lines(&self, lines: Vec<Vec<u8>>, level: u8) -> Ref {
-        let joined = |lines: &[Vec<u8>]| -> Vec<u8> {
-            let mut r = Vec::new();
-            for l in lines {
-                r.extend_from_slice(l);
-                r.push(b'\n');
-            }
-            r
-        };
-        if lines.iter().map(|l| l.len() + 1).sum::<usize>() <= CHUNK {
-            return self.put_blob(joined(&lines));
-        }
-        let mut list = Vec::new();
-        let (mut chunk, mut first) = (Vec::new(), 0);
-        for (i, line) in lines.iter().enumerate() {
-            chunk.extend_from_slice(line);
-            chunk.push(b'\n');
-            let h = sha256(&[&[level][..], line_path(line)].concat());
-            let x = u64::from_be_bytes(h[..8].try_into().unwrap_or_default()) as u128;
-            let cut = x < ((line.len() + 1) as u128) * (1u128 << 64) / CHUNK as u128;
-            if cut || chunk.len() >= CHUNK_MAX || i + 1 == lines.len() {
-                let r = self.put_blob(mem::take(&mut chunk));
-                list.push([&b"c\t"[..], &r.text(), b"\t", line_path(&lines[first])].concat());
-                first = i + 1;
-            }
-        }
-        // A list no shorter than half its lines would not end, so it's one
-        // blob instead. That takes cuts after most lines, which these
-        // sizes never make.
-        if list.len() * 2 > lines.len() {
-            return self.put_blob(joined(&lines));
-        }
-        self.put_lines(list, level + 1)
+    /// reference of its root ([`tree_format::store_lines`]).
+    fn put_lines(&self, lines: Vec<Vec<u8>>) -> Ref {
+        tree_format::store_lines(lines, &sha256, &mut |data| self.put_blob(data))
     }
 
     /// The tree whose manifest `manifest` refers to ([`Ref`]), read from
@@ -298,7 +191,7 @@ impl Cache {
             return Poll::Ready(None);
         };
         let mut lines = Vec::new();
-        if ready!(manifest_lines(&|r| l.shared(r), manifest, &mut lines)).is_none() {
+        if ready!(tree_format::manifest_lines(&|r| l.shared(r), manifest, &mut lines)).is_none() {
             return Poll::Ready(None);
         }
         let mut tree = TreeBuilder::new();
@@ -306,40 +199,28 @@ impl Cache {
         let mut blobs: BTreeMap<Vec<u8>, (Rc<Blob>, BlobBytes)> = BTreeMap::new();
         for (chunk, range) in &lines {
             let line = &chunk[range.clone()];
-            let f: Vec<&[u8]> = line.splitn(fields(line), |&b| b == b'\t').collect();
             // The file's own reference, the blob it is in, and where in it.
-            let (p, file, blob, at) = match f[..] {
-                [b"d", p] => {
-                    tree.dir(p);
+            let (p, file, blob, at) = match Line::parse(line) {
+                Some(Line::Dir { path }) => {
+                    tree.dir(path);
                     continue;
                 }
-                [b"l", target, p] => {
-                    tree.symlink(p, target);
+                Some(Line::Link { target, path }) => {
+                    tree.symlink(path, target);
                     continue;
                 }
-                [b"f", blob, p] => {
-                    let Some(blob) = Ref::parse(blob) else {
-                        return Poll::Ready(None);
-                    };
+                Some(Line::File { blob, path }) => {
                     let at = 0..blob.size as usize;
-                    (p, blob.clone(), blob, at)
+                    (path, blob.clone(), blob, at)
                 }
-                [b"p", file, pack, p] => {
-                    let (Some(file), Some(split)) =
-                        (Ref::parse(file), pack.iter().rposition(|&b| b == b' '))
-                    else {
-                        return Poll::Ready(None);
-                    };
-                    let (Some(pack), Some(offset)) = (
-                        Ref::parse(&pack[..split]),
-                        str::from_utf8(&pack[split + 1..])
-                            .ok()
-                            .and_then(|o| o.parse::<usize>().ok()),
-                    ) else {
-                        return Poll::Ready(None);
-                    };
+                Some(Line::Packed {
+                    file,
+                    pack,
+                    offset,
+                    path,
+                }) => {
                     let at = offset..offset + file.size as usize;
-                    (p, file, pack, at)
+                    (path, file, pack, at)
                 }
                 _ => return Poll::Ready(None),
             };
@@ -790,67 +671,5 @@ impl Blob {
             lost.borrow_mut().insert(self.r.hash.clone());
         }
         got
-    }
-}
-
-/// How many tab-separated fields a manifest line of its kind has: `d`
-/// and its path; `l`, `f` or `c`, one reference or target, and the path;
-/// `p`, the file's reference, its pack's and the offset, and the path.
-/// The path is the last, and may hold tabs. Whatever reads a line's
-/// fields splits it into this many.
-fn fields(line: &[u8]) -> usize {
-    match line.first() {
-        Some(b'd') => 2,
-        Some(b'p') => 4,
-        _ => 3,
-    }
-}
-
-/// A manifest line's path: its last field ([`fields`]).
-fn line_path(line: &[u8]) -> &[u8] {
-    line.splitn(fields(line), |&b| b == b'\t')
-        .last()
-        .unwrap_or(&[])
-}
-
-/// The lines of manifest blob `data` into `out`, each as its blob and
-/// where in it, with its chunks' lines in place of their `c` lines
-/// ([`Cache::put_lines`]) as far as `get` has them (`None` while one is
-/// asked for). `Some(true)` while a
-/// chunk is asked for, `None` if one is missing or a line damaged.
-fn manifest_lines(
-    get: &dyn Fn(&Ref) -> Poll<Option<Rc<Vec<u8>>>>,
-    data: Rc<Vec<u8>>,
-    out: &mut Vec<(Rc<Vec<u8>>, Range<usize>)>,
-) -> Poll<Option<()>> {
-    let mut pending = false;
-    let mut at = 0;
-    for line in data.split(|&b| b == b'\n') {
-        let range = at..at + line.len();
-        at += line.len() + 1;
-        if line.is_empty() {
-            continue;
-        }
-        let Some(rest) = line.strip_prefix(b"c\t") else {
-            out.push((data.clone(), range));
-            continue;
-        };
-        let Some(r) = rest.split(|&b| b == b'\t').next().and_then(Ref::parse) else {
-            return Poll::Ready(None);
-        };
-        match get(&r) {
-            Poll::Pending => pending = true,
-            Poll::Ready(None) => return Poll::Ready(None),
-            Poll::Ready(Some(chunk)) => match manifest_lines(get, chunk, out) {
-                Poll::Pending => pending = true,
-                Poll::Ready(None) => return Poll::Ready(None),
-                Poll::Ready(Some(())) => {}
-            },
-        }
-    }
-    if pending {
-        Poll::Pending
-    } else {
-        Poll::Ready(Some(()))
     }
 }

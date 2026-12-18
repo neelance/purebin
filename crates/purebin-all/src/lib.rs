@@ -11,6 +11,7 @@
 
 // Dependencies only for the docs, named here so cargo doesn't report them
 // unused. The check names the others' paths.
+extern crate purebin_cache_format as _;
 extern crate purebin_dashboard as _;
 extern crate purebin_dashboard_files as _;
 extern crate purebin_git as _;

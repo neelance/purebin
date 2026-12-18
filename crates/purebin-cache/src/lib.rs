@@ -51,7 +51,8 @@
 //!   - A manifest has one line per path, in path order: `d`; `f` with its
 //!     blob; `p` with the file's own hash and size, its pack and offset;
 //!     `l` with its target. No modes or times. One over 64 KiB is cut
-//!     into chunks, listed by `c` lines with their first path.
+//!     into chunks, listed by `c` lines with their first path. The format
+//!     is `purebin_cache_format`'s.
 //!   - Records and manifests refer to a blob by its hash and size
 //!     (`<sha256> <size>`), since a remote cache reads a blob by both.
 //! - `ac/<sha256>`: records under keys made from what they're about.
@@ -212,6 +213,7 @@ use purebin_machine::hash::{hex, sha256};
 use purebin_posix::fs::{ReadSet, Reads, Tree, Use};
 use purebin_run::execution::TERMINAL_KEPT;
 use purebin_run::{Answer, Engine, Run, RunKey, Shape};
+use purebin_cache_format::{Ref, unhex};
 use trees::{Again, Maker, StoredTree};
 
 /// The kernel uses the cache, declared by [`host_cache!`](crate::host_cache):
@@ -884,7 +886,7 @@ impl Cache {
 
     /// Stores `data` as a blob in `cas`.
     fn put_blob(&self, data: Vec<u8>) -> Ref {
-        let r = Ref::of(&data);
+        let r = Ref::of(&data, &sha256);
         self.put(b"cas", &r.hash, data);
         r
     }
@@ -1031,62 +1033,6 @@ impl Node for Session {
     fn advance(&self) -> Step {
         Step::WaitsOutside
     }
-}
-
-/// A blob's reference: its SHA-256 (hex) and size, `<hash> <size>` in
-/// records and manifests. A remote cache reads a blob by both.
-#[derive(Clone, PartialEq)]
-struct Ref {
-    hash: Vec<u8>,
-    size: u64,
-}
-
-impl Ref {
-    fn of(data: &[u8]) -> Ref {
-        Ref::with(&sha256(data), data.len())
-    }
-
-    /// The blob of `size` bytes whose SHA-256 is `sha`.
-    fn with(sha: &[u8; 32], size: usize) -> Ref {
-        Ref {
-            hash: hex(sha).into_bytes(),
-            size: size as u64,
-        }
-    }
-
-    fn parse(text: &[u8]) -> Option<Ref> {
-        let at = text.iter().position(|&b| b == b' ')?;
-        let (hash, size) = (&text[..at], &text[at + 1..]);
-        if hash.len() != 64 || !hash.iter().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
-            return None;
-        }
-        Some(Ref {
-            hash: hash.to_vec(),
-            size: str::from_utf8(size).ok()?.parse().ok()?,
-        })
-    }
-
-    fn text(&self) -> Vec<u8> {
-        [&self.hash[..], format!(" {}", self.size).as_bytes()].concat()
-    }
-
-    /// `cas/<hash>`.
-    fn path(&self) -> Vec<u8> {
-        [&b"cas/"[..], &self.hash].concat()
-    }
-}
-
-/// 64 hex digits as 32 bytes.
-fn unhex(hex: &[u8]) -> Option<[u8; 32]> {
-    let digit = |c: u8| (c as char).to_digit(16).map(|d| d as u8);
-    let mut out = [0; 32];
-    if hex.len() != 64 {
-        return None;
-    }
-    for (i, pair) in hex.chunks(2).enumerate() {
-        out[i] = digit(pair[0])? << 4 | digit(pair[1])?;
-    }
-    Some(out)
 }
 
 /// The level-2 key (hex) of a result of level-1 key `l1` with shape

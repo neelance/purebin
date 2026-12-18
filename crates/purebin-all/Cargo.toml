@@ -13,6 +13,7 @@ purebin-posix = { path = "../purebin-posix" }
 purebin-run = { path = "../purebin-run" }
 purebin-net = { path = "../purebin-net" }
 purebin-cache = { path = "../purebin-cache" }
+purebin-cache-format = { path = "../purebin-cache-format" }
 purebin-host = { path = "../purebin-host" }
 purebin-dashboard = { path = "../purebin-dashboard" }
 purebin-dashboard-files = { path = "../purebin-dashboard-files" }

@@ -188,8 +188,8 @@ bin/<file>.<arch>` (in `$(rustc --print sysroot)/lib/rustlib/<host>/bin/`).
   every syscall with its result (or just those syscalls' lines).
 - `cargo xtask test [program...]`: builds, boots and compares with the
   expectations, up to 8 kernels at once, after the host tests
-  (`cargo test -p purebin-graph -p purebin-duty -p xtask` runs just
-  those). `programs/bench*` have no `expected.txt`: benchmarks, not tests.
+  (`cargo test -p purebin-graph -p purebin-duty -p purebin-cache-format
+  -p xtask` runs just those). `programs/bench*` have no `expected.txt`: benchmarks, not tests.
 - `run`, `trace` and `test` use the host's hypervisor where there is
   one (HVF on a Mac with Apple Silicon, KVM on arm64 Linux), else they
   emulate the CPU. `--emulate` asks for emulation (instruction tracing,
@@ -442,7 +442,8 @@ consumer.
   - `purebin-run`: the build engine on the graph: tools and their runs.
   - `purebin-net`: TCP between programs and with the Mac.
   - `purebin-cache`: the action cache on the Mac (and a Google Cloud
-    Storage bucket behind it).
+    Storage bucket behind it). `purebin-cache-format`: how it stores a
+    tree as blobs and a manifest (no dependencies; tested on the host).
   - `purebin-host`: directories on the Mac as inputs.
   - `purebin-dashboard`, `purebin-dashboard-files`: the dashboard of runs.
   - `purebin-fetch`: files from the internet, pinned by hash (downloads,
