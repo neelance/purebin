@@ -286,8 +286,9 @@ impl Ctx<'_> {
         Ok(())
     }
 
-    /// Blocks the calling thread once this handler returns, until
-    /// [`thread::wake`]`(key, n)` or the `deadline` (ns since boot,
+    /// Blocks the calling thread once this handler returns, until a wake
+    /// of `key` ([`thread::Key`]: [`thread::wake`] of an object,
+    /// [`thread::wake_futex`]) or the `deadline` (ns since boot,
     /// [`uptime_ns`](crate::clock::uptime_ns)). Other threads run
     /// meanwhile. On timeout the program sees what the handler returned;
     /// when woken, what `on_wake` says. For a wait on another program or a
@@ -295,19 +296,25 @@ impl Ctx<'_> {
     /// without the program is [`wait`](Self::wait).
     ///
     /// ```ignore
-    /// ctx.block(addr, deadline, OnWake::Return(0));
+    /// ctx.block(Key::Futex(addr), deadline, OnWake::Return(0));
     /// Err(Errno::ETIMEDOUT) // what the program sees if the deadline passes first
     /// ```
-    pub fn block(&mut self, key: u64, deadline: Option<u64>, on_wake: OnWake) {
-        thread::block(key, deadline, on_wake, false, self.nr, self.frame.syscall_clobbered());
+    pub fn block(&mut self, key: impl Into<thread::Key>, deadline: Option<u64>, on_wake: OnWake) {
+        let clobbered = self.frame.syscall_clobbered();
+        thread::block(key.into(), deadline, on_wake, false, self.nr, clobbered);
     }
 
     /// Like [`block`](Self::block), for a wait only the host can end (data
     /// from a device, e.g. a connection to the host). While a thread waits
     /// like this, the kernel keeps polling devices instead of reporting a
     /// deadlock.
-    pub fn block_for_host(&mut self, key: u64, deadline: Option<u64>, on_wake: OnWake) {
-        thread::block(key, deadline, on_wake, true, self.nr, self.frame.syscall_clobbered());
+    pub fn block_for_host(
+        &mut self,
+        key: impl Into<thread::Key>,
+        deadline: Option<u64>,
+        on_wake: OnWake,
+    ) {
+        thread::block(key.into(), deadline, on_wake, true, self.nr, self.frame.syscall_clobbered());
     }
 
     /// Waits for `future`, for something that ends without the program (a
@@ -529,7 +536,7 @@ pub(crate) fn dispatch(frame: &mut TrapFrame) {
     let held = parked.is_none().then(|| p.take_held_exit(nr)).flatten();
     let result = match (parked, handler) {
         _ if let Some((f, arg)) = held => {
-            let never = &HELD_EXIT as *const u8 as u64;
+            let never = thread::Object::of(&HELD_EXIT).into();
             thread::block(never, None, OnWake::Restart, false, nr, frame.syscall_clobbered());
             after_this_syscall(f, arg);
             Ok(0)

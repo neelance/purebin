@@ -93,7 +93,7 @@ use core::{mem, ptr, str};
 
 use purebin_machine::process::Label;
 use purebin_machine::syscall::{Ctx, Errno};
-use purebin_machine::thread::OnWake;
+use purebin_machine::thread::{Object, OnWake};
 use purebin_machine::{
     Bytes, Ended, Kernel, Process, Program, Subsystem, UserPtr, handler, subsystem, syscall,
 };
@@ -381,13 +381,13 @@ impl Processes {
 }
 
 /// The key a `vfork` parent waits on: its child.
-fn vfork_key(child: &Process) -> u64 {
-    child as *const Process as u64
+fn vfork_key(child: &Process) -> Object {
+    Object::of(child)
 }
 
 /// The key a `wait4` waits on: the parent.
-fn wait_key(parent: &Process) -> u64 {
-    parent as *const Process as u64 + 1
+fn wait_key(parent: &Process) -> Object {
+    Object::of(parent).next()
 }
 
 use crate::thread::{

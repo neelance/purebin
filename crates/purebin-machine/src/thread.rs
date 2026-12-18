@@ -75,8 +75,9 @@
 //!   reported as a deadlock ([`Failure::DEADLOCK`]), naming it.
 //!
 //! **For another program, or a descriptor** (a pipe, a socket, also one to
-//! the Mac, a futex, a child): the handler blocks on a `u64` key
-//! ([`Ctx::block`](crate::Ctx::block)), and
+//! the Mac, a futex, a child): the handler blocks on a [`Key`] (a kernel
+//! object, or a futex of its process: [`Ctx::block`](crate::Ctx::block)),
+//! and
 //! is woken by whoever changes what the key names. These waits stay
 //! interruptible, as Linux's: a signal ends them, and the syscall runs
 //! again (`SA_RESTART`) or returns `EINTR`. With [`OnWake::Restart`] the
@@ -130,20 +131,61 @@ pub enum OnWake {
     Restart,
 }
 
+/// What a blocked thread waits on ([`Ctx::block`](crate::Ctx::block)):
+/// a wake of the same key ends the wait, and of no other kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Key {
+    /// A kernel object, the same for every process ([`wake`],
+    /// [`wake_objects`]).
+    Object(Object),
+    /// A futex: an address in the waiter's own process ([`wake_futex`],
+    /// [`requeue_futex`]).
+    Futex(u64),
+    /// Nothing a wake names: only the deadline ends the wait (a sleep).
+    Timeout,
+}
+
+/// A kernel object as a wait key: its address.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Object(usize);
+
+impl Object {
+    /// `object`, by its address.
+    pub fn of<T: ?Sized>(object: &T) -> Object {
+        Object(object as *const T as *const () as usize)
+    }
+
+    /// A second key on the same object, for a second kind of wait on it.
+    pub fn next(self) -> Object {
+        Object(self.0 + 1)
+    }
+}
+
+impl From<Object> for Key {
+    fn from(object: Object) -> Key {
+        Key::Object(object)
+    }
+}
+
+/// What a blocked thread waits on: a [`Key`], or its parked future.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum On {
+    Key(Key),
+    /// Its future's waker ends the wait ([`Waiting::Parked`]).
+    Future,
+}
+
 /// Why a thread is blocked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Wait {
-    /// [`wake`] with the same key ends the wait. Futexes use the user
-    /// address; kernel objects use a kernel address, which is never a user
-    /// address, so the two can't collide.
-    pub key: u64,
+struct Wait {
+    on: On,
     /// When (ns since boot) the thread wakes anyway; `None`: no timeout.
-    pub deadline: Option<u64>,
-    pub on_wake: OnWake,
+    deadline: Option<u64>,
+    on_wake: OnWake,
     /// Only the host can end the wait (a packet from a device), not another
     /// thread, so the kernel keeps polling for it instead of reporting a
     /// deadlock.
-    pub host: bool,
+    host: bool,
     /// Syscall number and the register its result overwrote
     /// (`TrapFrame::syscall_clobbered`), for restarting and for reports.
     nr: usize,
@@ -160,16 +202,12 @@ enum Waiting {
     /// It polls one; `woken`: its waker fired meanwhile, so it doesn't block.
     Polling { woken: bool },
     /// One is parked in its process's state: the thread blocks on
-    /// [`FUTURE_KEY`] and, woken, runs its syscall again, which polls it.
+    /// [`On::Future`] and, woken, runs its syscall again, which polls it.
     /// `run_again`: it only waits before the syscall runs again from the
     /// start ([`Ctx::run_again_after`](crate::Ctx::run_again_after)), so a
     /// snapshot drops it.
     Parked { run_again: bool },
 }
-
-/// The key a thread with a parked future blocks on: no wait of another
-/// kind uses it (not a kernel address, and no futex is there).
-const FUTURE_KEY: u64 = u64::MAX;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum State {
@@ -876,7 +914,7 @@ pub fn set_clear_child_tid_of(child: &Process, addr: u64) {
 /// Blocks the running thread once the current syscall handler returns.
 /// Called through [`Ctx::block`](crate::Ctx::block).
 pub(crate) fn block(
-    key: u64,
+    key: Key,
     deadline: Option<u64>,
     on_wake: OnWake,
     host: bool,
@@ -889,7 +927,7 @@ pub(crate) fn block(
     let cur = t.current();
     let deadline = t.slots[cur].restart_deadline.take().unwrap_or(deadline);
     t.slots[cur].state = State::Blocked(Wait {
-        key,
+        on: On::Key(key),
         deadline,
         on_wake,
         host,
@@ -939,7 +977,7 @@ pub(crate) fn park(host: bool, run_again: bool, nr: usize, clobbered: u64) {
     t.slots[cur].future = Waiting::Parked { run_again };
     t.seq += 1;
     t.slots[cur].state = State::Blocked(Wait {
-        key: FUTURE_KEY,
+        on: On::Future,
         deadline: None,
         on_wake: OnWake::Restart,
         host,
@@ -960,7 +998,7 @@ pub(crate) fn run_again(nr: usize, clobbered: u64) {
     let t = &mut *sched;
     let cur = t.current();
     t.slots[cur].woken = Some(Wait {
-        key: FUTURE_KEY,
+        on: On::Future,
         deadline: None,
         on_wake: OnWake::Restart,
         host: false,
@@ -1002,36 +1040,40 @@ pub fn yield_now() {
     sched().core().reschedule = true;
 }
 
-/// True if `s` waits on `key` as seen from the running thread. A key that
-/// is a user address (a futex) means that address in the running thread's
-/// process only, since each process has its own address space. A kernel
-/// address (pipes, epoll) is the same object for every process.
-fn waits_on(t: &Threads, s: &Thread, key: u64) -> bool {
-    let kernel_key = mmu::KERNEL_REGION.contains(&(key as usize));
-    s.wait().is_some_and(|w| w.key == key)
-        && (kernel_key || s.process == t.slots[t.current()].process)
+/// Wakes up to `max` threads blocked on `object`, longest waiter first.
+/// Returns how many woke.
+pub fn wake(object: Object, max: usize) -> usize {
+    wake_in(&mut sched(), Key::Object(object), None, max)
 }
 
-/// Wakes up to `max` threads blocked on `key`, longest waiter first. Returns
-/// how many woke.
-pub fn wake(key: u64, max: usize) -> usize {
-    wake_in(&mut sched(), key, max)
+/// Wakes up to `max` threads of `process` blocked on its futex at `addr`,
+/// longest waiter first. Returns how many woke.
+pub fn wake_futex(process: &Process, addr: u64, max: usize) -> usize {
+    wake_in(&mut sched(), Key::Futex(addr), Some(process.index()), max)
 }
 
-/// [`wake`] under a hold of [`SCHED`].
-fn wake_in(t: &mut Threads, key: u64, max: usize) -> usize {
-    if max == usize::MAX {
-        return wake_keys(t, key..key + 1);
-    }
+/// True if `s` waits on `key`, of `process` (index) if it's a futex.
+fn waits_on(s: &Thread, key: Key, process: Option<usize>) -> bool {
+    s.wait().is_some_and(|w| w.on == On::Key(key))
+        && (!matches!(key, Key::Futex(_)) || Some(s.process) == process)
+}
+
+/// [`wake`] or [`wake_futex`] under a hold of [`SCHED`].
+fn wake_in(t: &mut Threads, key: Key, process: Option<usize>, max: usize) -> usize {
     let mut woken = 0;
+    if max == usize::MAX {
+        for i in 0..t.slots.len() {
+            if waits_on(&t.slots[i], key, process) {
+                resume(t, i, false);
+                woken += 1;
+            }
+        }
+        return woken;
+    }
     while woken < max {
-        let next = t
-            .slots
-            .iter()
-            .enumerate()
-            .filter(|(_, s)| waits_on(t, s, key))
-            .min_by_key(|(_, s)| s.wait().map(|w| w.seq))
-            .map(|(i, _)| i);
+        let next = (0..t.slots.len())
+            .filter(|&i| waits_on(&t.slots[i], key, process))
+            .min_by_key(|&i| t.slots[i].wait().map(|w| w.seq));
         let Some(i) = next else { break };
         resume(t, i, false);
         woken += 1;
@@ -1039,23 +1081,16 @@ fn wake_in(t: &mut Threads, key: u64, max: usize) -> usize {
     woken
 }
 
-/// Wakes every thread blocked on a key in `keys`, kernel addresses (a
-/// range of keys of the same kind, e.g. one per domain), in one pass.
-/// Returns how many woke.
-pub fn wake_all_in(keys: core::ops::Range<u64>) -> usize {
-    debug_assert!(
-        mmu::KERNEL_REGION.contains(&(keys.start as usize)) || keys.end - keys.start == 1
-    );
-    wake_keys(&mut sched(), keys)
-}
-
-/// [`wake_all_in`] under a hold of [`SCHED`].
-fn wake_keys(t: &mut Threads, keys: core::ops::Range<u64>) -> usize {
+/// Wakes every thread blocked on an object whose address is in
+/// `addresses` (one key per domain, say), in one pass. Returns how many
+/// woke.
+pub fn wake_objects(addresses: core::ops::Range<usize>) -> usize {
+    let t = &mut *sched();
     let mut woken = 0;
     for i in 0..t.slots.len() {
-        let s = &t.slots[i];
-        let hit = s.wait().is_some_and(|w| keys.contains(&w.key))
-            && (keys.end - keys.start > 1 || waits_on(t, s, keys.start));
+        let hit = t.slots[i].wait().is_some_and(
+            |w| matches!(w.on, On::Key(Key::Object(Object(a))) if addresses.contains(&a)),
+        );
         if hit {
             resume(t, i, false);
             woken += 1;
@@ -1064,27 +1099,24 @@ fn wake_keys(t: &mut Threads, keys: core::ops::Range<u64>) -> usize {
     woken
 }
 
-/// Moves up to `max` threads blocked on `from` to wait on `to` instead,
-/// longest waiters first, without waking them. Returns how many moved.
-pub fn requeue(from: u64, to: u64, max: usize) -> usize {
-    let mut sched = sched();
-    let t = &mut *sched;
+/// Moves up to `max` threads of `process` blocked on its futex at `from`
+/// to wait on its futex at `to` instead, longest waiters first, without
+/// waking them. Returns how many moved.
+pub fn requeue_futex(process: &Process, from: u64, to: u64, max: usize) -> usize {
+    let t = &mut *sched();
+    let (from_key, process) = (Key::Futex(from), Some(process.index()));
     if from == to {
-        return t
-            .slots
-            .iter()
-            .filter(|s| waits_on(t, s, from))
-            .count()
-            .min(max);
+        let waiting = t.slots.iter().filter(|s| waits_on(s, from_key, process)).count();
+        return waiting.min(max);
     }
     let mut moved = 0;
     while moved < max {
         let next = (0..t.slots.len())
-            .filter(|&i| waits_on(t, &t.slots[i], from))
+            .filter(|&i| waits_on(&t.slots[i], from_key, process))
             .min_by_key(|&i| t.slots[i].wait().map(|w| w.seq));
         let Some(i) = next else { break };
         if let State::Blocked(w) = &mut t.slots[i].state {
-            w.key = to;
+            w.on = On::Key(Key::Futex(to));
         }
         moved += 1;
     }
@@ -1166,7 +1198,7 @@ pub fn exit_current(status: u32) {
         let ctid = t.slots[cur].clear_child_tid;
         // Aligned, mapped and writable, or nothing is written or woken.
         if !ctid.is_null() && mmu::put_user_u32(ctid, 0) {
-            wake_in(t, ctid.get(), usize::MAX);
+            wake_in(t, Key::Futex(ctid.get()), Some(process), usize::MAX);
         }
         ended(&mut t.slots[cur]);
         t.core().reschedule = true;
@@ -1648,10 +1680,9 @@ fn deadlock() -> ! {
         process::switch_process(s.process);
         let tid = Tid(process::domain_of(s.process), s.tid);
         let at = r.frame.at_syscall();
-        if w.key == FUTURE_KEY {
-            klog!("  {Label}thread {tid}: {name} waiting for a future, at {at}");
-        } else {
-            klog!("  {Label}thread {tid}: {name} waiting on {:#x}, at {at}", w.key);
+        match w.on {
+            On::Future => klog!("  {Label}thread {tid}: {name} waiting for a future, at {at}"),
+            On::Key(key) => klog!("  {Label}thread {tid}: {name} waiting on {key:x?}, at {at}"),
         }
     }
     crate::exit(Failure::DEADLOCK.get())

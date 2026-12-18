@@ -4,7 +4,8 @@
 
 use purebin_machine::args::UserPtr;
 use purebin_machine::syscall::Errno;
-use purebin_machine::thread::{self, OnWake};
+use purebin_machine::thread::{self, Key, OnWake};
+use purebin_machine::process;
 use purebin_machine::trap::TrapFrame;
 use purebin_machine::{Ctx, SysResult, handler, nr};
 
@@ -136,7 +137,7 @@ pub(crate) fn spawn_thread(
         ctx.kernel_lock()?;
         purebin_machine::klog!(
             "{}no memory for another thread",
-            purebin_machine::process::Label
+            process::Label
         );
         ctx.caller().abort("no memory for another thread", true);
         return Err(Errno::EAGAIN);
@@ -225,13 +226,14 @@ handler! {
                     (false, FUTEX_WAIT) => Some(deadline_after(timeout.read(ctx)?)?),
                     (false, _) => Some(deadline_at(timeout.read(ctx)?, op & FUTEX_CLOCK_REALTIME != 0)?),
                 };
-                ctx.block(addr.addr(), deadline, OnWake::Return(0));
+                ctx.block(Key::Futex(addr.addr()), deadline, OnWake::Return(0));
                 Err(Errno::ETIMEDOUT)
             }
             FUTEX_WAKE | FUTEX_WAKE_BITSET => {
                 addr.read(ctx)?; // EFAULT check
                 // Like Linux's futex_wake, a wake of 0 (or < 0) threads wakes one.
-                Ok(thread::wake(addr.addr(), (val as i32).max(1) as usize) as u64)
+                let me = process::current_process();
+                Ok(thread::wake_futex(me, addr.addr(), (val as i32).max(1) as usize) as u64)
             }
             FUTEX_REQUEUE | FUTEX_CMP_REQUEUE => {
                 if cmd == FUTEX_CMP_REQUEUE && addr.read(ctx)? != val3 {
@@ -244,8 +246,10 @@ handler! {
                     return Err(Errno::EINVAL);
                 }
                 // Unlike a wake, a requeue wakes exactly `val`: musl passes 0.
-                let woken = thread::wake(addr.addr(), val as usize);
-                let moved = thread::requeue(addr.addr(), addr2.addr(), max_requeue as usize);
+                let me = process::current_process();
+                let woken = thread::wake_futex(me, addr.addr(), val as usize);
+                let max = max_requeue as usize;
+                let moved = thread::requeue_futex(me, addr.addr(), addr2.addr(), max);
                 // Linux returns woken + requeued for CMP_REQUEUE, woken for REQUEUE.
                 Ok(if cmd == FUTEX_CMP_REQUEUE { woken + moved } else { woken } as u64)
             }
@@ -259,7 +263,7 @@ handler! {
     /// threads run. A signal never interrupts it, so `rem` is untouched.
     pub fn nanosleep(ctx, req: UserPtr<Timespec>) -> SysResult {
         let deadline = deadline_after(req.read(ctx)?)?;
-        ctx.block(0, Some(deadline), OnWake::Return(0));
+        ctx.block(Key::Timeout, Some(deadline), OnWake::Return(0));
         Ok(0)
     }
 }
@@ -278,7 +282,7 @@ handler! {
         };
         let t = req.read(ctx)?;
         let deadline = if flags & TIMER_ABSTIME == 0 { deadline_after(t)? } else { deadline_at(t, realtime)? };
-        ctx.block(0, Some(deadline), OnWake::Return(0));
+        ctx.block(Key::Timeout, Some(deadline), OnWake::Return(0));
         Ok(0)
     }
 }

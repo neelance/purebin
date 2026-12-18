@@ -97,7 +97,7 @@ purebin_machine::handler! {
     /// starting them takes. Started fewer at once, they deadlock.
     fn until_all_sleep(ctx) -> SysResult {
         static ASLEEP: AtomicUsize = AtomicUsize::new(0);
-        let key = ASLEEP.as_ptr() as u64;
+        let key = purebin_machine::thread::Object::of(&ASLEEP);
         if ASLEEP.fetch_add(1, Relaxed) + 1 == ALL {
             purebin_machine::thread::wake(key, usize::MAX);
         } else {
